@@ -1,9 +1,10 @@
 import pandas as pd
 from pathlib import Path
-from typing import Optional
+
+from config import DATA_PATH
 
 def load_trace(dataset_name: str,file_name:str="traces.csv"):
-    data_path = Path(dataset_name) / Path(file_name)
+    dataset_path = DATA_PATH / Path(dataset_name) / Path(file_name)
 
     dtypes = {
         "traceID": "string",
@@ -18,17 +19,17 @@ def load_trace(dataset_name: str,file_name:str="traces.csv"):
         "parentSpanID": "string",
     }
 
-    return pd.read_csv(data_path, dtype=dtypes)
+    return pd.read_csv(dataset_path, dtype=dtypes)
 
 
 
 
 def load_metrics(dataset_name: str,file_name:str="metrics.csv"):
-    data_path = Path(dataset_name) / Path(file_name)
+    dataset_path = DATA_PATH / Path(dataset_name) / Path(file_name)
 
-    return pd.read_csv(data_path)
+    return pd.read_csv(dataset_path)
 
 def load_logs(dataset_name: str,file_name:str="logs.csv"):
-    data_path = Path(dataset_name) / Path(file_name)
+    dataset_path = DATA_PATH / Path(dataset_name) / Path(file_name)
 
-    return pd.read_csv(data_path)
+    return pd.read_csv(dataset_path)
