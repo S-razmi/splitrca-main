@@ -23,7 +23,8 @@ def log_parser(log_file: pd.DataFrame):
 
 
 
-def feature_extractor(log_file: pd.DataFrame):
+def prep_logs(log_file: pd.DataFrame):
     log_file = log_parser(log_file=log_file)
     counts = log_file.groupby(["minute","container_name","tpl_id"]).size().unstack(fill_value=0)
     return counts
+
