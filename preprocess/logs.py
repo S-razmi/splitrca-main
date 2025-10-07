@@ -12,7 +12,8 @@ def log_parser(log_file: pd.DataFrame):
     # ---------- Step 2: Load RCAEval log_file ----------
     # log_file["minute"] = log_file["time"].dt.floor("T")
 
-    log_file['message'] = log_file['message'].astype(str)
+    log_file["message"] = log_file["message"].astype(str)
+
     # ---------- Step 3: Parse log_file into templates ----------
     def parse_log(message):
         result = template_miner.add_log_message(message)
@@ -22,9 +23,12 @@ def log_parser(log_file: pd.DataFrame):
     return log_file
 
 
-
 def prep_logs(log_file: pd.DataFrame):
     log_file = log_parser(log_file=log_file)
-    counts = log_file.groupby(["minute","container_name","tpl_id"]).size().unstack(fill_value=0)
+    log_file["minute"] = log_file["datetime"].dt.floor("min")
+    counts = (
+        log_file.groupby(["minute", "container_name", "tpl_id"])
+        .size()
+        .unstack(fill_value=0)
+    )
     return counts
-
