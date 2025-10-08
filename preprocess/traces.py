@@ -3,6 +3,8 @@ from tqdm import tqdm
 
 
 def prep_trace(trace_df: pd.DataFrame):
+    trace_df["minute"] = trace_df["datetime"].dt.floor("min")
+
     agg = (
         trace_df.groupby(["minute", "serviceName"])
         .agg(
