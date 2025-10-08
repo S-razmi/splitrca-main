@@ -5,3 +5,4 @@ temp/*
 *.ipynb
 
 checkpoints/*
+processed_data/*
