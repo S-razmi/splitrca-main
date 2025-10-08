@@ -1,0 +1,185 @@
+import torch
+import pickle
+import numpy as np
+import pandas as pd
+from pathlib import Path
+from tqdm import tqdm
+
+from preprocess.metrics import prep_metrics
+from preprocess.traces import prep_trace, extract_trace_edges
+from preprocess.logs import prep_logs
+from utils.data_loader import load_trace, load_logs, load_metrics
+
+
+def extract_graph_samples(
+    data_root: Path,
+    save_root: Path,
+    delta_minutes: int = 1,
+    experiment_phase: str = "RE3",
+):
+    """
+    Extract per-minute graph samples for RCAEval datasets and
+    aggregate all normal/abnormal samples into a single pickle file per run.
+
+    Args:
+        data_root (Path): path to base RCAEval data directory (e.g., ./data)
+        experiment_phase (str): experiment group ("RE2" or "RE3")
+        save_root (Path): output directory to save pickles
+        delta_minutes (int): safety margin before inject_time to still count as normal
+    """
+
+    # --------------------------- Validation ---------------------------
+    exp = experiment_phase.upper()
+    if exp == "RE1":
+        print("❌ RE1 is metrics-only; skipping.")
+        return
+    if exp not in {"RE2", "RE3"}:
+        raise ValueError("experiment_phase must be one of {'RE2', 'RE3'}")
+
+    # --------------------------- Find experiments ---------------------------
+    exp_folders = [
+        p for p in data_root.iterdir() if p.is_dir() and p.name.startswith(exp)
+    ]
+    if not exp_folders:
+        print(f"⚠️ No folders found for {exp} in {data_root}")
+        return
+
+    for exp_folder in exp_folders:
+        print(f"\n=== Processing {exp_folder.name} ===")
+        save_dir = save_root / exp / exp_folder.name
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
+        for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
+            fault_label = fault_folder.name
+
+            for run_folder in sorted(fault_folder.iterdir()):
+                if not run_folder.is_dir():
+                    continue
+
+                inject_path = run_folder / "inject_time.txt"
+                if not inject_path.exists():
+                    print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
+                    continue
+
+                try:
+                    inject_time = float(open(inject_path).read().strip())
+                except Exception as e:
+                    print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
+                    continue
+
+                # ------------------- Load telemetry -------------------
+                try:
+                    metrics_df = load_metrics(run_folder)
+                    metrics_df["datetime"] = pd.to_datetime(
+                        metrics_df["time"], unit="s", utc=True
+                    )
+                except Exception:
+                    print(f"⚠️ Missing metrics in {run_folder}")
+                    continue
+
+                try:
+                    logs_df = load_logs(run_folder)
+                    logs_df["datetime"] = pd.to_datetime(
+                        logs_df["timestamp"], unit="ns", utc=True
+                    )
+                except Exception:
+                    logs_df = pd.DataFrame(columns=["datetime"])
+
+                try:
+                    trace_df = load_trace(run_folder)
+                    trace_df["datetime"] = pd.to_datetime(
+                        trace_df["startTimeMillis"], unit="ms", utc=True
+                    )
+                except Exception:
+                    trace_df = pd.DataFrame(columns=["datetime"])
+
+                # ------------------- Preprocess each modality -------------------
+                minute_metrics = (
+                    prep_metrics(metrics_df) if not metrics_df.empty else pd.DataFrame()
+                )
+                minute_logs = (
+                    prep_logs(logs_df) if not logs_df.empty else pd.DataFrame()
+                )
+                minute_trace = (
+                    prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
+                )
+
+                # Extract graph structure (edges)
+                edges_by_minute = {}
+                if not trace_df.empty:
+                    _, edges_by_minute = extract_trace_edges(trace_df)
+
+                # Fuse all modalities
+                dfs = [
+                    df
+                    for df in [minute_metrics, minute_logs, minute_trace]
+                    if not df.empty
+                ]
+                if not dfs:
+                    print(f"⚠️ No usable data in {run_folder}")
+                    continue
+
+                fused = dfs[0]
+                for df in dfs[1:]:
+                    fused = fused.join(df, how="outer")
+                fused = fused.fillna(0.0)
+
+                # ------------------- Build samples -------------------
+                normal_samples, abnormal_samples = [], []
+
+                for minute, row in fused.iterrows():
+                    ts_unix = minute.timestamp()
+                    label = 0 if ts_unix < inject_time - 60 * delta_minutes else 1
+                    edges = edges_by_minute.get(minute, [])
+
+                    nodes = list(row.index)
+                    node_idx = {n: i for i, n in enumerate(nodes)}
+
+                    edge_index = (
+                        torch.tensor(
+                            [
+                                [node_idx[e[0]], node_idx[e[1]]]
+                                for e in edges
+                                if e[0] in node_idx and e[1] in node_idx
+                            ],
+                            dtype=torch.long,
+                        ).T
+                        if edges
+                        else torch.empty((2, 0), dtype=torch.long)
+                    )
+
+                    sample = {
+                        "x": torch.tensor(
+                            np.nan_to_num(
+                                pd.to_numeric(row, errors="coerce").to_numpy(), nan=0.0
+                            ),
+                            dtype=torch.float,
+                        ).unsqueeze(1),
+                        "edge_index": edge_index,
+                        "label": label,
+                        "timestamp": minute,
+                        "fault": fault_label,
+                        "experiment": exp_folder.name,
+                        "run": run_folder.name,
+                    }
+
+                    (normal_samples if label == 0 else abnormal_samples).append(sample)
+
+                # ------------------- Save aggregated pickles -------------------
+                out_dir = save_dir / fault_label / run_folder.name
+                out_dir.mkdir(parents=True, exist_ok=True)
+
+                if normal_samples:
+                    with open(out_dir / "normal.pkl", "wb") as f:
+                        pickle.dump(normal_samples, f)
+                if abnormal_samples:
+                    with open(out_dir / "abnormal.pkl", "wb") as f:
+                        pickle.dump(abnormal_samples, f)
+
+                print(
+                    f"✅ {fault_label}/{run_folder.name}: saved "
+                    f"{len(normal_samples)} normal, {len(abnormal_samples)} abnormal samples → {out_dir}"
+                )
+
+    print(f"\n🎯 Extraction complete for {experiment_phase}")
