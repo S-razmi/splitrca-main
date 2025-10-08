@@ -1,5 +1,5 @@
 import pandas as pd
-from config import DRAIN_STATE
+from configs import DRAIN_STATE
 from drain3 import TemplateMiner
 from drain3.file_persistence import FilePersistence
 
@@ -26,9 +26,20 @@ def log_parser(log_file: pd.DataFrame):
 def prep_logs(log_file: pd.DataFrame):
     log_file = log_parser(log_file=log_file)
     log_file["minute"] = log_file["datetime"].dt.floor("min")
+
     counts = (
         log_file.groupby(["minute", "container_name", "tpl_id"])
         .size()
         .unstack(fill_value=0)
     )
+
+    # Flatten the double index -> time index with prefixed columns
+    counts = counts.reset_index().pivot(index="minute", columns="container_name")
+
+    # Flatten MultiIndex columns and prefix with container name
+    counts.columns = [f"{col[1]}_{col[0]}" for col in counts.columns]
+
+    # Optional: fill missing values (if some containers missing in some minutes)
+    counts = counts.fillna(0).sort_index(axis=1)
+
     return counts
