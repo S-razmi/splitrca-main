@@ -9,6 +9,7 @@ from preprocess.metrics import prep_metrics
 from preprocess.traces import prep_trace, extract_trace_edges
 from preprocess.logs import prep_logs
 from utils.data_loader import load_trace, load_logs, load_metrics
+from utils.misc import extract_service_name
 
 
 def extract_graph_samples(
@@ -120,22 +121,123 @@ def extract_graph_samples(
                     print(f"⚠️ No usable data in {run_folder}")
                     continue
 
+                # ------------------- Fuse metrics, logs, traces -------------------
                 fused = dfs[0]
                 for df in dfs[1:]:
                     fused = fused.join(df, how="outer")
                 fused = fused.fillna(0.0)
 
-                # ------------------- Build samples -------------------
+                # traces = pd.read_csv(trace_df, usecols=["serviceName"])
+                valid_containers = set(logs_df["container_name"].dropna().unique())
+
+                svc_colmap = {}
+                for col in fused.columns:
+                    if "_" not in col:
+                        continue
+
+                    prefix = col.split("_", 1)[0]
+
+                    # Step 2 — Keep only valid service-prefixed metrics
+                    if prefix not in valid_containers:
+                        continue  # skip node/network/global features
+
+                    canonical = col.replace(prefix + "_", "", 1).lstrip("_")
+                    svc_colmap.setdefault(prefix, {})[canonical] = col
+
+                # Step 3 — Get full union of canonical features
+                all_features = sorted(
+                    {f for m in svc_colmap.values() for f in m.keys()}
+                )
+
+                # Step 4 — Reindex each service dataframe
+                per_service = {}
+                for svc in valid_containers:
+                    mapping = svc_colmap.get(svc, {})
+                    if mapping:
+                        df_svc = fused.loc[:, list(mapping.values())].rename(
+                            columns={v: k for k, v in mapping.items()}
+                        )
+                    else:
+                        df_svc = pd.DataFrame(
+                            index=fused.index
+                        )  # empty → fill with zeros
+
+                    df_svc = df_svc.reindex(columns=all_features, fill_value=0)
+                    per_service[svc] = df_svc
+                # ------------------- ART-style normalization -------------------
+                # Compute normalization stats from normal (pre-injection) window only
+                normal_mask = fused.index < pd.to_datetime(
+                    inject_time, unit="s", utc=True
+                )
+
+                if normal_mask.any():
+                    mu = fused.loc[normal_mask].mean()
+                    sigma = (
+                        fused.loc[normal_mask].std(ddof=0).replace(0, 1e-8)
+                    )  # avoid div by zero
+                else:
+                    # fallback: use global mean/std if no normal region found
+                    mu = fused.mean()
+                    sigma = fused.std(ddof=0).replace(0, 1e-8)
+
+                # Apply z-score normalization to full data
+                fused = (fused - mu) / sigma
+                fused = fused.fillna(0.0)
+
+                # ------------------- Build graph samples -------------------
                 normal_samples, abnormal_samples = [], []
+
+                # Precompute trace-derived services up to each minute
+                trace_df = trace_df.copy()
+                trace_df["minute"] = trace_df["datetime"].dt.floor("min")
+
+                # Precompute cumulative service sets up to each minute
+                unique_minutes = sorted(trace_df["minute"].unique())
+                services_seen = set()
+                services_by_minute = {}
+
+                for m in unique_minutes:
+                    current_services = set(
+                        trace_df.loc[trace_df["minute"] <= m, "serviceName"].unique()
+                    )
+                    services_seen |= current_services
+                    services_by_minute[m] = sorted(list(services_seen))
 
                 for minute, row in fused.iterrows():
                     ts_unix = minute.timestamp()
                     label = 0 if ts_unix < inject_time - 60 * delta_minutes else 1
                     edges = edges_by_minute.get(minute, [])
 
-                    nodes = list(row.index)
-                    node_idx = {n: i for i, n in enumerate(nodes)}
+                    # Use trace-derived active nodes up to this minute
+                    active_services = services_by_minute.get(minute, [])
+                    if not active_services:
+                        continue  # skip if no trace data yet
 
+                    # Keep only features whose service name prefix matches active services
+                    # (Metric columns may look like ts-order-service_container-... etc.)
+                    matched_cols = [
+                        c for c in row.index if any(svc in c for svc in active_services)
+                    ]
+
+                    if not matched_cols:
+                        continue  # no matching metrics
+
+                    feature_row = row[matched_cols]
+                    # Map each service to its features
+                    service_features = {}
+                    for col, val in feature_row.items():
+                        svc = next((s for s in active_services if s in col), None)
+                        if svc:
+                            service_features.setdefault(svc, []).append(val)
+
+                    # Build feature matrix for active nodes
+                    nodes = list(service_features.keys())
+                    node_features = torch.tensor(
+                        [service_features[n] for n in nodes], dtype=torch.float
+                    )
+
+                    # Map nodes to indices for edge building
+                    node_idx = {n: i for i, n in enumerate(nodes)}
                     edge_index = (
                         torch.tensor(
                             [
@@ -150,12 +252,7 @@ def extract_graph_samples(
                     )
 
                     sample = {
-                        "x": torch.tensor(
-                            np.nan_to_num(
-                                pd.to_numeric(row, errors="coerce").to_numpy(), nan=0.0
-                            ),
-                            dtype=torch.float,
-                        ).unsqueeze(1),
+                        "x": node_features,
                         "edge_index": edge_index,
                         "label": label,
                         "timestamp": minute,
