@@ -31,6 +31,10 @@ def extract_trace_edges(trace_df: pd.DataFrame):
         edges_df : DataFrame with columns [caller, callee, traceID, startTime, minute]
         edges_by_minute : Series mapping minute -> list of (caller, callee)
     """
+    if trace_df["datetime"].dtype.tz is None:
+        trace_df["datetime"] = pd.to_datetime(trace_df["datetime"], utc=True)
+    else:
+        trace_df["datetime"] = trace_df["datetime"].dt.tz_convert("UTC")
 
     # Ensure datetime format and minute column
     trace_df["minute"] = trace_df["datetime"].dt.floor("min")
