@@ -8,3 +8,4 @@ numpy
 tqdm
 pyyaml
 matplotlib
+scikit-learn
