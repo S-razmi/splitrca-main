@@ -1,11 +1,11 @@
 import pandas as pd
 from pathlib import Path
 
-from configs import DATA_PATH
+from configs import DATA_DIR
 
 
 def load_trace(dataset_name: str, file_name: str = "traces.csv"):
-    dataset_path = DATA_PATH / Path(dataset_name) / Path(file_name)
+    dataset_path = DATA_DIR / Path(dataset_name) / Path(file_name)
 
     dtypes = {
         "traceID": "string",
@@ -24,12 +24,12 @@ def load_trace(dataset_name: str, file_name: str = "traces.csv"):
 
 
 def load_metrics(dataset_name: str, file_name: str = "metrics.csv"):
-    dataset_path = DATA_PATH / Path(dataset_name) / Path(file_name)
+    dataset_path = DATA_DIR / Path(dataset_name) / Path(file_name)
 
     return pd.read_csv(dataset_path)
 
 
 def load_logs(dataset_name: str, file_name: str = "logs.csv"):
-    dataset_path = DATA_PATH / Path(dataset_name) / Path(file_name)
+    dataset_path = DATA_DIR / Path(dataset_name) / Path(file_name)
 
     return pd.read_csv(dataset_path)
