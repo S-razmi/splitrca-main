@@ -8,20 +8,75 @@ from sklearn.metrics import roc_auc_score
 import pandas as pd
 
 # ---- local imports ----
+from preprocess.logs import parse_logs
 from utils.extract_graph_samples import extract_graph_samples
 from utils.graph_dataset import GraphMinuteDataset
 from model.dyn_gae import DynamicGraphAutoencoder
 
 # ---------------- CONFIG ----------------
-from configs import DATA_PATH, PROCESSED_DIR, CHECKPOINT_DIR
+from configs import DATA_DIR, PROCESSED_DIR, CHECKPOINT_DIR, DRAIN_STATE_PATH
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 # ----------------------------------------
 
 
+# ---------------- Main Controller ----------------
+def fit_drain_parser(data_root: Path = DATA_DIR, state_path: Path = DRAIN_STATE_PATH):
+    """Scans RE2*/RE3* folders, trains Drain cumulatively, saves final state."""
+    exp_dirs = [
+        p
+        for p in data_root.iterdir()
+        if p.is_dir() and p.name.startswith(("RE2", "RE3"))
+    ]
+    if not exp_dirs:
+        raise FileNotFoundError(f"No RE2* or RE3* directories found in {data_root}")
+
+    exp_dirs = sorted(exp_dirs)
+    print(f"Found DataSets: {[p.name for p in exp_dirs]}")
+    fault_dirs = [
+        p for fault_dir in exp_dirs for p in fault_dir.iterdir() if p.is_dir()
+    ]
+    fault_dirs = sorted(fault_dirs)
+    print(f"Found Experiments Groups: {[p.name for p in fault_dirs]}")
+
+    for fault_dir in fault_dirs:
+        for run_dir in fault_dir.iterdir():
+            if not run_dir.is_dir():
+                continue
+
+            log_path = run_dir / "logs.csv"
+            inject_path = run_dir / "inject_time.txt"
+
+            if not log_path.exists() or not inject_path.exists():
+                print(f"⚠ Skipping {run_dir}, missing logs.csv or inject_time.txt")
+                continue
+
+            try:
+                df = pd.read_csv(log_path)
+                df["datetime"] = pd.to_datetime(df["timestamp"])
+                df = df.dropna(subset=["datetime", "message"])
+                df["message"] = df["message"].astype(str)
+
+                with open(inject_path) as f:
+                    inject_time = float(open(inject_path).read().strip())
+                    inject_time = pd.to_datetime(inject_time, unit="s")
+                if pd.isna(inject_time):
+                    raise ValueError(f"Invalid inject_time.txt in {inject_path.parent}")
+
+                train_df = df[df["datetime"] < inject_time]
+                print(
+                    f"→ Training Drain on {len(train_df)} pre-injection logs ({inject_path.parent})"
+                )
+                _ = parse_logs(train_df, state_path, True)
+            except Exception as e:
+                print(f"✗ Error processing {run_dir}: {e}")
+
+    print("\n✅ All experiments processed. Final Drain state saved at:", state_path)
+
+
 def run_preprocess():
     print("=== [1] PREPROCESSING RAW RCAEVAL DATA ===")
-    extract_graph_samples(data_root=DATA_PATH, save_root=PROCESSED_DIR)
+    extract_graph_samples(data_root=DATA_DIR, save_root=PROCESSED_DIR)
     print(f"✅ Finished preprocessing. Saved samples in {PROCESSED_DIR}")
 
 
@@ -124,8 +179,8 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--mode",
-        choices=["preprocess", "train", "eval"],
-        default="preprocess",
+        choices=["preprocess", "train", "eval", "fit_drain_parser"],
+        default="fit_drain_parser",
         help="Which stage to run: preprocess | train | eval",
     )
     parser.add_argument("--epochs", type=int, default=20)
@@ -147,3 +202,5 @@ if __name__ == "__main__":
             hidden=args.hidden,
             emb=args.emb,
         )
+    elif args.mode == "fit_drain_parser":
+        fit_drain_parser()
