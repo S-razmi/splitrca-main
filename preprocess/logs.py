@@ -1,30 +1,37 @@
 import pandas as pd
-from configs import DRAIN_STATE
+from configs import DRAIN_STATE_PATH
 from drain3 import TemplateMiner
+from drain3.template_miner_config import TemplateMinerConfig
+
 from drain3.file_persistence import FilePersistence
 
 
-def log_parser(log_file: pd.DataFrame):
+def parse_logs(
+    log_file: pd.DataFrame, state_path: str = DRAIN_STATE_PATH, persist: bool = False
+):
     # ---------- Step 1: Init Drain ----------
-    persistence = FilePersistence(DRAIN_STATE)
-    template_miner = TemplateMiner(persistence)
+    persistence = FilePersistence(state_path)
+    config = TemplateMinerConfig()
+    template_miner = TemplateMiner(persistence, config)
 
     # ---------- Step 2: Load RCAEval log_file ----------
     # log_file["minute"] = log_file["time"].dt.floor("T")
 
     log_file["message"] = log_file["message"].astype(str)
 
-    # ---------- Step 3: Parse log_file into templates ----------
-    def parse_log(message):
-        result = template_miner.add_log_message(message)
-        return result["cluster_id"]
+    if persist:
+        # Save intermediate state
+        template_miner.save_state(template_miner.drain)
+        print(f"✓ Updated Drain state saved to {state_path}")
 
-    log_file["tpl_id"] = log_file["message"].apply(parse_log)
+    log_file["tpl_id"] = log_file["message"].apply(
+        lambda m: template_miner.add_log_message(m)["cluster_id"]
+    )
     return log_file
 
 
 def prep_logs(log_file: pd.DataFrame):
-    log_file = log_parser(log_file=log_file)
+    log_file = parse_logs(log_file=log_file)
     log_file["minute"] = log_file["datetime"].dt.floor("min")
 
     counts = (
