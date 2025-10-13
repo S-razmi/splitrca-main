@@ -1,5 +1,6 @@
 import pandas as pd
 import re
+from torch_geometric.data import Batch
 
 
 def extract_service_name(feature_name: str):
@@ -54,3 +55,12 @@ def unify_container_features(fused: pd.DataFrame, trace_csv: str, fill_value=0.0
         per_service[svc] = df_svc
 
     return per_service, all_features
+
+
+def collate_sequence(batch):
+    seq_len = len(batch[0])  # all have equal length (e.g., 15)
+    batched_seq = []
+    for t in range(seq_len):
+        graphs_t = [sample[t] for sample in batch]
+        batched_seq.append(Batch.from_data_list(graphs_t))
+    return batched_seq
