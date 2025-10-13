@@ -6,6 +6,7 @@ import torch.nn.functional as F
 from datetime import datetime
 from sklearn.metrics import roc_auc_score
 import pandas as pd
+from tqdm import tqdm
 
 # ---- local imports ----
 from preprocess.logs import parse_logs
@@ -39,7 +40,7 @@ def fit_drain_parser(data_root: Path = DATA_DIR, state_path: Path = DRAIN_STATE_
     fault_dirs = sorted(fault_dirs)
     print(f"Found Experiments Groups: {[p.name for p in fault_dirs]}")
 
-    for fault_dir in fault_dirs:
+    for fault_dir in tqdm(fault_dirs):
         for run_dir in fault_dir.iterdir():
             if not run_dir.is_dir():
                 continue
@@ -180,7 +181,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode",
         choices=["preprocess", "train", "eval", "fit_drain_parser"],
-        default="fit_drain_parser",
+        default="preprocess",
         help="Which stage to run: preprocess | train | eval",
     )
     parser.add_argument("--epochs", type=int, default=20)
