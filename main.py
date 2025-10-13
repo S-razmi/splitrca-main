@@ -4,7 +4,7 @@ from pathlib import Path
 from torch_geometric.loader import DataLoader
 import torch.nn.functional as F
 from datetime import datetime
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import roc_auc_score, accuracy_score
 import pandas as pd
 from tqdm import tqdm
 
@@ -12,7 +12,8 @@ from tqdm import tqdm
 from preprocess.logs import parse_logs
 from utils.extract_graph_samples import extract_graph_samples
 from utils.graph_dataset import GraphMinuteDataset
-from model.dyn_gae import DynamicGraphAutoencoder
+from model.temporal_gnn import TemporalGNN
+from utils.misc import collate_sequence
 
 # ---------------- CONFIG ----------------
 from configs import DATA_DIR, PROCESSED_DIR, CHECKPOINT_DIR, DRAIN_STATE_PATH
@@ -81,41 +82,54 @@ def run_preprocess():
     print(f"✅ Finished preprocessing. Saved samples in {PROCESSED_DIR}")
 
 
-def run_train(epochs=20, lr=1e-3, hidden=64, emb=32):
-    print("=== [2] TRAINING DYNAMIC GRAPH AUTOENCODER ===")
+def run_train(epochs=20, lr=1e-3, hidden=64, num_classes=2):
+    print("=== [2] TRAINING TEMPORAL GNN ===")
 
+    # Dataset + dataloader
     train_ds = GraphMinuteDataset(PROCESSED_DIR, split="train")
-    train_loader = DataLoader(train_ds, batch_size=1, shuffle=True)
+    train_loader = DataLoader(
+        train_ds, batch_size=8, shuffle=True, collate_fn=collate_sequence
+    )
 
-    model = DynamicGraphAutoencoder(in_dim=1, hidden_dim=hidden, emb_dim=emb).to(device)
+    # Infer input dimension
+    sample_graph = train_ds[0][0]
+    in_dim = sample_graph.x.size(1)
+
+    # Initialize model and optimizer
+    model = TemporalGNN(in_dim=in_dim, hidden_dim=hidden, num_classes=num_classes).to(
+        device
+    )
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    criterion = torch.nn.CrossEntropyLoss()
 
-    prev_z = None
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    checkpoint_name = f"dgae_{timestamp}.pt"
+    ckpt_base = f"temporalgnn_{timestamp}"
 
+    # Training loop
     for epoch in range(epochs):
         model.train()
-        total_loss = 0
-        for data in train_loader:
-            data = data.to(device)
-            z, x_hat = model(data.x, data.edge_index)
-            recon_loss = F.mse_loss(x_hat, data.x)
-            smooth_loss = 0 if prev_z is None else F.mse_loss(z, prev_z.detach())
-            loss = recon_loss + 0.1 * smooth_loss
+        total_loss = 0.0
+
+        for sequence in train_loader:
+            # sequence: list of Batched graphs (length T)
+            sequence = [b.to(device) for b in sequence]
+
+            # label from last timestep (can change if needed)
+            y = sequence[-1].y.squeeze()
+
+            preds = model(sequence)
+            loss = criterion(preds, y)
 
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+
             total_loss += loss.item()
-            prev_z = z.detach()
 
         avg_loss = total_loss / len(train_loader)
-        print(f"[Epoch {epoch+1}/{epochs}] Loss: {avg_loss:.6f}")
+        print(f"[Epoch {epoch+1:03d}/{epochs}] Loss: {avg_loss:.6f}")
 
-        ckpt_path = (
-            CHECKPOINT_DIR / f"{checkpoint_name.replace('.pt', f'_epoch{epoch+1}.pt')}"
-        )
+        ckpt_path = CHECKPOINT_DIR / f"{ckpt_base}_epoch{epoch+1}.pt"
         torch.save(
             {
                 "epoch": epoch + 1,
@@ -127,23 +141,32 @@ def run_train(epochs=20, lr=1e-3, hidden=64, emb=32):
         )
         print(f"💾 Saved checkpoint: {ckpt_path}")
 
-    latest_path = CHECKPOINT_DIR / "dgae_latest.pt"
+    latest_path = CHECKPOINT_DIR / "temporalgnn_latest.pt"
     torch.save(model.state_dict(), latest_path)
     print(f"✅ Final model saved to {latest_path}")
 
 
-def run_eval(checkpoint_path=None, hidden=64, emb=32):
-    print("=== [3] EVALUATING MODEL ===")
+def run_eval(checkpoint_path=None, hidden=64, num_classes=2):
+    print("=== [3] EVALUATING TEMPORAL GNN ===")
 
     if checkpoint_path is None:
-        checkpoint_path = CHECKPOINT_DIR / "dgae_latest.pt"
+        checkpoint_path = CHECKPOINT_DIR / "temporalgnn_latest.pt"
 
+    # --- Dataset ---
     test_ds = GraphMinuteDataset(PROCESSED_DIR, split="test")
-    test_loader = DataLoader(test_ds, batch_size=1)
+    test_loader = DataLoader(
+        test_ds, batch_size=1, shuffle=False, collate_fn=collate_sequence
+    )
 
-    model = DynamicGraphAutoencoder(in_dim=1, hidden_dim=hidden, emb_dim=emb).to(device)
+    # --- Model setup ---
+    sample_graph = test_ds[0][0]
+    in_dim = sample_graph.x.size(1)
 
-    # load weights
+    model = TemporalGNN(in_dim=in_dim, hidden_dim=hidden, num_classes=num_classes).to(
+        device
+    )
+
+    # --- Load checkpoint ---
     if checkpoint_path.exists():
         print(f"Loading weights from {checkpoint_path}")
         ckpt = torch.load(checkpoint_path, map_location=device)
@@ -156,18 +179,33 @@ def run_eval(checkpoint_path=None, hidden=64, emb=32):
 
     model.eval()
 
-    scores, labels = [], []
+    # --- Evaluation loop ---
+    preds_all, labels_all, scores_all = [], [], []
     with torch.no_grad():
-        for data in test_loader:
-            data = data.to(device)
-            z, x_hat = model(data.x, data.edge_index)
-            score = F.mse_loss(x_hat, data.x, reduction="mean").item()
-            scores.append(score)
-            labels.append(data.y.item())
+        for sequence in test_loader:
+            sequence = [b.to(device) for b in sequence]
+            y_true = sequence[-1].y.squeeze().item()
 
-    auc = roc_auc_score(labels, scores) if len(set(labels)) > 1 else 0.0
-    print(f"AUC (Anomaly Detection): {auc:.4f}")
-    df = pd.DataFrame({"score": scores, "label": labels})
+            logits = model(sequence)
+            probs = torch.softmax(logits, dim=-1)
+            pred = torch.argmax(probs, dim=-1).item()
+            score = probs[:, 1].item() if probs.size(1) > 1 else probs.item()
+
+            preds_all.append(pred)
+            labels_all.append(y_true)
+            scores_all.append(score)
+
+    # --- Metrics ---
+    if len(set(labels_all)) > 1:
+        auc = roc_auc_score(labels_all, scores_all)
+    else:
+        auc = float("nan")
+    acc = accuracy_score(labels_all, preds_all)
+
+    print(f"AUC: {auc:.4f} | Accuracy: {acc:.4f}")
+
+    # --- Save results ---
+    df = pd.DataFrame({"score": scores_all, "pred": preds_all, "label": labels_all})
     out_path = Path("results_eval.csv")
     df.to_csv(out_path, index=False)
     print(f"✅ Saved results → {out_path}")
@@ -196,12 +234,11 @@ if __name__ == "__main__":
     if args.mode == "preprocess":
         run_preprocess()
     elif args.mode == "train":
-        run_train(epochs=args.epochs, lr=args.lr, hidden=args.hidden, emb=args.emb)
+        run_train(epochs=args.epochs, lr=args.lr, hidden=args.hidden)
     elif args.mode == "eval":
         run_eval(
             checkpoint_path=Path(args.checkpoint) if args.checkpoint else None,
             hidden=args.hidden,
-            emb=args.emb,
         )
     elif args.mode == "fit_drain_parser":
         fit_drain_parser()
