@@ -16,23 +16,26 @@ def parse_logs(
 
     # ---------- Step 2: Load RCAEval log_file ----------
     # log_file["minute"] = log_file["time"].dt.floor("T")
+    log_file = log_file.copy()
+    log_file.loc[:, "message"] = log_file["message"].astype(str)
 
-    log_file["message"] = log_file["message"].astype(str)
-
+    log_file.loc[:, "tpl_id"] = log_file["message"].apply(
+        lambda m: template_miner.add_log_message(m)["cluster_id"]
+    )
     if persist:
         # Save intermediate state
         template_miner.save_state(template_miner.drain)
         print(f"✓ Updated Drain state saved to {state_path}")
 
-    log_file["tpl_id"] = log_file["message"].apply(
-        lambda m: template_miner.add_log_message(m)["cluster_id"]
-    )
     return log_file
 
 
 def prep_logs(log_file: pd.DataFrame):
     log_file = parse_logs(log_file=log_file)
-    log_file["minute"] = log_file["datetime"].dt.floor("min")
+
+    log_file = log_file.copy()
+
+    log_file.loc[:, "minute"] = log_file["datetime"].dt.floor("min")
 
     counts = (
         log_file.groupby(["minute", "container_name", "tpl_id"])
