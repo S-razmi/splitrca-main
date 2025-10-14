@@ -5,6 +5,8 @@ import numpy as np
 from pathlib import Path
 from tqdm import tqdm
 from functools import reduce
+import csv
+
 
 from preprocess.metrics import prep_metrics
 from preprocess.traces import prep_trace, extract_trace_edges
@@ -49,11 +51,12 @@ def extract_graph_samples(
         print(f"\n=== Processing {exp_folder.name} ===")
         save_dir = save_root / exp / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
+        counter = 0
 
         fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
         for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
             fault_label = fault_folder.name
-
+            counter += 1
             for run_folder in sorted(fault_folder.iterdir()):
                 if not run_folder.is_dir():
                     continue
@@ -117,7 +120,7 @@ def extract_graph_samples(
                 )
 
                 nodes = trace_nodes | logs_nodes | metrics_nodes
-                features = trace_features | logs_features | metrics_features
+                features = trace_features | metrics_features
                 node_idx = {n: i for i, n in enumerate(nodes)}
 
                 # Extract graph structure (edges)
@@ -126,32 +129,81 @@ def extract_graph_samples(
                     _, edges_by_minute = extract_trace_edges(trace_df)
 
                 # ------------------- Fuse metrics, logs, traces -------------------
-                dfs = [minute_logs, minute_metrics, minute_trace]
+                dfs = [minute_metrics, minute_trace]
                 fused = reduce(
                     lambda left, right: pd.merge(
                         left, right, left_index=True, right_index=True, how="outer"
                     ),
                     dfs,
                 )
+                minute_metrics = minute_metrics.apply(
+                    pd.to_numeric, errors="coerce"
+                ).fillna(0.0)
+                minute_trace = minute_trace.apply(
+                    pd.to_numeric, errors="coerce"
+                ).fillna(0.0)
 
-                # ------------------- ART-style normalization -------------------
-                # Compute normalization stats from normal (pre-injection) window only
-                normal_mask = fused.index < pd.to_datetime(
-                    inject_time, unit="s", utc=True
+                # ---------------------------------------------------------
+                # 2️⃣  variance-stabilizing transform on trace features
+                # ---------------------------------------------------------
+                # these are typically heavy-tailed latency metrics
+                minute_trace = np.log1p(
+                    np.clip(minute_trace, a_min=0, a_max=None)
+                )  # log1p for positive values
+
+                # ---------------------------------------------------------
+                # 3️⃣  clip outliers (winsorization)
+                # ---------------------------------------------------------
+                # Avoid rare extreme spikes dominating μ/σ
+                q_low, q_high = minute_trace.quantile(0.01), minute_trace.quantile(0.99)
+                minute_trace = minute_trace.clip(lower=q_low, upper=q_high, axis=1)
+
+                # ---------------------------------------------------------
+                # 4️⃣  fuse modalities (outer join on timestamp)
+                # ---------------------------------------------------------
+                dfs = [minute_metrics, minute_trace]
+                fused = reduce(
+                    lambda left, right: pd.merge(
+                        left, right, left_index=True, right_index=True, how="outer"
+                    ),
+                    dfs,
                 )
+                fused = fused.fillna(0.0)
 
-                if normal_mask.any():
-                    mu = fused.loc[normal_mask].mean()
-                    sigma = (
-                        fused.loc[normal_mask].std(ddof=0).replace(0, 1e-8)
-                    )  # avoid div by zero
-                else:
-                    # fallback: use global mean/std if no normal region found
-                    mu = fused.mean()
-                    sigma = fused.std(ddof=0).replace(0, 1e-8)
+                # ---------------------------------------------------------
+                # 5️⃣  compute normalization statistics from normal window
+                # ---------------------------------------------------------
+                # normal_mask = fused.index < pd.to_datetime(inject_time, unit="s", utc=True)
 
-                # Apply z-score normalization to full data
+                mu = fused.mean()
+                sigma = fused.std(ddof=0)
+
+                # floor small std to avoid divide-by-zero
+                sigma = sigma.clip(lower=1e-3, upper=1e6)
+
+                # ---------------------------------------------------------
+                # 6️⃣  z-score normalization and final clipping
+                # ---------------------------------------------------------
                 fused = (fused - mu) / sigma
+                fused = fused.clip(-10, 10)
+                # # ------------------- ART-style normalization -------------------
+                # # Compute normalization stats from normal (pre-injection) window only
+                # normal_mask = fused.index < pd.to_datetime(
+                #     inject_time, unit="s", utc=True
+                # )
+
+                # if normal_mask.any():
+                #     mu = fused.loc[normal_mask].mean()
+                #     sigma = (
+                #         fused.loc[normal_mask].std(ddof=0).replace(0, 1e-8)
+                #     )  # avoid div by zero
+                # else:
+                #     # fallback: use global mean/std if no normal region found
+                #     mu = fused.mean()
+                #     sigma = fused.std(ddof=0).replace(0, 1e-8)
+
+                # # Apply z-score normalization to full data
+                # fused = (fused - mu) / sigma
 
                 node_feature_dictionary = {}
                 index = minute_logs.index
@@ -174,6 +226,7 @@ def extract_graph_samples(
                     edges = edges_by_minute.get(minute, [])
 
                     # Use trace-derived active nodes up to this minute
+
                     node_features = torch.tensor(
                         np.array(
                             [
@@ -184,6 +237,20 @@ def extract_graph_samples(
                         dtype=torch.float,
                     )
 
+                    # Ensure output directory exists
+                    out_dir = Path("temp")
+                    out_dir.mkdir(parents=True, exist_ok=True)
+
+                    csv_path = out_dir / f"{counter}.csv"
+
+                    with open(csv_path, "a", newline="") as f:
+                        writer = csv.writer(f)
+                        # Safely get first dataframe
+                        df = next(iter(node_feature_dictionary.values()))
+                        # Write its column names as one row
+                        writer.writerow(df.columns.tolist())
+
+                    print(f"✅ Saved feature names → {csv_path}")
                     # Map nodes to indices for edge building
                     edge_index = (
                         torch.tensor(
