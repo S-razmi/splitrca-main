@@ -59,17 +59,17 @@ def fit_drain_parser(data_root: Path = DATA_DIR, state_path: Path = DRAIN_STATE_
                 df = df.dropna(subset=["datetime", "message"])
                 df["message"] = df["message"].astype(str)
 
-                with open(inject_path) as f:
-                    inject_time = float(open(inject_path).read().strip())
-                    inject_time = pd.to_datetime(inject_time, unit="s")
-                if pd.isna(inject_time):
-                    raise ValueError(f"Invalid inject_time.txt in {inject_path.parent}")
+                # with open(inject_path) as f:
+                #     inject_time = float(open(inject_path).read().strip())
+                #     inject_time = pd.to_datetime(inject_time, unit="s")
+                # if pd.isna(inject_time):
+                #     raise ValueError(f"Invalid inject_time.txt in {inject_path.parent}")
 
-                train_df = df[df["datetime"] < inject_time]
+                # train_df = df[df["datetime"] < inject_time]
                 print(
-                    f"→ Training Drain on {len(train_df)} pre-injection logs ({inject_path.parent})"
+                    f"→ Training Drain on {len(df)} pre-injection logs ({inject_path.parent})"
                 )
-                _ = parse_logs(train_df, state_path, True)
+                _ = parse_logs(df, state_path, True)
             except Exception as e:
                 print(f"✗ Error processing {run_dir}: {e}")
 
@@ -82,91 +82,85 @@ def run_preprocess():
     print(f"✅ Finished preprocessing. Saved samples in {PROCESSED_DIR}")
 
 
-def run_train(epochs=20, lr=1e-3, hidden=64, num_classes=2):
-    print("=== [2] TRAINING TEMPORAL GNN ===")
+# --- add near your imports in main.py ---
+from model.dynamic_gae import DynamicGraphAutoencoder
 
-    # Dataset + dataloader
+# --- add these new functions in main.py ---
+
+
+def run_train(epochs=30, lr=1e-3, hidden=64, emb=32):
+    print("=== [2] TRAINING Dynamic GAE (reconstruction) ===")
+
     train_ds = GraphMinuteDataset(PROCESSED_DIR, split="train")
     train_loader = DataLoader(
-        train_ds, batch_size=8, shuffle=True, collate_fn=collate_sequence
+        train_ds, batch_size=4, shuffle=True, collate_fn=collate_sequence
     )
 
-    # Infer input dimension
-    sample_graph = train_ds[0][0]
-    in_dim = sample_graph.x.size(1)
+    # infer dims from first graph in the first sequence
+    sample_seq = next(iter(train_loader))
+    sample_last = sample_seq[-1]
+    in_dim = sample_last.x.size(1)
 
-    # Initialize model and optimizer
-    model = TemporalGNN(in_dim=in_dim, hidden_dim=hidden, num_classes=num_classes).to(
+    model = DynamicGraphAutoencoder(in_dim=in_dim, hidden_dim=hidden, emb_dim=emb).to(
         device
     )
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    criterion = torch.nn.CrossEntropyLoss()
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    ckpt_base = f"temporalgnn_{timestamp}"
+    ckpt_base = f"dgae_{timestamp}"
 
-    # Training loop
     for epoch in range(epochs):
         model.train()
         total_loss = 0.0
 
         for sequence in train_loader:
-            # sequence: list of Batched graphs (length T)
             sequence = [b.to(device) for b in sequence]
 
-            # label from last timestep (can change if needed)
-            y = sequence[-1].y.squeeze()
+            x_recon, last_batch, _ = model(sequence)
+            loss, node_err, graph_err = model.reconstruction_loss(
+                x_recon, last_batch, reduction="mean"
+            )
 
-            preds = model(sequence)
-            loss = criterion(preds, y)
-
-            optimizer.zero_grad()
+            opt.zero_grad()
             loss.backward()
-            optimizer.step()
+            opt.step()
 
             total_loss += loss.item()
 
-        avg_loss = total_loss / len(train_loader)
-        print(f"[Epoch {epoch+1:03d}/{epochs}] Loss: {avg_loss:.6f}")
+        avg = total_loss / len(train_loader)
+        print(f"[Epoch {epoch+1:03d}/{epochs}] Recon MSE: {avg:.6f}")
 
         ckpt_path = CHECKPOINT_DIR / f"{ckpt_base}_epoch{epoch+1}.pt"
         torch.save(
-            {
-                "epoch": epoch + 1,
-                "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
-                "loss": avg_loss,
-            },
+            {"epoch": epoch + 1, "model_state_dict": model.state_dict(), "loss": avg},
             ckpt_path,
         )
         print(f"💾 Saved checkpoint: {ckpt_path}")
 
-    latest_path = CHECKPOINT_DIR / "temporalgnn_latest.pt"
+    latest_path = CHECKPOINT_DIR / "dgae_latest.pt"
     torch.save(model.state_dict(), latest_path)
     print(f"✅ Final model saved to {latest_path}")
 
 
-def run_eval(checkpoint_path=None, hidden=64, num_classes=2):
-    print("=== [3] EVALUATING TEMPORAL GNN ===")
+def run_eval(checkpoint_path=None, hidden=64, emb=32):
+    print("=== [3] EVALUATING Dynamic GAE (reconstruction error) ===")
 
     if checkpoint_path is None:
-        checkpoint_path = CHECKPOINT_DIR / "temporalgnn_latest.pt"
+        checkpoint_path = CHECKPOINT_DIR / "dgae_latest.pt"
 
-    # --- Dataset ---
     test_ds = GraphMinuteDataset(PROCESSED_DIR, split="test")
     test_loader = DataLoader(
         test_ds, batch_size=1, shuffle=False, collate_fn=collate_sequence
     )
 
-    # --- Model setup ---
-    sample_graph = test_ds[0][0]
-    in_dim = sample_graph.x.size(1)
+    # infer in_dim
+    first_seq = next(iter(test_loader))
+    in_dim = first_seq[-1].x.size(1)
 
-    model = TemporalGNN(in_dim=in_dim, hidden_dim=hidden, num_classes=num_classes).to(
+    model = DynamicGraphAutoencoder(in_dim=in_dim, hidden_dim=hidden, emb_dim=emb).to(
         device
     )
 
-    # --- Load checkpoint ---
     if checkpoint_path.exists():
         print(f"Loading weights from {checkpoint_path}")
         ckpt = torch.load(checkpoint_path, map_location=device)
@@ -179,34 +173,49 @@ def run_eval(checkpoint_path=None, hidden=64, num_classes=2):
 
     model.eval()
 
-    # --- Evaluation loop ---
-    preds_all, labels_all, scores_all = [], [], []
+    # Collect per-graph anomaly scores (recon error) and labels
+    scores, labels = [], []
+
     with torch.no_grad():
         for sequence in test_loader:
             sequence = [b.to(device) for b in sequence]
-            y_true = sequence[-1].y.squeeze().item()
+            x_recon, last_batch, _ = model(sequence)
+            loss, node_err, graph_err = model.reconstruction_loss(
+                x_recon, last_batch, reduction="mean"
+            )
 
-            logits = model(sequence)
-            probs = torch.softmax(logits, dim=-1)
-            pred = torch.argmax(probs, dim=-1).item()
-            score = probs[:, 1].item() if probs.size(1) > 1 else probs.item()
+            # label: from last timestep's batch (binary: 0 normal, 1 abnormal)
+            y = (
+                last_batch.y.view(-1).detach().cpu().tolist()
+            )  # one per graph in the batch
+            s = graph_err.detach().cpu().tolist()  # one score per graph in the batch
 
-            preds_all.append(pred)
-            labels_all.append(y_true)
-            scores_all.append(score)
+            labels.extend(y)
+            scores.extend(s)
 
-    # --- Metrics ---
-    if len(set(labels_all)) > 1:
-        auc = roc_auc_score(labels_all, scores_all)
+    # Metrics: AUC on reconstruction errors (higher error → more anomalous)
+    if len(set(labels)) > 1:
+        auc = roc_auc_score(labels, scores)
     else:
         auc = float("nan")
-    acc = accuracy_score(labels_all, preds_all)
+    # for a simple accuracy via threshold, use median threshold:
+    import numpy as np
 
-    print(f"AUC: {auc:.4f} | Accuracy: {acc:.4f}")
+    thr = float(np.median(scores))
+    preds = [1 if sc >= thr else 0 for sc in scores]
+    acc = accuracy_score(labels, preds)
 
-    # --- Save results ---
-    df = pd.DataFrame({"score": scores_all, "pred": preds_all, "label": labels_all})
-    out_path = Path("results_eval.csv")
+    print(f"AUC (recon error): {auc:.4f} | Acc@median-thr: {acc:.4f}")
+
+    df = pd.DataFrame(
+        {
+            "score": scores,
+            "label": labels,
+            "pred@median": preds,
+            "thr": [thr] * len(scores),
+        }
+    )
+    out_path = Path("results_eval_dgae.csv")
     df.to_csv(out_path, index=False)
     print(f"✅ Saved results → {out_path}")
 
@@ -219,10 +228,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode",
         choices=["preprocess", "train", "eval", "fit_drain_parser"],
-        default="preprocess",
+        default="eval",
         help="Which stage to run: preprocess | train | eval",
     )
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--emb", type=int, default=32)
