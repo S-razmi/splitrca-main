@@ -19,9 +19,9 @@ class GraphMinuteDataset(InMemoryDataset):
                 graphs = []
                 for obj in sequence:
                     data = Data(
-                        x=torch.tensor(obj["x"], dtype=torch.float),
-                        edge_index=torch.tensor(obj["edge_index"], dtype=torch.long),
-                        y=torch.tensor([obj["label"]], dtype=torch.long),
+                        x=obj["x"],
+                        edge_index=obj["edge_index"],
+                        y=obj["label"],
                     )
                     graphs.append(data)
                 self.samples.append(graphs)
