@@ -129,7 +129,7 @@ def extract_graph_samples(
                     _, edges_by_minute = extract_trace_edges(trace_df)
 
                 # ------------------- Fuse metrics, logs, traces -------------------
-                dfs = [minute_metrics, minute_trace]
+                dfs = [minute_metrics, minute_trace, minute_logs]
                 fused = reduce(
                     lambda left, right: pd.merge(
                         left, right, left_index=True, right_index=True, how="outer"
@@ -142,33 +142,6 @@ def extract_graph_samples(
                 minute_trace = minute_trace.apply(
                     pd.to_numeric, errors="coerce"
                 ).fillna(0.0)
-
-                # ---------------------------------------------------------
-                # 2️⃣  variance-stabilizing transform on trace features
-                # ---------------------------------------------------------
-                # these are typically heavy-tailed latency metrics
-                minute_trace = np.log1p(
-                    np.clip(minute_trace, a_min=0, a_max=None)
-                )  # log1p for positive values
-
-                # ---------------------------------------------------------
-                # 3️⃣  clip outliers (winsorization)
-                # ---------------------------------------------------------
-                # Avoid rare extreme spikes dominating μ/σ
-                q_low, q_high = minute_trace.quantile(0.01), minute_trace.quantile(0.99)
-                minute_trace = minute_trace.clip(lower=q_low, upper=q_high, axis=1)
-
-                # ---------------------------------------------------------
-                # 4️⃣  fuse modalities (outer join on timestamp)
-                # ---------------------------------------------------------
-                dfs = [minute_metrics, minute_trace]
-                fused = reduce(
-                    lambda left, right: pd.merge(
-                        left, right, left_index=True, right_index=True, how="outer"
-                    ),
-                    dfs,
-                )
-                fused = fused.fillna(0.0)
 
                 # ---------------------------------------------------------
                 # 5️⃣  compute normalization statistics from normal window
