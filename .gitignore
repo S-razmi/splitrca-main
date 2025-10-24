@@ -6,6 +6,7 @@ temp/*
 *.ipynb
 *.csv
 *.json
+*.bin
 
 checkpoints/*
 processed_data/*
