@@ -4,97 +4,130 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 from transformers import AutoTokenizer, AutoModel
+from torch.utils.data import DataLoader, Dataset
+from itertools import chain
+import warnings
+
+warnings.filterwarnings("ignore")
 
 
 # ------------------------------------------------------------
-# 1. Stateless Normalizer
+# 1. Stateless Normalizer (Vectorized where possible)
 # ------------------------------------------------------------
-def stateless_normalize(line: str) -> str:
-    """Regex-based, stateless log normalization (no learned state)."""
-    line = re.sub(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?", "<TIME>", line)
-    line = re.sub(r"\b\d{2}:\d{2}(:\d{2})?\b", "<TIME>", line)
-    line = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<IP>", line)
-    line = re.sub(r"ip-\d+-\d+-\d+-\d+(?:\.[A-Za-z0-9\.\-]+)?", "<HOST>", line)
-    line = re.sub(r"\b[0-9a-fA-F]{8,}\b", "<HEX>", line)
-    line = re.sub(r"(/[\w\.-]+)+", "<PATH>", line)
-    line = re.sub(r"https?://[^\s]+", "<URL>", line)
-    line = re.sub(r"\b\d+\b", "<NUM>", line)
-    line = re.sub(r"\s+", " ", line).strip()
-    return line
+class StatelessNormalizer:
+    def __init__(self):
+        self.patterns = [
+            (r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?", "<TIME>"),
+            (r"\b\d{2}:\d{2}(:\d{2})?\b", "<TIME>"),
+            (r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<IP>"),
+            (r"ip-\d+-\d+-\d+-\d+(?:\.[A-Za-z0-9\.\-]+)?", "<HOST>"),
+            (r"\b[0-9a-fA-F]{8,}\b", "<HEX>"),
+            (r"(/[\w\.-]+)+", "<PATH>"),
+            (r"https?://[^\s]+", "<URL>"),
+            (r"\b\d+\b", "<NUM>"),
+        ]
+        self.compiled = [(re.compile(p), r) for p, r in self.patterns]
+
+    def normalize(self, text: str) -> str:
+        for pat, repl in self.compiled:
+            text = pat.sub(repl, text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    def normalize_list(self, texts: list[str]) -> list[str]:
+        # Still sequential, but pre-compiled + avoids repeated function calls
+        return [self.normalize(t) for t in texts]
 
 
 # ------------------------------------------------------------
-# 2. Stateless BERT Embedder
+# 2. Batched BERT Embedder (GPU-optimized)
 # ------------------------------------------------------------
-class StatelessLogEmbedder:
-    def __init__(self, model_name: str = "bert-base-uncased", device: str = None):
+class BatchedLogEmbedder:
+    def __init__(
+        self,
+        model_name: str = "bert-base-uncased",
+        device: str = None,
+        batch_size: int = 32,
+    ):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.batch_size = batch_size
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModel.from_pretrained(model_name).to(self.device)
         self.model.eval()
 
-    def encode(self, texts: list[str]) -> np.ndarray:
-        """Encode a list of log lines → [N, hidden_dim] embeddings."""
-        if len(texts) == 0:
-            return np.zeros((1, self.model.config.hidden_size))
+    @torch.no_grad()
+    def encode_batch(self, texts: list[str]) -> np.ndarray:
+        """Encode list of texts in batches → [N, hidden_dim]"""
+        if not texts:
+            hidden = self.model.config.hidden_size
+            return np.zeros((0, hidden), dtype=np.float32)
 
         embeddings = []
-        for text in texts:
+        for i in range(0, len(texts), self.batch_size):
+            batch = texts[i : i + self.batch_size]
             inputs = self.tokenizer(
-                text, return_tensors="pt", truncation=True, padding=True
-            )
-            inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            with torch.no_grad():
-                outputs = self.model(**inputs)
-                last_hidden = outputs.last_hidden_state
-                mask = (
-                    inputs["attention_mask"]
-                    .unsqueeze(-1)
-                    .expand(last_hidden.size())
-                    .float()
-                )
-                mean_pooled = (last_hidden * mask).sum(1) / mask.sum(1)
-                embeddings.append(mean_pooled.cpu().numpy().flatten())
-        return np.stack(embeddings)
+                batch,
+                return_tensors="pt",
+                truncation=True,
+                padding=True,
+                max_length=512,
+            ).to(self.device)
+
+            outputs = self.model(**inputs)
+            last_hidden = outputs.last_hidden_state  # [B, L, D]
+
+            # Mean pooling over sequence length
+            mask = inputs["attention_mask"].unsqueeze(-1).float()
+            pooled = (last_hidden * mask).sum(1) / mask.sum(1)
+            embeddings.append(pooled.cpu().numpy())
+
+        return np.concatenate(embeddings, axis=0)
 
     def aggregate_minute(self, logs: list[str]) -> np.ndarray:
-        """Aggregate all logs in a minute into a single vector (mean pooling)."""
-        embeddings = self.encode(logs)
-        return np.mean(embeddings, axis=0)
+        """Encode and mean-pool logs in a minute"""
+        if not logs:
+            return np.zeros(self.model.config.hidden_size, dtype=np.float32)
+        embeddings = self.encode_batch(logs)
+        return embeddings.mean(axis=0)
 
 
 # ------------------------------------------------------------
-# 3. Minute-level Aggregation Function
+# 3. Fully Optimized Minute-level Aggregation
 # ------------------------------------------------------------
-def prep_logs(log_file: pd.DataFrame) -> pd.DataFrame:
+def prep_logs(log_file: pd.DataFrame, batch_size: int = 256) -> pd.DataFrame:
     """
-    Aggregate all logs within each minute (across all containers) into a single vector.
-    Output: DataFrame indexed by 'minute', with embedding columns [emb_0 ... emb_n].
+    Fast version:
+    - Vectorized normalization
+    - Grouped batch encoding
+    - Minimal Python loops
     """
-    # --- Prepare ---
-    log_file = log_file.copy()
-    log_file["message"] = log_file["message"].astype(str)
-    log_file["message_norm"] = log_file["message"].apply(stateless_normalize)
-    log_file["minute"] = log_file["datetime"].dt.floor("min")
+    df = log_file.copy()
+    df["message"] = df["message"].astype(str)
+    df["minute"] = pd.to_datetime(df["datetime"]).dt.floor("min")
 
-    embedder = StatelessLogEmbedder()
+    # --- 1. Normalize all messages in one go ---
+    normalizer = StatelessNormalizer()
+    print("Normalizing messages...")
+    df["message_norm"] = normalizer.normalize_list(df["message"].tolist())
 
-    # --- Aggregate per minute ---
+    # --- 2. Group by minute and collect texts ---
+    print("Grouping logs by minute...")
+    grouped = df.groupby("minute")["message_norm"].apply(list)
+
+    # --- 3. Batch encode per-minute logs ---
+    embedder = BatchedLogEmbedder(batch_size=batch_size)
     vectors = []
-    for minute, group in tqdm(
-        log_file.groupby("minute"), desc="Encoding minute-level embeddings"
-    ):
-        logs = group["message_norm"].tolist()
+
+    print(f"Encoding {len(grouped)} minute(s) with batched BERT...")
+    for minute, logs in tqdm(grouped.items(), desc="Minute embeddings"):
         vec = embedder.aggregate_minute(logs)
         vectors.append((minute, vec))
 
-    # --- Convert to DataFrame ---
-    records = []
-    for minute, vec in vectors:
-        row = {"minute": minute}
-        row.update({f"emb_{i}": v for i, v in enumerate(vec)})
-        records.append(row)
-
+    # --- 4. Build final DataFrame ---
+    records = [
+        {"minute": minute, **{f"emb_{i}": v for i, v in enumerate(vec)}}
+        for minute, vec in vectors
+    ]
     df_emb = pd.DataFrame(records).set_index("minute").sort_index()
-    print(f"\n✓ Generated per-minute embeddings table: {df_emb.shape}")
+
+    print(f"Generated per-minute embeddings: {df_emb.shape}")
     return df_emb
