@@ -13,6 +13,8 @@ from preprocess.traces import prep_trace, extract_trace_edges
 from preprocess.logs import prep_logs
 from utils.data_loader import load_trace, load_logs, load_metrics
 
+from configs import LOG_EMBEDDER_BATCH_SIZE
+
 
 def extract_graph_samples(
     data_root: Path,
@@ -103,7 +105,9 @@ def extract_graph_samples(
                     prep_metrics(metrics_df) if not metrics_df.empty else pd.DataFrame()
                 )
                 minute_logs = (
-                    prep_logs(logs_df) if not logs_df.empty else pd.DataFrame()
+                    prep_logs(logs_df, batch_size=LOG_EMBEDDER_BATCH_SIZE)
+                    if not logs_df.empty
+                    else pd.DataFrame()
                 )
                 minute_trace = (
                     prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
@@ -120,7 +124,7 @@ def extract_graph_samples(
                 )
 
                 nodes = trace_nodes | logs_nodes | metrics_nodes
-                features = trace_features | metrics_features
+                features = trace_features | metrics_features | logs_features
                 node_idx = {n: i for i, n in enumerate(nodes)}
 
                 # Extract graph structure (edges)
@@ -254,6 +258,10 @@ def extract_graph_samples(
                 out_dir = save_dir / fault_label / run_folder.name
                 out_dir.mkdir(parents=True, exist_ok=True)
 
+                minute_metrics.to_csv(out_dir / "minute_metrics.csv")
+                minute_logs.to_csv(out_dir / "minute_logs.csv")
+                minute_trace.to_csv(out_dir / "minute_trace.csv")
+
                 if normal_samples:
                     with open(out_dir / "normal.pkl", "wb") as f:
                         pickle.dump(normal_samples, f)
@@ -265,5 +273,3 @@ def extract_graph_samples(
                     f"✅ {fault_label}/{run_folder.name}: saved "
                     f"{len(normal_samples)} normal, {len(abnormal_samples)} abnormal samples → {out_dir}"
                 )
-
-    print(f"\n🎯 Extraction complete for {experiment_phase}")
