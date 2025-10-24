@@ -53,12 +53,10 @@ def extract_graph_samples(
         print(f"\n=== Processing {exp_folder.name} ===")
         save_dir = save_root / exp / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
-        counter = 0
 
         fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
         for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
             fault_label = fault_folder.name
-            counter += 1
             for run_folder in sorted(fault_folder.iterdir()):
                 if not run_folder.is_dir():
                     continue
@@ -213,21 +211,6 @@ def extract_graph_samples(
                         ),
                         dtype=torch.float,
                     )
-
-                    # Ensure output directory exists
-                    out_dir = Path("temp")
-                    out_dir.mkdir(parents=True, exist_ok=True)
-
-                    csv_path = out_dir / f"{counter}.csv"
-
-                    with open(csv_path, "a", newline="") as f:
-                        writer = csv.writer(f)
-                        # Safely get first dataframe
-                        df = next(iter(node_feature_dictionary.values()))
-                        # Write its column names as one row
-                        writer.writerow(df.columns.tolist())
-
-                    print(f"✅ Saved feature names → {csv_path}")
                     # Map nodes to indices for edge building
                     edge_index = (
                         torch.tensor(
