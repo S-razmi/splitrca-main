@@ -21,6 +21,10 @@ from configs import DATA_DIR, PROCESSED_DIR, CHECKPOINT_DIR, DRAIN_STATE_PATH
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 # ----------------------------------------
 
+# --- add near your imports in main.py ---
+from model.dynamic_gae import DynamicGraphAutoencoder
+
+# --- add these new functions in main.py ---
 
 # # ---------------- Main Controller ----------------
 # def fit_drain_parser(data_root: Path = DATA_DIR, state_path: Path = DRAIN_STATE_PATH):
@@ -80,12 +84,6 @@ def run_preprocess():
     print("=== [1] PREPROCESSING RAW RCAEVAL DATA ===")
     extract_graph_samples(data_root=DATA_DIR, save_root=PROCESSED_DIR)
     print(f"✅ Finished preprocessing. Saved samples in {PROCESSED_DIR}")
-
-
-# --- add near your imports in main.py ---
-from model.dynamic_gae import DynamicGraphAutoencoder
-
-# --- add these new functions in main.py ---
 
 
 def run_train(epochs=30, lr=1e-3, hidden=64, emb=32):
