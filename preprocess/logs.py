@@ -93,7 +93,7 @@ class BatchedLogEmbedder:
 # ------------------------------------------------------------
 # 3. Fully Optimized Minute-level Aggregation
 # ------------------------------------------------------------
-def prep_logs(log_file: pd.DataFrame, batch_size: int = 256) -> pd.DataFrame:
+def prep_logs(log_file: pd.DataFrame, batch_size: int = 32) -> pd.DataFrame:
     """
     Fast version:
     - Vectorized normalization
