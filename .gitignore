@@ -1,5 +1,13 @@
 data/*
+data
 __pycache__
 temp/*
 
 *.ipynb
+*.csv
+*.json
+*.bin
+*.zip
+
+checkpoints/*
+processed_data/*

@@ -1,2 +1,11 @@
 pandas
 drain3
+torch>=2.1
+torch-geometric>=2.5
+torch-scatter
+torch-sparse
+numpy
+tqdm
+pyyaml
+matplotlib
+scikit-learn
