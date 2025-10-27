@@ -5,28 +5,34 @@ from pathlib import Path
 
 
 class GraphMinuteDataset(InMemoryDataset):
-    def __init__(self, root, split="train"):
+    def __init__(self, root, split="Train"):
         super().__init__(root)
         self.samples = []
 
-        target_keyword = "normal" if split == "train" else "abnormal"
+        dir = root / split
+        faults_dir = [p for p in dir.iterdir()]
 
-        for pkl_path in Path(root).rglob("*.pkl"):
-            if target_keyword in pkl_path.stem.lower():
-                with open(pkl_path, "rb") as f:
+        for fault in faults_dir:
+            for path in fault.iterdir():
+                ab_path = path / "abnormal.pkl"
+                nr_path = path / "normal.pkl"
+                with open(nr_path, "rb") as f:
                     sequence = pickle.load(f)  # list of 15 graphs
+                if split == "Test":
+                    with open(ab_path, "rb") as f:
+                        sequence.extend(pickle.load(f))  # list of 15 graphs
 
                 graphs = []
                 for obj in sequence:
                     data = Data(
                         x=obj["x"],
                         edge_index=obj["edge_index"],
-                        y=obj["label"],
+                        y=torch.tensor([obj["label"]], dtype=torch.long),
                     )
                     graphs.append(data)
                 self.samples.append(graphs)
 
-        print(f"Loaded {len(self.samples)} {target_keyword} sequences from {root}")
+        print(f"Loaded {len(self.samples)} {split} sequences from {root}")
 
     def len(self):
         return len(self.samples)
