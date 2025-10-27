@@ -46,8 +46,8 @@ class DynamicGraphAutoencoder(nn.Module):
           z_last: latent node embeddings after GRU (for optional use)
         """
         T = len(sequence)
-        if T < 2:
-            raise ValueError("Need a window length >= 2 (past -> reconstruct last).")
+        # if T < 2:
+        #     raise ValueError("Need a window length >= 2 (past -> reconstruct last).")
 
         # 1) GCN on each timestep → collect per-node embeddings
         Z = []
