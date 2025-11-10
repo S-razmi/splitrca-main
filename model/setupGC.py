@@ -11,7 +11,10 @@ from torch_geometric.transforms import OneHotDegree
 from model.models import GIN, serverGIN
 from model.server import Server
 from model.client import Client_GC
+from utils.graph_dataset import GraphMinuteDataset
 from utils.utils import get_maxDegree, get_stats, split_data, get_numGraphLabels
+from utils.misc import collate_sequence
+from configs import PROCESSED_DIR
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -92,196 +95,29 @@ def prepareData_oneDS(
     return splitedData, df
 
 
-def prepareData_multiDS(
-    datapath, group="small", batchSize=32, convert_x=False, seed=None
-):
-
-    if group == "molecules" or group == "molecules_tiny" or group == "SM":
-        datasets = ["MUTAG", "BZR", "COX2", "DHFR", "PTC_MR", "AIDS", "NCI1"]
-    if group == "small":
-        datasets = [
-            "MUTAG",
-            "BZR",
-            "COX2",
-            "DHFR",
-            "PTC_MR",  # small molecules
-            "ENZYMES",
-            "DD",
-            "PROTEINS",
-        ]  # bioinformatics
-    if group == "mix" or group == "mix_tiny" or group == "SM-BIO-SN":
-        datasets = [
-            "MUTAG",
-            "BZR",
-            "COX2",
-            "DHFR",
-            "PTC_MR",
-            "AIDS",
-            "NCI1",  # small molecules
-            "ENZYMES",
-            "DD",
-            "PROTEINS",  # bioinformatics
-            "COLLAB",
-            "IMDB-BINARY",
-            "IMDB-MULTI",
-        ]  # social networks
-    if group == "biochem" or group == "biochem_tiny" or group == "SM-BIO":
-        datasets = [
-            "MUTAG",
-            "BZR",
-            "COX2",
-            "DHFR",
-            "PTC_MR",
-            "AIDS",
-            "NCI1",  # small molecules
-            "ENZYMES",
-            "DD",
-            "PROTEINS",
-        ]  # bioinformatics
-
-    if group == "SM-SN-CV":
-        datasets = [
-            "MUTAG",
-            "BZR",
-            "COX2",
-            "DHFR",
-            "PTC_MR",
-            "AIDS",
-            "NCI1",  # small molecules
-            "COLLAB",
-            "IMDB-BINARY",
-            "IMDB-MULTI",  # social networks
-            "Letter-low",
-            "Letter-high",
-            "Letter-med",
-        ]  # computer vision
-    if group == "SM-CV":
-        datasets = [
-            "MUTAG",
-            "BZR",
-            "COX2",
-            "DHFR",
-            "PTC_MR",
-            "AIDS",
-            "NCI1",  # small molecules
-            "Letter-low",
-            "Letter-high",
-            "Letter-med",
-        ]  # computer vision
-    if group == "BIO-SN-CV":
-        datasets = [
-            "ENZYMES",
-            "DD",
-            "PROTEINS",  # bioinformatics
-            "COLLAB",
-            "IMDB-BINARY",
-            "IMDB-MULTI",  # social networks
-            "Letter-low",
-            "Letter-high",
-            "Letter-med",
-        ]  # computer vision
-    if group == "BIO-SN-CV_new":
-        datasets = [
-            "ENZYMES",
-            "DD",
-            "PROTEINS",  # bioinformatics
-            "COLLAB",
-            "IMDB-BINARY",
-            "IMDB-MULTI",  # social networks
-            "MSRC_9",
-            "MSRC_21",
-        ]  # computer vision
-    if group == "SM-SN":
-        datasets = [
-            "MUTAG",
-            "BZR",
-            "COX2",
-            "DHFR",
-            "PTC_MR",
-            "AIDS",
-            "NCI1",  # small molecules
-            "COLLAB",
-            "IMDB-BINARY",
-            "IMDB-MULTI",
-        ]  # social networks
-    if group == "BIO-SN":
-        datasets = [
-            "ENZYMES",
-            "DD",
-            "PROTEINS",  # bioinformatics
-            "COLLAB",
-            "IMDB-BINARY",
-            "IMDB-MULTI",
-        ]  # social networks
-    if group == "SN":
-        datasets = ["COLLAB", "IMDB-BINARY", "IMDB-MULTI"]  # social networks
-    if group == "BIO":
-        datasets = ["ENZYMES", "DD", "PROTEINS"]  # bioinformatics
-
+def prepare_datasets(datapath, datasets, batchSize=4, seed=None):
     splitedData = {}
     df = pd.DataFrame()
     for data in datasets:
-        if data == "COLLAB":
-            tudataset = TUDataset(
-                f"{datapath}/TUDataset",
-                data,
-                pre_transform=OneHotDegree(491, cat=False),
-            )
-        elif data == "IMDB-BINARY":
-            tudataset = TUDataset(
-                f"{datapath}/TUDataset",
-                data,
-                pre_transform=OneHotDegree(135, cat=False),
-            )
-        elif data == "IMDB-MULTI":
-            tudataset = TUDataset(
-                f"{datapath}/TUDataset", data, pre_transform=OneHotDegree(88, cat=False)
-            )
-        else:
-            tudataset = TUDataset(f"{datapath}/TUDataset", data)
-            if convert_x:
-                maxdegree = get_maxDegree(tudataset)
-                tudataset = TUDataset(
-                    f"{datapath}/TUDataset",
-                    data,
-                    transform=OneHotDegree(maxdegree, cat=False),
-                )
-
-        graphs = [x for x in tudataset]
-        print("  **", data, len(graphs))
-
-        graphs_train, graphs_valtest = split_data(
-            graphs, test=0.2, shuffle=True, seed=seed
+        dataset_dir = datapath / data
+        train_ds = GraphMinuteDataset(dataset_dir, split="Train")
+        test_ds = GraphMinuteDataset(dataset_dir, split="Test")
+        train_loader = DataLoader(
+            train_ds,
+            batch_size=batchSize,
+            shuffle=True,
+            seed=seed,
+            collate_fn=collate_sequence,
         )
-        graphs_val, graphs_test = split_data(
-            graphs_valtest, train=0.5, test=0.5, shuffle=True, seed=seed
+        test_loader = DataLoader(
+            test_ds,
+            batch_size=batchSize,
+            shuffle=True,
+            seed=seed,
+            collate_fn=collate_sequence,
         )
-        if group.endswith("tiny"):
-            graphs, _ = split_data(graphs, train=150, shuffle=True, seed=seed)
-            graphs_train, graphs_valtest = split_data(
-                graphs, test=0.2, shuffle=True, seed=seed
-            )
-            graphs_val, graphs_test = split_data(
-                graphs_valtest, train=0.5, test=0.5, shuffle=True, seed=seed
-            )
+        splitedData[data] = ({"train": train_loader, "test": test_loader},)
 
-        num_node_features = graphs[0].num_node_features
-        num_graph_labels = get_numGraphLabels(graphs_train)
-
-        dataloader_train = DataLoader(graphs_train, batch_size=batchSize, shuffle=True)
-        dataloader_val = DataLoader(graphs_val, batch_size=batchSize, shuffle=True)
-        dataloader_test = DataLoader(graphs_test, batch_size=batchSize, shuffle=True)
-
-        splitedData[data] = (
-            {"train": dataloader_train, "val": dataloader_val, "test": dataloader_test},
-            num_node_features,
-            num_graph_labels,
-            len(graphs_train),
-        )
-
-        df = get_stats(
-            df, data, graphs_train, graphs_val=graphs_val, graphs_test=graphs_test
-        )
     return splitedData, df
 
 
@@ -290,11 +126,16 @@ def setup_devices(splitedData, args):
     clients = []
     for idx, ds in enumerate(splitedData.keys()):
         idx_clients[idx] = ds
-        dataloaders, num_node_features, num_graph_labels, train_size = splitedData[ds]
+        (
+            dataloaders,
+            num_node_features,
+        ) = splitedData[ds]
+        first_seq = next(iter(dataloaders[0]))
+        num_node_features = first_seq[-1].x.size(1)
+        train_size = first_seq[-1].x.size(0)
         cmodel_gc = GIN(
             num_node_features,
             args.hidden,
-            num_graph_labels,
             args.nlayer,
             args.dropout,
             args,
