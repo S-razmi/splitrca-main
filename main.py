@@ -80,7 +80,10 @@ if __name__ == "__main__":
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
     parser.add_argument(
-        "--datapath", type=str, default="./data", help="The input path of data."
+        "--datapath",
+        type=str,
+        default="./processed_data",
+        help="The input path of data.",
     )
     parser.add_argument(
         "--outbase", type=str, default="./outputs", help="The base path for outputting."
@@ -173,7 +176,7 @@ if __name__ == "__main__":
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
-    splitedData, df_stats = setupGC.prepareData_multiDS(
+    splitedData, df_stats = setupGC.prepare_datasets(
         args.datapath,
         args.data_group,
         args.batch_size,
