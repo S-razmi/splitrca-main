@@ -8,6 +8,5 @@ CHECKPOINT_DIR = PROJECT_ROOT / "checkpoint"
 DATASET_RAW = Path("data") / "RE3-TT"
 PROCESSED_DIR = Path("processed_data")
 CHECKPOINT_DIR = Path("checkpoints")
-CHECKPOINT_DIR.mkdir(exist_ok=True, parents=True)
-
+OUTPUT_DIR = Path("outputs")
 LOG_EMBEDDER_BATCH_SIZE = 64
