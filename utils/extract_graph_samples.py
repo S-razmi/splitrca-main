@@ -12,7 +12,7 @@ from preprocess.metrics import prep_metrics
 from preprocess.traces import prep_trace, extract_trace_edges
 from preprocess.logs import prep_logs
 from utils.data_loader import load_trace, load_logs, load_metrics
-
+from utils.misc import auto_convert_timestamp
 from configs import LOG_EMBEDDER_BATCH_SIZE
 
 
@@ -20,7 +20,7 @@ def extract_graph_samples(
     data_root: Path,
     save_root: Path,
     delta_minutes: int = 1,
-    experiment_phase: str = "RE3",
+    experiment_phases: list = ["RE2", "RE3"],
 ):
     """
     Extract per-minute graph samples for RCAEval datasets and
@@ -33,25 +33,21 @@ def extract_graph_samples(
         delta_minutes (int): safety margin before inject_time to still count as normal
     """
 
-    # --------------------------- Validation ---------------------------
-    exp = experiment_phase.upper()
-    if exp == "RE1":
-        print("❌ RE1 is metrics-only; skipping.")
-        return
-    if exp not in {"RE2", "RE3"}:
-        raise ValueError("experiment_phase must be one of {'RE2', 'RE3'}")
-
-    # --------------------------- Find experiments ---------------------------
+    exp = [e.upper() for e in experiment_phases]
     exp_folders = [
-        p for p in data_root.iterdir() if p.is_dir() and p.name.startswith(exp)
+        p
+        for p in data_root.iterdir()
+        if p.is_dir() and any(p.name.startswith(e) for e in exp)
     ]
     if not exp_folders:
         print(f"⚠️ No folders found for {exp} in {data_root}")
         return
 
     for exp_folder in exp_folders:
+        exp_phase = exp_folder.name.split("-")[0]
+        system_id = exp_folder.name.split("-")[1]
         print(f"\n=== Processing {exp_folder.name} ===")
-        save_dir = save_root / exp / exp_folder.name
+        save_dir = save_root / exp_phase / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
 
         fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
@@ -68,6 +64,7 @@ def extract_graph_samples(
 
                 try:
                     inject_time = float(open(inject_path).read().strip())
+                    inject_time = auto_convert_timestamp(timestamp=inject_time)
                 except Exception as e:
                     print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
                     continue
@@ -75,35 +72,30 @@ def extract_graph_samples(
                 # ------------------- Load telemetry -------------------
                 try:
                     metrics_df = load_metrics(run_folder)
-                    metrics_df["datetime"] = pd.to_datetime(
-                        metrics_df["time"], unit="s", utc=True
-                    )
                 except Exception:
                     print(f"⚠️ Missing metrics in {run_folder}")
                     continue
 
                 try:
-                    logs_df = load_logs(run_folder)
-                    logs_df["datetime"] = pd.to_datetime(
-                        logs_df["timestamp"], unit="ns", utc=True
-                    )
+                    logs_df = load_logs(run_folder, system_id=system_id)
                 except Exception:
-                    logs_df = pd.DataFrame(columns=["datetime"])
+                    print(f"⚠️ Missing metrics in {run_folder}")
+                    continue
 
                 try:
                     trace_df = load_trace(run_folder)
-                    trace_df["datetime"] = pd.to_datetime(
-                        trace_df["startTimeMillis"], unit="ms", utc=True
-                    )
                 except Exception:
-                    trace_df = pd.DataFrame(columns=["datetime"])
+                    print(f"⚠️ Missing metrics in {run_folder}")
+                    continue
 
                 # ------------------- Preprocess each modality -------------------
                 minute_metrics = (
                     prep_metrics(metrics_df) if not metrics_df.empty else pd.DataFrame()
                 )
                 minute_logs = (
-                    prep_logs(logs_df, batch_size=LOG_EMBEDDER_BATCH_SIZE)
+                    prep_logs(
+                        logs_df, batch_size=LOG_EMBEDDER_BATCH_SIZE, system_id=system_id
+                    )
                     if not logs_df.empty
                     else pd.DataFrame()
                 )
@@ -148,37 +140,23 @@ def extract_graph_samples(
                 # ---------------------------------------------------------
                 # 5️⃣  compute normalization statistics from normal window
                 # ---------------------------------------------------------
-                # normal_mask = fused.index < pd.to_datetime(inject_time, unit="s", utc=True)
+                normal_mask = fused.index < inject_time
 
-                mu = fused.mean()
-                sigma = fused.std(ddof=0)
-
-                # floor small std to avoid divide-by-zero
-                sigma = sigma.clip(lower=1e-3, upper=1e6)
-
+                if normal_mask.any():
+                    mu = fused.loc[normal_mask].mean()
+                    sigma = (
+                        fused.loc[normal_mask].std(ddof=0).replace(0, 1e-8)
+                    )  # avoid div by zero
+                else:
+                    # fallback: use global mean/std if no normal region found
+                    mu = fused.mean()
+                    sigma = fused.std(ddof=0).replace(0, 1e-8)
                 # ---------------------------------------------------------
                 # 6️⃣  z-score normalization and final clipping
                 # ---------------------------------------------------------
+
                 fused = (fused - mu) / sigma
                 fused = fused.clip(-10, 10)
-                # # ------------------- ART-style normalization -------------------
-                # # Compute normalization stats from normal (pre-injection) window only
-                # normal_mask = fused.index < pd.to_datetime(
-                #     inject_time, unit="s", utc=True
-                # )
-
-                # if normal_mask.any():
-                #     mu = fused.loc[normal_mask].mean()
-                #     sigma = (
-                #         fused.loc[normal_mask].std(ddof=0).replace(0, 1e-8)
-                #     )  # avoid div by zero
-                # else:
-                #     # fallback: use global mean/std if no normal region found
-                #     mu = fused.mean()
-                #     sigma = fused.std(ddof=0).replace(0, 1e-8)
-
-                # # Apply z-score normalization to full data
-                # fused = (fused - mu) / sigma
 
                 node_feature_dictionary = {}
                 index = minute_logs.index
@@ -197,7 +175,11 @@ def extract_graph_samples(
 
                 for minute in fused.index:
                     ts_unix = minute.timestamp()
-                    label = 0 if ts_unix < inject_time - 60 * delta_minutes else 1
+                    label = (
+                        0
+                        if ts_unix < inject_time.timestamp() - 60 * delta_minutes
+                        else 1
+                    )
                     edges = edges_by_minute.get(minute, [])
 
                     # Use trace-derived active nodes up to this minute

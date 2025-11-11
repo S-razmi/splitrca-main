@@ -1,7 +1,8 @@
 import pandas as pd
-import re
+from datetime import datetime, timezone
 from torch_geometric.data import Batch
 from copy import deepcopy
+from typing import Union
 
 
 def extract_service_name(feature_name: str):
@@ -67,3 +68,52 @@ def collate_sequence(batch):
             g.y = g.y.view(-1)  # normalize shape
         batched_seq.append(Batch.from_data_list(graphs_t))
     return batched_seq
+
+
+def auto_convert_timestamp(timestamp: Union[str, float, int]):
+    """
+    Automatically detect the timestamp unit and convert to UTC datetime.
+    Supports seconds, milliseconds, microseconds, and nanoseconds.
+    """
+    timestamp = float(timestamp)
+
+    if timestamp > 1e17:  # nanoseconds
+        return datetime.fromtimestamp(timestamp / 1e9, tz=timezone.utc)
+    elif timestamp > 1e14:  # microseconds
+        return datetime.fromtimestamp(timestamp / 1e6, tz=timezone.utc)
+    elif timestamp > 1e11:  # milliseconds
+        return datetime.fromtimestamp(timestamp / 1e3, tz=timezone.utc)
+    else:  # seconds
+        return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+
+
+def convert_timestamp_column(
+    df: pd.DataFrame, column: str = "timestamp", output_column: str = "datetime"
+):
+    """
+    Detect the timestamp unit of a DataFrame column and convert it to datetime.
+    Supports seconds, milliseconds, microseconds, and nanoseconds.
+    Returns the same DataFrame with the converted column converted to datetime.
+    """
+    if column not in df.columns:
+        raise ValueError(f"Column '{column}' not found in DataFrame")
+
+    series = df[column].dropna().astype(float)
+    if series.empty:
+        return df
+
+    ts_val = series.median()
+
+    if ts_val > 1e17:
+        factor = 1e9  # nanoseconds
+    elif ts_val > 1e14:
+        factor = 1e6  # microseconds
+    elif ts_val > 1e11:
+        factor = 1e3  # milliseconds
+    else:
+        factor = 1  # seconds
+
+    df[output_column] = pd.to_datetime(
+        df[column] / factor, unit="s", errors="coerce", utc=True
+    )
+    return df
