@@ -24,7 +24,7 @@ class StatelessNormalizer:
     masks volatile fields (timestamps, UUIDs, IPs, JSON numbers, etc.).
     """
 
-    def __init__(self, system_id: int):
+    def __init__(self, system_id: str):
         # Shared lexical masks
         self.patterns = [
             (r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?", "<TIME>"),
@@ -38,9 +38,9 @@ class StatelessNormalizer:
         self.compiled = [(re.compile(p), r) for p, r in self.patterns]
 
         # System-specific service list → abstract tags
-        if system_id == 2:  # SockShop
+        if system_id == "SS":  # SockShop
             services = ["front-end", "user", "catalogue", "payment"]
-        elif system_id == 3:  # TrainTicket
+        elif system_id == "TT":  # TrainTicket
             services = [
                 "ts-auth-service",
                 "ts-travel2-service",
@@ -48,7 +48,7 @@ class StatelessNormalizer:
                 "ts-route-service",
                 "ts-ui-dashboard",
             ]
-        elif system_id == 1:  # Online Boutique
+        elif system_id == "OB":  # Online Boutique
             services = [
                 "frontend",
                 "cartservice",
@@ -56,7 +56,7 @@ class StatelessNormalizer:
                 "productcatalogservice",
             ]
         else:
-            raise ValueError("system_id must be 1, 2, or 3")
+            raise ValueError("system_id must be 'SS', 'OB' or 'TT'")
 
         self.service_map = {
             name: f"<SERVICE_{chr(65+i)}>" for i, name in enumerate(services)
@@ -184,8 +184,7 @@ def prep_logs(
     df["minute"] = pd.to_datetime(df[datetime_col]).dt.floor("min")
 
     # --- normalize ---
-    system_ids = {"SS": 2, "OB": 1, "TT": 3}
-    normalizer = StatelessNormalizer(system_ids[system_id])
+    normalizer = StatelessNormalizer(system_id=system_id)
     print("Normalizing messages...")
     df["message_norm"] = normalizer.normalize_list(df[msg_col].tolist())
 
