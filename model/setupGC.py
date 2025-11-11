@@ -2,11 +2,14 @@ import random
 from random import choices
 import numpy as np
 import pandas as pd
+from pathlib import Path
+import warnings
 
 import torch
 from torch_geometric.datasets import TUDataset
 from torch_geometric.data import DataLoader
 from torch_geometric.transforms import OneHotDegree
+from torch.utils.data import DataLoader, random_split
 
 from model.models import GIN, serverGIN
 from model.server import Server
@@ -15,7 +18,6 @@ from utils.graph_dataset import GraphMinuteDataset
 from utils.utils import get_maxDegree, get_stats, split_data, get_numGraphLabels
 from utils.misc import collate_sequence
 from configs import PROCESSED_DIR
-import warnings
 
 warnings.filterwarnings("ignore")
 
@@ -95,28 +97,48 @@ def prepareData_oneDS(
     return splitedData, df
 
 
-def prepare_datasets(datapath, datasets, batchSize=4, seed=None):
+def prepare_datasets(data_dir, dataset_names, batch_size=4, seed=42, split_ratio=0.8):
     splitedData = {}
     df = pd.DataFrame()
-    for data in datasets:
-        dataset_dir = datapath / data
-        train_ds = GraphMinuteDataset(dataset_dir, split="Train")
-        test_ds = GraphMinuteDataset(dataset_dir, split="Test")
+    if dataset_names == "all":
+        dataset_names = [
+            tb
+            for phase in Path(data_dir).iterdir()
+            if phase.is_dir()
+            for tb in phase.iterdir()
+            if tb.is_dir()
+        ]
+
+    for testbed_name in dataset_names:
+        if not testbed_name.exists():
+            print(f"⚠️ Skipping {testbed_name}, not found")
+            continue
+        fault_dirs = [p for p in Path(testbed_name).iterdir() if p.is_dir()]
+        print(f"\n📂 Reading testbed {testbed_name} — found {len(fault_dirs)} faults")
+        ds = []
+        for fault_dir in fault_dirs:
+            dataset = GraphMinuteDataset(fault_dir)
+            ds.append(dataset)
+        # Split AFTER loading
+        train_size = int(split_ratio * len(ds))
+        test_size = len(ds) - train_size
+        train_ds, test_ds = random_split(
+            ds,
+            [train_size, test_size],
+            generator=torch.Generator().manual_seed(seed),
+        )
+
         train_loader = DataLoader(
-            train_ds,
-            batch_size=batchSize,
-            shuffle=True,
-            seed=seed,
-            collate_fn=collate_sequence,
+            train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )
         test_loader = DataLoader(
-            test_ds,
-            batch_size=batchSize,
-            shuffle=True,
-            seed=seed,
-            collate_fn=collate_sequence,
+            test_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
         )
-        splitedData[data] = ({"train": train_loader, "test": test_loader},)
+
+        splitedData[testbed_name.name] = {"train": train_loader, "test": test_loader}
+        print(
+            f"✅ {testbed_name.name}: {len(train_ds)} train, {len(test_ds)} test samples"
+        )
 
     return splitedData, df
 
@@ -126,11 +148,8 @@ def setup_devices(splitedData, args):
     clients = []
     for idx, ds in enumerate(splitedData.keys()):
         idx_clients[idx] = ds
-        (
-            dataloaders,
-            num_node_features,
-        ) = splitedData[ds]
-        first_seq = next(iter(dataloaders[0]))
+        dataloaders = splitedData[ds].values()
+        first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
         train_size = first_seq[-1].x.size(0)
         cmodel_gc = GIN(
