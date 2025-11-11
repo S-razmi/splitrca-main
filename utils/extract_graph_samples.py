@@ -20,7 +20,7 @@ def extract_graph_samples(
     data_root: Path,
     save_root: Path,
     delta_minutes: int = 1,
-    experiment_phase: str = "RE3",
+    experiment_phases: list = ["RE2", "RE3"],
 ):
     """
     Extract per-minute graph samples for RCAEval datasets and
@@ -33,25 +33,20 @@ def extract_graph_samples(
         delta_minutes (int): safety margin before inject_time to still count as normal
     """
 
-    # --------------------------- Validation ---------------------------
-    exp = experiment_phase.upper()
-    if exp == "RE1":
-        print("❌ RE1 is metrics-only; skipping.")
-        return
-    if exp not in {"RE2", "RE3"}:
-        raise ValueError("experiment_phase must be one of {'RE2', 'RE3'}")
-
-    # --------------------------- Find experiments ---------------------------
+    exp = [e.upper() for e in experiment_phases]
     exp_folders = [
-        p for p in data_root.iterdir() if p.is_dir() and p.name.startswith(exp)
+        p
+        for p in data_root.iterdir()
+        if p.is_dir() and any(p.name.startswith(e) for e in exp)
     ]
     if not exp_folders:
         print(f"⚠️ No folders found for {exp} in {data_root}")
         return
 
     for exp_folder in exp_folders:
+        system_id = "RE3" if exp_folder.name.startswith("RE3") else "RE2"
         print(f"\n=== Processing {exp_folder.name} ===")
-        save_dir = save_root / exp / exp_folder.name
+        save_dir = save_root / system_id / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
 
         fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
@@ -83,10 +78,7 @@ def extract_graph_samples(
                     continue
 
                 try:
-                    logs_df = load_logs(run_folder)
-                    logs_df["datetime"] = pd.to_datetime(
-                        logs_df["timestamp"], unit="ns", utc=True
-                    )
+                    logs_df = load_logs(run_folder, system_id=system_id)
                 except Exception:
                     logs_df = pd.DataFrame(columns=["datetime"])
 
@@ -103,7 +95,9 @@ def extract_graph_samples(
                     prep_metrics(metrics_df) if not metrics_df.empty else pd.DataFrame()
                 )
                 minute_logs = (
-                    prep_logs(logs_df, batch_size=LOG_EMBEDDER_BATCH_SIZE)
+                    prep_logs(
+                        logs_df, batch_size=LOG_EMBEDDER_BATCH_SIZE, system_id=system_id
+                    )
                     if not logs_df.empty
                     else pd.DataFrame()
                 )
