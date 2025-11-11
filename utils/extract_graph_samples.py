@@ -16,6 +16,23 @@ from utils.misc import auto_convert_timestamp
 from configs import LOG_EMBEDDER_BATCH_SIZE
 
 
+import torch
+import pickle
+import pandas as pd
+import numpy as np
+from pathlib import Path
+from tqdm import tqdm
+from functools import reduce
+import traceback
+
+from preprocess.metrics import prep_metrics
+from preprocess.traces import prep_trace, extract_trace_edges
+from preprocess.logs import prep_logs
+from utils.data_loader import load_trace, load_logs, load_metrics
+from utils.misc import auto_convert_timestamp
+from configs import LOG_EMBEDDER_BATCH_SIZE
+
+
 def extract_graph_samples(
     data_root: Path,
     save_root: Path,
@@ -24,15 +41,10 @@ def extract_graph_samples(
 ):
     """
     Extract per-minute graph samples for RCAEval datasets and
-    aggregate all normal/abnormal samples into a single pickle file per run.
+    aggregate all normal/abnormal samples into pickle files per run.
 
-    Args:
-        data_root (Path): path to base RCAEval data directory (e.g., ./data)
-        experiment_phase (str): experiment group ("RE2" or "RE3")
-        save_root (Path): output directory to save pickles
-        delta_minutes (int): safety margin before inject_time to still count as normal
+    Each run_folder is isolated: if one fails, processing continues.
     """
-
     exp = [e.upper() for e in experiment_phases]
     exp_folders = [
         p
@@ -47,6 +59,7 @@ def extract_graph_samples(
         exp_phase = exp_folder.name.split("-")[0]
         system_id = exp_folder.name.split("-")[1]
         print(f"\n=== Processing {exp_folder.name} ===")
+
         save_dir = save_root / exp_phase / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
 
@@ -64,177 +77,185 @@ def extract_graph_samples(
 
                 try:
                     inject_time = float(open(inject_path).read().strip())
-                    inject_time = auto_convert_timestamp(timestamp=inject_time)
+                    inject_time = auto_convert_timestamp(inject_time)
                 except Exception as e:
                     print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
                     continue
 
-                # ------------------- Load telemetry -------------------
                 try:
-                    metrics_df = load_metrics(run_folder)
-                except Exception:
-                    print(f"⚠️ Missing metrics in {run_folder}")
-                    continue
+                    # ------------------- Load telemetry -------------------
+                    try:
+                        metrics_df = load_metrics(run_folder)
+                    except Exception as e:
+                        print(f"⚠️ Failed to load metrics in {run_folder}: {e}")
+                        continue
 
-                try:
-                    logs_df = load_logs(run_folder, system_id=system_id)
-                except Exception:
-                    print(f"⚠️ Missing metrics in {run_folder}")
-                    continue
+                    try:
+                        logs_df = load_logs(
+                            dataset_name=run_folder, system_id=system_id
+                        )
+                    except Exception as e:
+                        print(f"⚠️ Failed to load logs in {run_folder}: {e}")
+                        continue
 
-                try:
-                    trace_df = load_trace(run_folder)
-                except Exception:
-                    print(f"⚠️ Missing metrics in {run_folder}")
-                    continue
+                    try:
+                        trace_df = load_trace(run_folder)
+                    except Exception as e:
+                        print(f"⚠️ Failed to load trace in {run_folder}: {e}")
+                        continue
 
-                # ------------------- Preprocess each modality -------------------
-                minute_metrics = (
-                    prep_metrics(metrics_df) if not metrics_df.empty else pd.DataFrame()
-                )
-                minute_logs = (
-                    prep_logs(
-                        logs_df, batch_size=LOG_EMBEDDER_BATCH_SIZE, system_id=system_id
+                    # ------------------- Preprocess -------------------
+                    minute_metrics = (
+                        prep_metrics(metrics_df)
+                        if not metrics_df.empty
+                        else pd.DataFrame()
                     )
-                    if not logs_df.empty
-                    else pd.DataFrame()
-                )
-                minute_trace = (
-                    prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
-                )
+                    minute_logs = (
+                        prep_logs(
+                            log_df=logs_df,
+                            batch_size=LOG_EMBEDDER_BATCH_SIZE,
+                            system_id=system_id,
+                        )
+                        if not logs_df.empty
+                        else pd.DataFrame()
+                    )
+                    minute_trace = (
+                        prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
+                    )
 
-                trace_nodes = set([c.split("_")[0] for c in minute_trace.columns])
-                logs_nodes = set([c.split("_")[0] for c in minute_logs.columns])
-                metrics_nodes = set([c.split("_")[0] for c in minute_metrics.columns])
+                    trace_nodes = {c.split("_")[0] for c in minute_trace.columns}
+                    logs_nodes = {c.split("_")[0] for c in minute_logs.columns}
+                    metrics_nodes = {c.split("_")[0] for c in minute_metrics.columns}
 
-                trace_features = set([c.split("_")[1] for c in minute_trace.columns])
-                logs_features = set([c.split("_")[1] for c in minute_logs.columns])
-                metrics_features = set(
-                    [c.split("_")[1] for c in minute_metrics.columns]
-                )
+                    trace_features = {c.split("_")[1] for c in minute_trace.columns}
+                    logs_features = {c.split("_")[1] for c in minute_logs.columns}
+                    metrics_features = {c.split("_")[1] for c in minute_metrics.columns}
 
-                nodes = trace_nodes | logs_nodes | metrics_nodes
-                features = trace_features | metrics_features | logs_features
-                node_idx = {n: i for i, n in enumerate(nodes)}
+                    nodes = trace_nodes | logs_nodes | metrics_nodes
+                    features = trace_features | metrics_features | logs_features
+                    node_idx = {n: i for i, n in enumerate(nodes)}
 
-                # Extract graph structure (edges)
-                edges_by_minute = {}
-                if not trace_df.empty:
-                    _, edges_by_minute = extract_trace_edges(trace_df)
+                    # ------------------- Build edges -------------------
+                    edges_by_minute = {}
+                    if not trace_df.empty:
+                        try:
+                            _, edges_by_minute = extract_trace_edges(trace_df)
+                        except Exception as e:
+                            print(f"⚠️ Edge extraction failed in {run_folder}: {e}")
 
-                # ------------------- Fuse metrics, logs, traces -------------------
-                dfs = [minute_metrics, minute_trace, minute_logs]
-                fused = reduce(
-                    lambda left, right: pd.merge(
-                        left, right, left_index=True, right_index=True, how="outer"
-                    ),
-                    dfs,
-                )
-                minute_metrics = minute_metrics.apply(
-                    pd.to_numeric, errors="coerce"
-                ).fillna(0.0)
-                minute_trace = minute_trace.apply(
-                    pd.to_numeric, errors="coerce"
-                ).fillna(0.0)
-
-                # ---------------------------------------------------------
-                # 5️⃣  compute normalization statistics from normal window
-                # ---------------------------------------------------------
-                normal_mask = fused.index < inject_time
-
-                if normal_mask.any():
-                    mu = fused.loc[normal_mask].mean()
-                    sigma = (
-                        fused.loc[normal_mask].std(ddof=0).replace(0, 1e-8)
-                    )  # avoid div by zero
-                else:
-                    # fallback: use global mean/std if no normal region found
-                    mu = fused.mean()
-                    sigma = fused.std(ddof=0).replace(0, 1e-8)
-                # ---------------------------------------------------------
-                # 6️⃣  z-score normalization and final clipping
-                # ---------------------------------------------------------
-
-                fused = (fused - mu) / sigma
-                fused = fused.clip(-10, 10)
-
-                node_feature_dictionary = {}
-                index = minute_logs.index
-                for node in nodes:
-                    columns = [f"{node}_{feature}" for feature in features]
-                    df = pd.DataFrame(columns=list(columns), index=index)
-                    df = (
-                        fused.reindex(index=df.index, columns=df.columns)
+                    # ------------------- Fuse -------------------
+                    dfs = [minute_metrics, minute_trace, minute_logs]
+                    fused = (
+                        reduce(
+                            lambda left, right: pd.merge(
+                                left,
+                                right,
+                                left_index=True,
+                                right_index=True,
+                                how="outer",
+                            ),
+                            dfs,
+                        )
                         .apply(pd.to_numeric, errors="coerce")
                         .fillna(0.0)
                     )
-                    node_feature_dictionary[node] = df
 
-                # ------------------- Build graph samples -------------------
-                normal_samples, abnormal_samples = [], []
-
-                for minute in fused.index:
-                    ts_unix = minute.timestamp()
-                    label = (
-                        0
-                        if ts_unix < inject_time.timestamp() - 60 * delta_minutes
-                        else 1
+                    # ------------------- Normalize -------------------
+                    normal_mask = fused.index < inject_time
+                    mu = (fused.loc[normal_mask] if normal_mask.any() else fused).mean()
+                    sigma = (
+                        (fused.loc[normal_mask] if normal_mask.any() else fused)
+                        .std(ddof=0)
+                        .replace(0, 1e-8)
                     )
-                    edges = edges_by_minute.get(minute, [])
+                    fused = ((fused - mu) / sigma).clip(-10, 10)
 
-                    # Use trace-derived active nodes up to this minute
+                    # ------------------- Build node features -------------------
+                    node_feature_dict = {}
+                    for node in nodes:
+                        cols = [f"{node}_{feat}" for feat in features]
+                        df = (
+                            fused.reindex(columns=cols)
+                            .apply(pd.to_numeric, errors="coerce")
+                            .fillna(0.0)
+                        )
+                        node_feature_dict[node] = df
 
-                    node_features = torch.tensor(
-                        np.array(
-                            [
-                                node_feature.loc[minute].to_list()
-                                for node_feature in node_feature_dictionary.values()
-                            ]
-                        ),
-                        dtype=torch.float,
+                    normal_samples, abnormal_samples = [], []
+                    for minute in fused.index:
+                        try:
+                            ts_unix = minute.timestamp()
+                            label = (
+                                0
+                                if ts_unix
+                                < inject_time.timestamp() - 60 * delta_minutes
+                                else 1
+                            )
+                            edges = edges_by_minute.get(minute, [])
+                            node_features = torch.tensor(
+                                np.array(
+                                    [
+                                        node_df.loc[minute].to_list()
+                                        for node_df in node_feature_dict.values()
+                                    ]
+                                ),
+                                dtype=torch.float,
+                            )
+                            edge_index = (
+                                torch.tensor(
+                                    [
+                                        [node_idx[e[0]], node_idx[e[1]]]
+                                        for e in edges
+                                        if e[0] in node_idx and e[1] in node_idx
+                                    ],
+                                    dtype=torch.long,
+                                ).T
+                                if edges
+                                else torch.empty((2, 0), dtype=torch.long)
+                            )
+                            sample = {
+                                "x": node_features,
+                                "edge_index": edge_index,
+                                "label": label,
+                                "timestamp": minute,
+                                "fault": fault_label,
+                                "experiment": exp_folder.name,
+                                "run": run_folder.name,
+                            }
+                            (normal_samples if label == 0 else abnormal_samples).append(
+                                sample
+                            )
+                        except Exception as e:
+                            print(
+                                f"⚠️ Error building sample at {minute} in {run_folder}: {e}"
+                            )
+                            continue
+
+                except Exception as e:
+                    print(
+                        f"❌ {exp_folder.name}/{fault_label}/{run_folder.name} failed:\n{e}"
                     )
-                    # Map nodes to indices for edge building
-                    edge_index = (
-                        torch.tensor(
-                            [
-                                [node_idx[e[0]], node_idx[e[1]]]
-                                for e in edges
-                                if e[0] in node_idx and e[1] in node_idx
-                            ],
-                            dtype=torch.long,
-                        ).T
-                        if edges
-                        else torch.empty((2, 0), dtype=torch.long)
-                    )
+                    traceback.print_exc()
+                    continue
 
-                    sample = {
-                        "x": node_features,
-                        "edge_index": edge_index,
-                        "label": label,
-                        "timestamp": minute,
-                        "fault": fault_label,
-                        "experiment": exp_folder.name,
-                        "run": run_folder.name,
-                    }
-
-                    (normal_samples if label == 0 else abnormal_samples).append(sample)
-
-                # ------------------- Save aggregated pickles -------------------
+                # ------------------- Save -------------------
                 out_dir = save_dir / fault_label / run_folder.name
                 out_dir.mkdir(parents=True, exist_ok=True)
-
-                minute_metrics.to_csv(out_dir / "minute_metrics.csv")
-                minute_logs.to_csv(out_dir / "minute_logs.csv")
-                minute_trace.to_csv(out_dir / "minute_trace.csv")
-
-                if normal_samples:
-                    with open(out_dir / "normal.pkl", "wb") as f:
-                        pickle.dump(normal_samples, f)
-                if abnormal_samples:
-                    with open(out_dir / "abnormal.pkl", "wb") as f:
-                        pickle.dump(abnormal_samples, f)
-
-                print(
-                    f"✅ {fault_label}/{run_folder.name}: saved "
-                    f"{len(normal_samples)} normal, {len(abnormal_samples)} abnormal samples → {out_dir}"
-                )
+                try:
+                    minute_metrics.to_csv(out_dir / "minute_metrics.csv")
+                    minute_logs.to_csv(out_dir / "minute_logs.csv")
+                    minute_trace.to_csv(out_dir / "minute_trace.csv")
+                    if normal_samples:
+                        with open(out_dir / "normal.pkl", "wb") as f:
+                            pickle.dump(normal_samples, f)
+                    if abnormal_samples:
+                        with open(out_dir / "abnormal.pkl", "wb") as f:
+                            pickle.dump(abnormal_samples, f)
+                    print(
+                        f"✅ {fault_label}/{run_folder.name}: "
+                        f"{len(normal_samples)} normal, {len(abnormal_samples)} abnormal → {out_dir}"
+                    )
+                except Exception as e:
+                    print(f"❌ Saving failed for {run_folder}: {e}")
+                    traceback.print_exc()
+                    continue

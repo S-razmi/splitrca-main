@@ -246,7 +246,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode",
         choices=["preprocess", "train", "eval", "fit_drain_parser"],
-        default="eval",
+        default="preprocess",
         help="Which stage to run: preprocess | train | eval",
     )
     parser.add_argument("--epochs", type=int, default=200)
