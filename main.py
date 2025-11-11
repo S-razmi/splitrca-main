@@ -17,10 +17,10 @@ def process_fedigl(clients, server):
         clients, server, args.num_rounds, args.local_epoch, args, samp=None
     )
     if args.repeat is None:
-        outfile = os.path.join(outpath, f"accuracy_fedavg_GC{suffix}.csv")
+        outfile = os.path.join(outpath, f"accuracy_fedavg_GC.csv")
     else:
         outfile = os.path.join(
-            outpath, "repeats", f"{args.repeat}_accuracy_fedavg_GC{suffix}.csv"
+            outpath, "repeats", f"{args.repeat}_accuracy_fedavg_GC.csv"
         )
 
     garph_nums = []
@@ -81,35 +81,20 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--datapath",
-        type=str,
-        default="./processed_data",
+        type=Path,
+        default="processed_data",
         help="The input path of data.",
     )
     parser.add_argument(
-        "--outbase", type=str, default="./outputs", help="The base path for outputting."
+        "--outbase", type=str, default="outputs", help="The base path for outputting."
     )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
     parser.add_argument(
-        "--data_group", help="specify the group of datasets", type=str, default="mix"
-    )
-
-    parser.add_argument(
-        "--convert_x",
-        help="whether to convert original node features to one-hot degree features",
-        type=bool,
-        default=False,
-    )
-    parser.add_argument(
-        "--overlap",
-        help="whether clients have overlapped data",
-        type=bool,
-        default=False,
-    )
-    parser.add_argument(
-        "--standardize",
-        help="whether to standardize the distance matrix",
-        type=bool,
-        default=False,
+        "--data_group",
+        nargs="+",
+        help="specify the group of datasets",
+        type=str,
+        default="all",
     )
     parser.add_argument(
         "--seq_length",
@@ -124,6 +109,9 @@ if __name__ == "__main__":
         help="Which stage to run: preprocess | train | eval",
     )
     parser.add_argument(
+        "--epsilon1", help="the threshold epsilon1 for GCFL", type=float, default=0.1
+    )
+    parser.add_argument(
         "--epsilon2", help="the threshold epsilon2 for GCFL", type=float, default=0.1
     )
     parser.add_argument("--lambda1", type=float, default=1.0)
@@ -132,6 +120,12 @@ if __name__ == "__main__":
     parser.add_argument("--lambda3", type=float, default=0.15)
 
     parser.add_argument("--subgraph_ration", type=float, default=0.25)
+    parser.add_argument(
+        "--split_ratio",
+        help="the threshold for train test split ",
+        type=float,
+        default=0.7,
+    )
 
     try:
         args = parser.parse_args()
@@ -151,46 +145,26 @@ if __name__ == "__main__":
     EPS_2 = args.epsilon2
 
     outbase = os.path.join(args.outbase, f"seqLen{args.seq_length}")
-
-    if args.overlap and args.standardize:
-        outpath = os.path.join(outbase, f"standardizedDTW/multiDS-overlap")
-    elif args.overlap:
-        outpath = os.path.join(outbase, f"multiDS-overlap")
-    elif args.standardize:
-        outpath = os.path.join(outbase, f"standardizedDTW/multiDS-nonOverlap")
-    else:
-        outpath = os.path.join(outbase, f"multiDS-nonOverlap")
-    outpath = os.path.join(outpath, args.data_group, f"eps_{EPS_1}_{EPS_2}")
+    outpath = os.path.join(outbase, args.data_group, f"eps_{EPS_1}_{EPS_2}")
     Path(outpath).mkdir(parents=True, exist_ok=True)
     print(f"Output Path: {outpath}")
-
-    if not args.convert_x:
-        """using original features"""
-        suffix = ""
-        print("Preparing data (original features) ...")
-    else:
-        """using node degree features"""
-        suffix = "_degrs"
-        print("Preparing data (one-hot degree features) ...")
-
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
     splitedData, df_stats = setupGC.prepare_datasets(
-        args.datapath,
-        args.data_group,
-        args.batch_size,
-        convert_x=args.convert_x,
+        data_dir=args.datapath,
+        dataset_names=args.data_group,
+        batch_size=args.batch_size,
         seed=seed_dataSplit,
+        split_ratio=args.split_ratio,
     )
     print("Done")
 
     if args.repeat is None:
-        outf = os.path.join(outpath, f"stats_trainData{suffix}.csv")
+        outf = os.path.join(outpath, f"stats_trainData.csv")
     else:
-        outf = os.path.join(
-            outpath, "repeats", f"{args.repeat}_stats_trainData{suffix}.csv"
-        )
+        outf = os.path.join(outpath, "repeats", f"{args.repeat}_stats_trainData.csv")
+
     df_stats.to_csv(outf)
     print(f"Wrote to {outf}")
 
