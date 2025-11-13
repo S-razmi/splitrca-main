@@ -25,7 +25,7 @@ from tqdm import tqdm
 from functools import reduce
 import traceback
 
-from preprocess.metrics import prep_metrics
+from preprocess.metrics import prep_metrics, find_feature_union
 from preprocess.traces import prep_trace, extract_trace_edges
 from preprocess.logs import prep_logs
 from utils.data_loader import load_trace, load_logs, load_metrics
@@ -54,6 +54,8 @@ def extract_graph_samples(
     if not exp_folders:
         print(f"⚠️ No folders found for {exp} in {data_root}")
         return
+
+    feature_union = find_feature_union(exp_folders)
 
     for exp_folder in exp_folders:
         exp_phase = exp_folder.name.split("-")[0]
@@ -106,7 +108,7 @@ def extract_graph_samples(
 
                     # ------------------- Preprocess -------------------
                     minute_metrics = (
-                        prep_metrics(metrics_df)
+                        prep_metrics(metrics_df=metrics_df)
                         if not metrics_df.empty
                         else pd.DataFrame()
                     )
@@ -129,7 +131,7 @@ def extract_graph_samples(
 
                     trace_features = {c.split("_")[1] for c in minute_trace.columns}
                     logs_features = {c.split("_")[1] for c in minute_logs.columns}
-                    metrics_features = {c.split("_")[1] for c in minute_metrics.columns}
+                    metrics_features = set(feature_union)
 
                     nodes = trace_nodes | logs_nodes | metrics_nodes
                     features = trace_features | metrics_features | logs_features
