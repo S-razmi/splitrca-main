@@ -1,49 +1,72 @@
 import torch
 import torch.nn.functional as F
-from torch_geometric.nn import GINConv, GCNConv, global_add_pool, MessagePassing
-from torch_geometric.utils import add_self_loops, degree
+from torch_geometric.nn import MessagePassing
+from torch_geometric.utils import add_self_loops
 
 
 class serverGIN(torch.nn.Module):
+    """
+    Unchanged server-side GIN used for aggregating graph conv parameters.
+    You can still use this later for federated aggregation of the invariant encoder.
+    """
+
     def __init__(self, nlayer, nhid):
         super(serverGIN, self).__init__()
         self.graph_convs = torch.nn.ModuleList()
-        self.nn1 = torch.nn.Sequential(torch.nn.Linear(nhid, nhid), torch.nn.ReLU(),
-                                       torch.nn.Linear(nhid, nhid))
+        self.nn1 = torch.nn.Sequential(
+            torch.nn.Linear(nhid, nhid),
+            torch.nn.ReLU(),
+            torch.nn.Linear(nhid, nhid),
+        )
         self.graph_convs.append(WeightedGINConv(self.nn1))
         for l in range(nlayer - 1):
-            self.nnk = torch.nn.Sequential(torch.nn.Linear(nhid, nhid), torch.nn.ReLU(),
-                                           torch.nn.Linear(nhid, nhid))
+            self.nnk = torch.nn.Sequential(
+                torch.nn.Linear(nhid, nhid),
+                torch.nn.ReLU(),
+                torch.nn.Linear(nhid, nhid),
+            )
             self.graph_convs.append(WeightedGINConv(self.nnk))
 
+        # invariant generator branch
         self.inv_generator = torch.nn.Sequential(torch.nn.Linear(nhid, nhid))
         self.graph_convs3 = torch.nn.ModuleList()
-        self.nn1_3 = torch.nn.Sequential(torch.nn.Linear(
-            nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
+        self.nn1_3 = torch.nn.Sequential(
+            torch.nn.Linear(nhid, nhid),
+            torch.nn.ReLU(),
+            torch.nn.Linear(nhid, nhid),
+        )
         self.graph_convs3.append(WeightedGINConv(self.nn1_3))
         for l in range(nlayer - 1):
-            self.nnk_3 = torch.nn.Sequential(torch.nn.Linear(
-                nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
+            self.nnk_3 = torch.nn.Sequential(
+                torch.nn.Linear(nhid, nhid),
+                torch.nn.ReLU(),
+                torch.nn.Linear(nhid, nhid),
+            )
             self.graph_convs3.append(WeightedGINConv(self.nnk_3))
 
 
 class WeightedGINConv(MessagePassing):
     def __init__(self, nn, eps=0, train_eps=False, **kwargs):
-        super(WeightedGINConv, self).__init__(aggr='add', **kwargs)
+        super(WeightedGINConv, self).__init__(aggr="add", **kwargs)
         self.nn = nn
         self.initial_eps = eps
         if train_eps:
             self.eps = torch.nn.Parameter(torch.Tensor([eps]))
         else:
-            self.register_buffer('eps', torch.Tensor([eps]))
+            self.register_buffer("eps", torch.Tensor([eps]))
 
     def forward(self, x, edge_index, edge_weight=None):
         if edge_weight is None:
             edge_weight = torch.ones(
-                (edge_index.size(1),), dtype=x.dtype, device=x.device)
+                (edge_index.size(1),), dtype=x.dtype, device=x.device
+            )
 
-        edge_index, edge_weight = add_self_loops(edge_index, edge_attr=edge_weight,
-                                                 fill_value=1, num_nodes=x.size(self.node_dim))
+        edge_index, edge_weight = add_self_loops(
+            edge_index,
+            edge_attr=edge_weight,
+            fill_value=1,
+            num_nodes=x.size(self.node_dim),
+        )
 
         x = x.unsqueeze(-1) if x.dim() == 1 else x
         out = self.propagate(edge_index, x=x, edge_weight=edge_weight)
@@ -58,170 +81,257 @@ class WeightedGINConv(MessagePassing):
 
 
 class GIN(torch.nn.Module):
-    def __init__(self, nfeat, nhid, nclass, nlayer, dropout, args):
+    """
+    Reconstruction-only temporal GIN.
+
+    Responsibilities:
+    - Encode current graph with invariant + variant branches.
+    - Use (optionally) previous node memory in similarity computation for invariant/variant split.
+    - Update node memory ONCE per timestep via GRUCell from fused embeddings.
+    - Reconstruct next-step node features from updated memory.
+    """
+
+    def __init__(self, nfeat, nhid, nlayer, dropout, subgraph_ration, alpha_sim=None):
+        """
+        nfeat: number of input node features
+        nhid:  hidden dim
+        nclass: kept for API compatibility, not used here
+        nlayer: number of GIN layers per branch
+        dropout: dropout rate
+        args: must have args.subgraph_ration; may also have args.alpha_sim (optional)
+        """
         super(GIN, self).__init__()
         self.num_layers = nlayer
         self.dropout = dropout
 
+        # how much to mix current embedding vs memory in similarity
+        self.alpha_sim = 0.5 if alpha_sim == None else alpha_sim
+        self.subgraph_ration = subgraph_ration
+
+        # 1) pre-projection of node features
         self.pre = torch.nn.Sequential(torch.nn.Linear(nfeat, nhid))
 
+        # 2) invariant / variant generator branches (same as original)
         self.inv_generator = torch.nn.Sequential(torch.nn.Linear(nhid, nhid))
 
-        self.graph_convs = torch.nn.ModuleList()
-        self.nn1 = torch.nn.Sequential(torch.nn.Linear(
-            nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
-        self.graph_convs.append(WeightedGINConv(self.nn1))
-        for l in range(nlayer - 1):
-            self.nnk = torch.nn.Sequential(torch.nn.Linear(
-                nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
-            self.graph_convs.append(WeightedGINConv(self.nnk))
-
-        self.graph_convs2 = torch.nn.ModuleList()
-        self.nn1_2 = torch.nn.Sequential(torch.nn.Linear(
-            nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
-        self.graph_convs2.append(WeightedGINConv(self.nn1_2))
-        for l in range(nlayer - 1):
-            self.nnk_2 = torch.nn.Sequential(torch.nn.Linear(
-                nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
-            self.graph_convs2.append(WeightedGINConv(self.nnk_2))
-
+        # invariant conv stack (used to compute similarity embeddings)
         self.graph_convs3 = torch.nn.ModuleList()
-        self.nn1_3 = torch.nn.Sequential(torch.nn.Linear(
-            nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
+        self.nn1_3 = torch.nn.Sequential(
+            torch.nn.Linear(nhid, nhid),
+            torch.nn.ReLU(),
+            torch.nn.Linear(nhid, nhid),
+        )
         self.graph_convs3.append(WeightedGINConv(self.nn1_3))
-        for l in range(nlayer - 1):
-            self.nnk_3 = torch.nn.Sequential(torch.nn.Linear(
-                nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
+        for _ in range(nlayer - 1):
+            self.nnk_3 = torch.nn.Sequential(
+                torch.nn.Linear(nhid, nhid),
+                torch.nn.ReLU(),
+                torch.nn.Linear(nhid, nhid),
+            )
             self.graph_convs3.append(WeightedGINConv(self.nnk_3))
 
+        # invariant branch (shared encoder across clients)
+        self.graph_convs = torch.nn.ModuleList()
+        self.nn1 = torch.nn.Sequential(
+            torch.nn.Linear(nhid, nhid),
+            torch.nn.ReLU(),
+            torch.nn.Linear(nhid, nhid),
+        )
+        self.graph_convs.append(WeightedGINConv(self.nn1))
+        for _ in range(nlayer - 1):
+            self.nnk = torch.nn.Sequential(
+                torch.nn.Linear(nhid, nhid),
+                torch.nn.ReLU(),
+                torch.nn.Linear(nhid, nhid),
+            )
+            self.graph_convs.append(WeightedGINConv(self.nnk))
+
+        # variant branch (kept local per client)
         self.graph_convs4 = torch.nn.ModuleList()
-        self.nn1_4 = torch.nn.Sequential(torch.nn.Linear(
-            nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
+        self.nn1_4 = torch.nn.Sequential(
+            torch.nn.Linear(nhid, nhid),
+            torch.nn.ReLU(),
+            torch.nn.Linear(nhid, nhid),
+        )
         self.graph_convs4.append(WeightedGINConv(self.nn1_4))
-        for l in range(nlayer - 1):
-            self.nnk_4 = torch.nn.Sequential(torch.nn.Linear(
-                nhid, nhid), torch.nn.ReLU(), torch.nn.Linear(nhid, nhid))
+        for _ in range(nlayer - 1):
+            self.nnk_4 = torch.nn.Sequential(
+                torch.nn.Linear(nhid, nhid),
+                torch.nn.ReLU(),
+                torch.nn.Linear(nhid, nhid),
+            )
             self.graph_convs4.append(WeightedGINConv(self.nnk_4))
 
-        self.post = torch.nn.Sequential(
-            torch.nn.Linear(nhid, nhid), torch.nn.ReLU())
-        self.readout = torch.nn.Sequential(torch.nn.Linear(nhid, nclass))
+        # fuse invariant + variant node embeddings → single representation per node
+        self.fuse = torch.nn.Linear(2 * nhid, nhid)
 
-        self.prev_grad_1 = None
-        self.prev_grad_2 = None
+        # temporal memory per node: ONE GRUCell, updated once per timestep
+        self.gru_cell = torch.nn.GRUCell(nhid, nhid)
 
-        self.lambda1 = args.lambda1
-        self.lambda2 = args.lambda1
-        self.lambda3 = args.lambda1
-        self.subgraph_ration = args.subgraph_ration
+        # decoder: reconstruct next-step node features from memory
+        self.recon_mlp = torch.nn.Sequential(
+            torch.nn.Linear(nhid, nhid),
+            torch.nn.ReLU(),
+            torch.nn.Linear(nhid, nfeat),
+        )
 
-    def forward_global(self, data):
-        x, edge_index, batch = data.x, data.edge_index, data.batch
-        x = self.pre(x)
+    # ------------------------------------------------------------------
+    # Helper: run invariant-similarity branch and compute temporal edge weights
+    # ------------------------------------------------------------------
+    def _compute_temporal_edge_weights(
+        self, x, edge_index, memory_prev=None, prev_edge_weight=None, beta=0.9
+    ):
+        """
+        x:            [N, nhid] current node features after self.pre()
+        edge_index:   [2, E]
+        memory_prev:  [N, nhid] or None; node memory from previous step
+        prev_edge_weight: [E] or None; previous smoothed edge weights
+        beta:         EMA factor for edge weights
 
-        for i in range(len(self.graph_convs)):
-            inv_x = self.graph_convs3[i](x, edge_index)
+        Returns:
+        - EI, wI: invariant edge_index and weights
+        - EV, wV: variant edge_index and weights
+        - edge_weight_smooth: [E] smoothed temporal weights
+        """
+        # 1) run similarity encoder (graph_convs3) to get inv_x
+        inv_x = x
+        for conv in self.graph_convs3:
+            inv_x = conv(inv_x, edge_index)
             inv_x = F.relu(inv_x)
             inv_x = F.dropout(inv_x, self.dropout, training=self.training)
 
-        m = inv_x @ inv_x.T
-        row, col = edge_index
-        edge_weight = m[row, col]
+        # 2) build temporal embedding u using memory if available
+        if memory_prev is not None:
+            # u = α * inv_x + (1-α) * memory_prev
+            u = self.alpha_sim * inv_x + (1.0 - self.alpha_sim) * memory_prev
+        else:
+            u = inv_x
 
+        # 3) compute similarity matrix m = u u^T and edge scores
+        # NOTE: O(N^2); for now kept as in original, later can be sparsified
+        m = u @ u.T  # [N, N]
+        row, col = edge_index
+        edge_weight = m[row, col]  # [E]
+
+        # 4) temporal smoothing of edge weights (EMA) if previous weights exist
+        if prev_edge_weight is not None:
+            edge_weight = beta * prev_edge_weight + (1.0 - beta) * edge_weight
+
+        # 5) top-k selection for invariant edges
         num_edges = edge_weight.size(0)
         num_top_edges = int(self.subgraph_ration * num_edges)
         edge_weight = edge_weight.softmax(0)
+        if num_top_edges <= 0:
+            # degenerate case: treat all as variant
+            EI = edge_index[:, :0]
+            wI = edge_weight[:0]
+            EV = edge_index
+            wV = edge_weight
+            return EI, wI, EV, wV, edge_weight
+
         top_edge_indices = torch.topk(edge_weight, num_top_edges)[1]
 
-
-        top_mask = torch.zeros(
-            num_edges, dtype=torch.bool, device=edge_index.device)
+        top_mask = torch.zeros(num_edges, dtype=torch.bool, device=edge_index.device)
         top_mask[top_edge_indices] = True
         remaining_mask = ~top_mask
 
         top_row = row[top_mask]
         top_col = col[top_mask]
-        top_edge_index = torch.stack((top_row, top_col), dim=0)
-        top_edge_weight = edge_weight[top_mask]
+        EI = torch.stack((top_row, top_col), dim=0)
+        wI = edge_weight[top_mask]
 
-        remaining_row = row[remaining_mask]
-        remaining_col = col[remaining_mask]
-        remaining_edge_index = torch.stack(
-            (remaining_row, remaining_col), dim=0)
-        remaining_edge_weight = edge_weight[remaining_mask]
+        rem_row = row[remaining_mask]
+        rem_col = col[remaining_mask]
+        EV = torch.stack((rem_row, rem_col), dim=0)
+        wV = edge_weight[remaining_mask]
 
-        for i in range(len(self.graph_convs)):
-            x1 = self.graph_convs[i](x, top_edge_index, top_edge_weight)
-            x1 = F.relu(x1)
-            x1 = F.dropout(x1, self.dropout, training=self.training)
+        return EI, wI, EV, wV, edge_weight
 
-        for i in range(len(self.graph_convs)):
-            x2 = self.graph_convs4[i](
-                x, remaining_edge_index, remaining_edge_weight)
-            x2 = F.relu(x2)
-            x2 = F.dropout(x2, self.dropout, training=self.training)
+    # ------------------------------------------------------------------
+    # Public: encode one graph, update memory, reconstruct next features
+    # ------------------------------------------------------------------
+    def forward_reconstruct(
+        self,
+        data_t,
+        memory_prev=None,
+        prev_edge_weight=None,
+        target_x_next=None,
+        beta=0.9,
+    ):
+        """
+        One-step temporal reconstruction forward.
 
-        x5 = global_add_pool(x1 + x2, batch)
-        x5 = self.post(x5)
-        x5 = F.dropout(x5, self.dropout, training=self.training)
-        x5 = self.readout(x5)
-        x5 = F.log_softmax(x5, dim=1)
+        Args:
+            data_t:          PyG Data at time t (x, edge_index, batch)
+            memory_prev:     [N, nhid] or None; node memory from t-1
+            prev_edge_weight:[E] or None; smoothed edge weights from t-1
+            target_x_next:   [N_next, F] or None; node features at t+1 (for loss)
+                             (you must ensure node alignment yourself; for now
+                              we assume N_next == N and same node ordering)
+            beta:            EMA factor for edge-weight smoothing (0..1)
 
-        return x5, x, x1, remaining_edge_index, remaining_edge_weight, batch
+        Returns:
+            x_hat_next:      [N, F] reconstructed features for next step
+            memory_new:      [N, nhid] updated memory for time t
+            edge_weight_new: [E] smoothed weights for this step (for next call)
+            recon_loss:      scalar, or None if target_x_next is None
+            aux:             dict with extra tensors (x_inv, x_var, fused, etc.)
+        """
+        x, edge_index, batch = data_t.x, data_t.edge_index, data_t.batch
+        # Pre-projection
+        x_emb = self.pre(x)  # [N, nhid]
 
-    def forward_client(self, x, x1, remaining_edge_index, remaining_edge_weight, batch):
+        # Split into invariant/variant edges with temporal similarity
+        EI, wI, EV, wV, edge_weight_new = self._compute_temporal_edge_weights(
+            x_emb,
+            edge_index,
+            memory_prev=memory_prev,
+            prev_edge_weight=prev_edge_weight,
+            beta=beta,
+        )
 
-        for i in range(len(self.graph_convs)):
-            x3 = self.graph_convs2[i](
-                x.detach(), remaining_edge_index.detach())
-            x3 = F.relu(x3)
-            x3 = F.dropout(x3, self.dropout, training=self.training)
+        # Invariant branch
+        x_inv = x_emb
+        for conv in self.graph_convs:
+            x_inv = conv(x_inv, EI, wI)
+            x_inv = F.relu(x_inv)
+            x_inv = F.dropout(x_inv, self.dropout, training=self.training)
 
-        x4 = global_add_pool(x1 + x3, batch)
-        x4 = self.post(x4)
-        x4 = F.dropout(x4, self.dropout, training=self.training)
-        x4 = self.readout(x4)
-        x4 = F.log_softmax(x4, dim=1)
+        # Variant branch
+        x_var = x_emb
+        for conv in self.graph_convs4:
+            x_var = conv(x_var, EV, wV)
+            x_var = F.relu(x_var)
+            x_var = F.dropout(x_var, self.dropout, training=self.training)
 
-        return x4
+        # Fuse invariant + variant node embeddings
+        fused = torch.cat([x_inv, x_var], dim=-1)  # [N, 2*nhid]
+        fused = self.fuse(fused)  # [N, nhid]
 
-    def loss(self, pred, label):
-        return F.nll_loss(pred, label)
+        # Update memory ONCE per timestep
+        if memory_prev is None:
+            # initialize memory as zeros
+            memory_prev = torch.zeros_like(fused)
+        memory_new = self.gru_cell(fused, memory_prev)  # [N, nhid]
 
-    def backward(self, loss):
+        # Reconstruct next-step node features from memory
+        x_hat_next = self.recon_mlp(memory_new)  # [N, nfeat]
 
+        recon_loss = None
+        if target_x_next is not None:
+            # for now we assume same N and aligned nodes
+            recon_loss = F.mse_loss(x_hat_next, target_x_next)
 
-        reg_loss = torch.tensor(0.0, requires_grad=True).to(loss.device)
+        aux = {
+            "x_emb": x_emb,
+            "x_inv": x_inv,
+            "x_var": x_var,
+            "fused": fused,
+            "batch": batch,
+            "EI": EI,
+            "wI": wI,
+            "EV": EV,
+            "wV": wV,
+        }
 
-
-        x1_grads = []
-        x2_grads = []
-
-
-        for param in self.graph_convs.parameters():
-            if param.grad is not None:
-                x1_grads.append(param.grad.clone())
-
-
-        for param in self.graph_convs4.parameters():
-            if param.grad is not None:
-                x2_grads.append(param.grad.clone())
-
-
-        if self.prev_grad_1 is not None and len(x1_grads) > 0:
- 
-            x1_grad_diff = [torch.norm(grad - prev_grad, p=2)
-                            for grad, prev_grad in zip(x1_grads, self.prev_grad_1)]
-            x1_grad_diff_sum = sum(x1_grad_diff)
-            reg_loss += self.lambda1 * x1_grad_diff_sum  
-
-
-            x2_grad_diff = [torch.norm(grad - prev_grad, p=2)
-                            for grad, prev_grad in zip(x2_grads, self.prev_grad_2)]
-            x2_grad_diff_sum = sum(x2_grad_diff)
-            reg_loss -= self.lambda2 * x2_grad_diff_sum  
-
-            loss = loss + self.lambda3*reg_loss
-
-
-        loss.backward(retain_graph=True)
+        return x_hat_next, memory_new, edge_weight_new, recon_loss, aux
