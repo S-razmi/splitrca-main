@@ -91,14 +91,14 @@ class GIN(torch.nn.Module):
     - Reconstruct next-step node features from updated memory.
     """
 
-    def __init__(self, nfeat, nhid, nlayer, dropout, subgraph_ration, alpha_sim=None):
+    def __init__(self, nfeat, nhid, nlayer, dropout, subgraph_ratio, alpha_sim=None):
         """
         nfeat: number of input node features
         nhid:  hidden dim
         nclass: kept for API compatibility, not used here
         nlayer: number of GIN layers per branch
         dropout: dropout rate
-        args: must have args.subgraph_ration; may also have args.alpha_sim (optional)
+        args: must have args.subgraph_ratio; may also have args.alpha_sim (optional)
         """
         super(GIN, self).__init__()
         self.num_layers = nlayer
@@ -106,7 +106,7 @@ class GIN(torch.nn.Module):
 
         # how much to mix current embedding vs memory in similarity
         self.alpha_sim = 0.5 if alpha_sim == None else alpha_sim
-        self.subgraph_ration = subgraph_ration
+        self.subgraph_ratio = subgraph_ratio
 
         # 1) pre-projection of node features
         self.pre = torch.nn.Sequential(torch.nn.Linear(nfeat, nhid))
@@ -213,13 +213,13 @@ class GIN(torch.nn.Module):
         row, col = edge_index
         edge_weight = m[row, col]  # [E]
 
-        # 4) temporal smoothing of edge weights (EMA) if previous weights exist
-        if prev_edge_weight is not None:
-            edge_weight = beta * prev_edge_weight + (1.0 - beta) * edge_weight
+        # # 4) temporal smoothing of edge weights (EMA) if previous weights exist
+        # if prev_edge_weight is not None:
+        #     edge_weight = beta * prev_edge_weight + (1.0 - beta) * edge_weight
 
         # 5) top-k selection for invariant edges
         num_edges = edge_weight.size(0)
-        num_top_edges = int(self.subgraph_ration * num_edges)
+        num_top_edges = int(self.subgraph_ratio * num_edges)
         edge_weight = edge_weight.softmax(0)
         if num_top_edges <= 0:
             # degenerate case: treat all as variant
