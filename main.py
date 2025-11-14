@@ -7,15 +7,13 @@ import torch
 from pathlib import Path
 
 from model import setupGC
-from model.training import run_fedigl
+from model.training import run_recon_fedavg
 
 
 def process_fedigl(clients, server):
     print("\nDone setting up FedAvg devices.")
 
-    frame = run_fedigl(
-        clients, server, args.num_rounds, args.local_epoch, args, samp=None
-    )
+    frame = run_recon_fedavg(clients, server, args.num_rounds, args.local_epoch, args)
     if args.repeat is None:
         outfile = os.path.join(outpath, f"accuracy_fedavg_GC.csv")
     else:
