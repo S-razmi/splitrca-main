@@ -120,24 +120,32 @@ def prepare_datasets(data_dir, dataset_names, batch_size=4, seed=42, split_ratio
             dataset = GraphMinuteDataset(fault_dir)
             ds.append(dataset)
         # Split AFTER loading
-        train_size = int(split_ratio * len(ds))
-        test_size = len(ds) - train_size
-        train_ds, test_ds = random_split(
+        train_size = int(0.6 * len(ds))
+        val_size = int((len(ds) - train_size) / 2)
+        test_size = val_size
+        train_ds, val_ds, test_ds = random_split(
             ds,
-            [train_size, test_size],
+            [train_size, val_size, test_size],
             generator=torch.Generator().manual_seed(seed),
         )
 
         train_loader = DataLoader(
             train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )
+        val_loader = DataLoader(
+            val_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
+        )
         test_loader = DataLoader(
-            test_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
+            test_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )
 
-        splitedData[testbed_name.name] = {"train": train_loader, "test": test_loader}
+        splitedData[testbed_name.name] = {
+            "train": train_loader,
+            "val": val_loader,
+            "test": test_loader,
+        }
         print(
-            f"✅ {testbed_name.name}: {len(train_ds)} train, {len(test_ds)} test samples"
+            f"✅ {testbed_name.name}: {len(train_ds)} train, {len(val_ds)} val samples, {len(test_ds)} test samples"
         )
 
     return splitedData, df
@@ -148,7 +156,7 @@ def setup_devices(splitedData, args):
     clients = []
     for idx, ds in enumerate(splitedData.keys()):
         idx_clients[idx] = ds
-        dataloaders = splitedData[ds].values()
+        dataloaders = dict(splitedData[ds])
         first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
         train_size = first_seq[-1].x.size(0)
@@ -157,7 +165,7 @@ def setup_devices(splitedData, args):
             args.hidden,
             args.nlayer,
             args.dropout,
-            args,
+            args.subgraph_ratio,
         )
         optimizer = torch.optim.Adam(
             filter(lambda p: p.requires_grad, cmodel_gc.parameters()),
