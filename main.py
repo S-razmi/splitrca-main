@@ -119,7 +119,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--lambda3", type=float, default=0.15)
 
-    parser.add_argument("--subgraph_ration", type=float, default=0.25)
+    parser.add_argument("--subgraph_ratio", type=float, default=0.25)
     parser.add_argument(
         "--split_ratio",
         help="the threshold for train test split ",
