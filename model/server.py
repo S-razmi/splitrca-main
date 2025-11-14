@@ -1,166 +1,119 @@
-import torch
-import numpy as np
 import random
-import networkx as nx
-from dtaidistance import dtw
 
 
-class Server():
-    def __init__(self, model, device):
+class Server:
+    """
+    Server for reconstruction-only FedAvg on the invariant encoder.
+
+    - Holds a global model instance (same class as client models).
+    - Maintains a dictionary of ONLY the shared parameters (invariant encoder).
+    - Aggregates these parameters from selected clients via weighted FedAvg.
+    """
+
+    def __init__(self, model, device, share_prefixes=None):
+        """
+        Args:
+            model:   torch.nn.Module (GIN) – global model instance
+            device:  torch device
+            share_prefixes: list/tuple of module name prefixes to share.
+                            By default, we share:
+                              - 'pre'           (input projection)
+                              - 'graph_convs3'  (similarity / invariant mask)
+                              - 'graph_convs'   (invariant branch)
+        """
         self.model = model.to(device)
-        self.W = {key: value for key, value in self.model.named_parameters()}
-        self.model_cache = []
-        self.prev_grad_1 = None
-        self.prev_grad_2 = None
+        self.device = device
 
+        if share_prefixes is None:
+            # Only invariant encoder components.
+            share_prefixes = ("pre", "graph_convs3", "graph_convs")
+
+        self.share_prefixes = tuple(share_prefixes)
+
+        # Identify parameter names to share
+        self.shared_keys = self._select_shared_keys()
+
+        # Dictionary of shared parameters pointing into self.model tensors
+        self.W = {
+            name: param
+            for name, param in self.model.named_parameters()
+            if name in self.shared_keys
+        }
+
+    # ------------------------------------------------------------------
+    # Helper: find which parameters belong to invariant encoder
+    # ------------------------------------------------------------------
+    def _select_shared_keys(self):
+        shared = []
+        for name, _ in self.model.named_parameters():
+            if name.startswith(self.share_prefixes):
+                shared.append(name)
+        return shared
+
+    # ------------------------------------------------------------------
+    # Client sampling
+    # ------------------------------------------------------------------
     def randomSample_clients(self, all_clients, frac):
-        return random.sample(all_clients, int(len(all_clients) * frac))
+        """
+        Uniformly sample a fraction of clients.
+        Ensures at least one client is selected.
+        """
+        num_clients = len(all_clients)
+        k = max(1, int(num_clients * frac))
+        return random.sample(all_clients, k)
 
-    def aggregate_specific_gradients(self, selected_clients):
+    # ------------------------------------------------------------------
+    # Core FedAvg aggregation over shared parameters
+    # ------------------------------------------------------------------
+    def aggregate_weights(self, selected_clients):
+        """
+        Weighted FedAvg over shared parameters only.
+
+        Args:
+            selected_clients: list[Client_GC]
+                              each has:
+                                - client.W : dict[name -> nn.Parameter]
+                                - client.train_size : int (# samples / seqs)
+        """
+        if not selected_clients:
+            return
 
         total_size = sum(client.train_size for client in selected_clients)
+        if total_size == 0:
+            return
 
+        # For each shared parameter, compute weighted average across clients
+        for name in self.shared_keys:
+            # All clients must have this parameter in client.W
+            num = None
+            for client in selected_clients:
+                w_local = client.W[name].data
+                weight = float(client.train_size)
+                if num is None:
+                    num = w_local * weight
+                else:
+                    num += w_local * weight
 
-        graph_convs_grads = []
-        graph_convs4_grads = []
+            avg = num / total_size
+            self.W[name].data.copy_(avg)
 
+    # ------------------------------------------------------------------
+    # Optional: push current global shared weights into a client model
+    # ------------------------------------------------------------------
+    def sync_to_client(self, client):
+        """
+        Explicitly copy global shared parameters into a client model.
+        Normally the client uses download_from_server(server), which
+        relies on server.W, so this method is optional.
+        """
+        for name in self.shared_keys:
+            client.W[name].data.copy_(self.W[name].data)
 
-        for client in selected_clients:
-
-            if hasattr(client.model, "graph_convs"):
-                grads = [param.grad for param in client.model.graph_convs.parameters(
-                ) if param.grad is not None]
-                weighted_grads = [grad * client.train_size for grad in grads]
-                graph_convs_grads.append(weighted_grads)
-
-
-            if hasattr(client.model, "graph_convs4"):
-                grads = [param.grad for param in client.model.graph_convs4.parameters(
-                ) if param.grad is not None]
-                weighted_grads = [grad * client.train_size for grad in grads]
-                graph_convs4_grads.append(weighted_grads)
-
-
-        if graph_convs_grads:
-            aggregated_graph_convs = [
-                torch.sum(torch.stack(grads), dim=0) / total_size for grads in zip(*graph_convs_grads)
-            ]
-        else:
-            aggregated_graph_convs = None
-
-
-        if graph_convs4_grads:
-            aggregated_graph_convs4 = [
-                torch.sum(torch.stack(grads), dim=0) / total_size for grads in zip(*graph_convs4_grads)
-            ]
-        else:
-            aggregated_graph_convs4 = None
-
-        self.model.prev_grad_1 = aggregated_graph_convs
-        self.model.prev_grad_2 = aggregated_graph_convs4
-
-    def aggregate_weights(self, selected_clients):
-        total_size = 0
-        for client in selected_clients:
-            total_size += client.train_size
-        for k in self.W.keys():
-            self.W[k].data = torch.div(torch.sum(torch.stack([torch.mul(
-                client.W[k].data, client.train_size) for client in selected_clients]), dim=0), total_size).clone()
-
-        self.aggregate_specific_gradients(selected_clients)
-
-    def compute_pairwise_similarities(self, clients):
-        client_dWs = []
-        for client in clients:
-            dW = {}
-            for k in self.W.keys():
-                dW[k] = client.dW[k]
-            client_dWs.append(dW)
-        return pairwise_angles(client_dWs)
-
-    def compute_pairwise_distances(self, seqs, standardize=False):
-        if standardize:
-            seqs = np.array(seqs)
-            seqs = seqs / seqs.std(axis=1).reshape(-1, 1)
-            distances = dtw.distance_matrix(seqs)
-        else:
-            distances = dtw.distance_matrix(seqs)
-        return distances
-
-    def min_cut(self, similarity, idc):
-        g = nx.Graph()
-        for i in range(len(similarity)):
-            for j in range(len(similarity)):
-                g.add_edge(i, j, weight=similarity[i][j])
-        cut, partition = nx.stoer_wagner(g)
-        c1 = np.array([idc[x] for x in partition[0]])
-        c2 = np.array([idc[x] for x in partition[1]])
-        return c1, c2
-
-    def aggregate_clusterwise(self, client_clusters):
-        for cluster in client_clusters:
-            targs = []
-            sours = []
-            total_size = 0
-            for client in cluster:
-                W = {}
-                dW = {}
-                for k in self.W.keys():
-                    W[k] = client.W[k]
-                    dW[k] = client.dW[k]
-                targs.append(W)
-                sours.append((dW, client.train_size))
-                total_size += client.train_size
-            reduce_add_average(targets=targs, sources=sours,
-                               total_size=total_size)
-
-    def compute_max_update_norm(self, cluster):
-        max_dW = -np.inf
-        for client in cluster:
-            dW = {}
-            for k in self.W.keys():
-                dW[k] = client.dW[k]
-            update_norm = torch.norm(flatten(dW)).item()
-            if update_norm > max_dW:
-                max_dW = update_norm
-        return max_dW
-
-    def compute_mean_update_norm(self, cluster):
-        cluster_dWs = []
-        for client in cluster:
-            dW = {}
-            for k in self.W.keys():
-                dW[k] = client.dW[k]
-            cluster_dWs.append(flatten(dW))
-
-        return torch.norm(torch.mean(torch.stack(cluster_dWs), dim=0)).item()
-
-    def cache_model(self, idcs, params, accuracies):
-        self.model_cache += [(idcs,
-                              {name: params[name].data.clone()
-                               for name in params},
-                              [accuracies[i] for i in idcs])]
-
-
-def flatten(source):
-    return torch.cat([value.flatten() for value in source.values()])
-
-
-def pairwise_angles(sources):
-    angles = torch.zeros([len(sources), len(sources)])
-    for i, source1 in enumerate(sources):
-        for j, source2 in enumerate(sources):
-            s1 = flatten(source1)
-            s2 = flatten(source2)
-            angles[i, j] = torch.true_divide(
-                torch.sum(s1 * s2), max(torch.norm(s1) * torch.norm(s2), 1e-12)) + 1
-
-    return angles.numpy()
-
-
-def reduce_add_average(targets, sources, total_size):
-    for target in targets:
-        for name in target:
-            tmp = torch.div(torch.sum(torch.stack([torch.mul(
-                source[0][name].data, source[1]) for source in sources]), dim=0), total_size).clone()
-            target[name].data += tmp
+    # ------------------------------------------------------------------
+    # Optional: cache snapshots for logging / analysis
+    # ------------------------------------------------------------------
+    def cache_model(self):
+        """
+        Return a detached copy of shared parameters for logging / analysis.
+        """
+        return {name: param.data.clone() for name, param in self.W.items()}
