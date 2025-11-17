@@ -250,7 +250,21 @@ class GIN(torch.nn.Module):
     # ------------------------------------------------------------------
     # Public: encode one graph, update memory, reconstruct next features
     # ------------------------------------------------------------------
+
     def forward_reconstruct(
+        self,
+        data_t,
+        memory_prev=None,
+        prev_edge_weight=None,
+        target_x_next=None,
+        beta=0.9,
+    ):
+        x_emb = self.pre(data_t.x)
+        x_hat = self.recon_mlp(x_emb)
+        loss = F.mse_loss(x_hat, target_x_next)
+        return x_hat, x_emb, None, loss, {}
+
+    def forward_1reconstruct(
         self,
         data_t,
         memory_prev=None,
@@ -278,6 +292,7 @@ class GIN(torch.nn.Module):
             aux:             dict with extra tensors (x_inv, x_var, fused, etc.)
         """
         x, edge_index, batch = data_t.x, data_t.edge_index, data_t.batch
+
         # Pre-projection
         x_emb = self.pre(x)  # [N, nhid]
 
