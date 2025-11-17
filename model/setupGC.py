@@ -97,18 +97,23 @@ def prepareData_oneDS(
     return splitedData, df
 
 
-def prepare_datasets(data_dir, dataset_names, batch_size=4, seed=42, split_ratio=0.8):
+def prepare_datasets(data_dir, data_groups, batch_size=4, seed=42, split_ratio=0.8):
     splitedData = {}
     df = pd.DataFrame()
-    if dataset_names == "all":
+    dataset_names = [
+        tb
+        for phase in Path(data_dir).iterdir()
+        if phase.is_dir()
+        for tb in phase.iterdir()
+        if tb.is_dir()
+    ]
+    if data_groups != "all":
         dataset_names = [
-            tb
-            for phase in Path(data_dir).iterdir()
-            if phase.is_dir()
-            for tb in phase.iterdir()
-            if tb.is_dir()
+            data_dir
+            for data_dir in dataset_names
+            for client in data_groups
+            if data_dir.name == client
         ]
-
     for testbed_name in dataset_names:
         if not testbed_name.exists():
             print(f"⚠️ Skipping {testbed_name}, not found")
