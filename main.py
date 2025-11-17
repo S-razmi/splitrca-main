@@ -52,7 +52,7 @@ if __name__ == "__main__":
         "--local_epoch", type=int, default=1, help="number of local epochs;"
     )
     parser.add_argument(
-        "--lr", type=float, default=0.001, help="learning rate for inner solver;"
+        "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
         "--weight_decay",
@@ -64,7 +64,7 @@ if __name__ == "__main__":
         "--nlayer", type=int, default=3, help="Number of GINconv layers"
     )
     parser.add_argument(
-        "--hidden", type=int, default=64, help="Number of hidden units."
+        "--hidden", type=int, default=512, help="Number of hidden units."
     )
     parser.add_argument(
         "--dropout",
@@ -73,7 +73,7 @@ if __name__ == "__main__":
         help="Dropout rate (1 - keep probability).",
     )
     parser.add_argument(
-        "--batch_size", type=int, default=32, help="Batch size for node classification."
+        "--batch_size", type=int, default=1, help="Batch size for node classification."
     )
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
