@@ -126,7 +126,6 @@ class Client_GC:
                 for t in range(len(graphs) - 1):
                     data_t = graphs[t]
                     target_next = graphs[t + 1]
-
                     self.optimizer.zero_grad()
 
                     x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
@@ -146,15 +145,16 @@ class Client_GC:
                     self.optimizer.step()
 
                     seq_loss += recon_loss.item()
+                    # print(f"\n {recon_loss.item()}")
                     n_steps += 1
 
                     # update temporal state
+                    # if edge_weight_new is not None:
                     memory_prev = memory_new.detach()
-                    prev_edge_weight = edge_weight_new.detach()
+                    # prev_edge_weight = edge_weight_new.detach()
 
                 if n_steps > 0:
                     epoch_losses.append(seq_loss / n_steps)
-
         # update train_stats for logging
         if len(epoch_losses) == 0:
             mean_train_loss = 0.0
