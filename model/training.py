@@ -75,12 +75,12 @@ def run_recon_fedavg(
             with open(log_file, "a") as f:
                 f.write(f"Round {round_idx}: loss={weighted_loss:.4f}\n")
 
-    # --------------------------------------
-    # Final test loss per client
-    # --------------------------------------
-    frame = pd.DataFrame()
-    for client in clients:
-        frame.loc[client.name, "recon_loss"] = client.evaluate_reconstruction()
+    # # --------------------------------------
+    # # Final test loss per client
+    # # --------------------------------------
+    # frame = pd.DataFrame()
+    # for client in clients:
+    #     frame.loc[client.name, "recon_loss"] = client.evaluate_reconstruction()
 
-    print(frame)
-    return frame
+    # print(frame)
+    # return frame
