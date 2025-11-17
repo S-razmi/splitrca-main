@@ -110,7 +110,7 @@ class Client_GC:
                     seq = seq[0]
 
                 # move all graphs to device and ensure list
-                graphs = [g.to(device) for g in seq]
+                graphs = [g.to(device) for g in seq if g.y[0].item() == 0]
 
                 if len(graphs) < 2:
                     continue  # need at least (t, t+1)
@@ -188,7 +188,7 @@ class Client_GC:
         Returns:
           mean_recon_loss, per_sequence_losses
         """
-        test_loader = self.dataLoader["test"]
+        test_loader = self.dataLoader["val"]
         device = self.args.device
         self.model.eval()
 
