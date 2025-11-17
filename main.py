@@ -92,7 +92,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default="all",
+        default=["RE2-TT"],
     )
     parser.add_argument(
         "--seq_length",
@@ -143,7 +143,9 @@ if __name__ == "__main__":
     EPS_2 = args.epsilon2
 
     outbase = os.path.join(args.outbase, f"seqLen{args.seq_length}")
-    outpath = os.path.join(outbase, args.data_group, f"eps_{EPS_1}_{EPS_2}")
+    outpath = os.path.join(
+        outbase, "_".join(f"{n}" for n in args.data_group), f"eps_{EPS_1}_{EPS_2}"
+    )
     Path(outpath).mkdir(parents=True, exist_ok=True)
     print(f"Output Path: {outpath}")
     if args.repeat is not None:
@@ -151,7 +153,7 @@ if __name__ == "__main__":
 
     splitedData, df_stats = setupGC.prepare_datasets(
         data_dir=args.datapath,
-        dataset_names=args.data_group,
+        data_groups=args.data_group,
         batch_size=args.batch_size,
         seed=seed_dataSplit,
         split_ratio=args.split_ratio,
