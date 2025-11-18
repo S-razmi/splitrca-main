@@ -11,7 +11,7 @@ from torch_geometric.data import DataLoader
 from torch_geometric.transforms import OneHotDegree
 from torch.utils.data import DataLoader, random_split
 
-from model.models import GIN, serverGIN
+from model.models import GIN, DynamicGraphAutoencoder, ServerDGAE, serverGIN
 from model.server import Server
 from model.client import Client_GC
 from utils.graph_dataset import GraphMinuteDataset
@@ -165,13 +165,7 @@ def setup_devices(splitedData, args):
         first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
         train_size = first_seq[-1].x.size(0)
-        cmodel_gc = GIN(
-            num_node_features,
-            args.hidden,
-            args.nlayer,
-            args.dropout,
-            args.subgraph_ratio,
-        )
+        cmodel_gc = DynamicGraphAutoencoder(num_node_features, args.hidden, 256)
         optimizer = torch.optim.Adam(
             filter(lambda p: p.requires_grad, cmodel_gc.parameters()),
             lr=args.lr,
@@ -181,6 +175,6 @@ def setup_devices(splitedData, args):
             Client_GC(cmodel_gc, idx, ds, train_size, dataloaders, optimizer, args)
         )
 
-    smodel = serverGIN(nlayer=args.nlayer, nhid=args.hidden)
+    smodel = ServerDGAE(num_node_features, args.hidden, 256)
     server = Server(smodel, args.device)
     return clients, server, idx_clients

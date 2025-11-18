@@ -123,23 +123,17 @@ class Client_GC:
                 seq_loss = 0.0
                 n_steps = 0
 
-                for t in range(len(graphs) - 1):
-                    data_t = graphs[t]
-                    target_next = graphs[t + 1]
+                for t in range(2, len(graphs)):
+                    data_t = graphs[:t]
+                    target_next = graphs[t]
                     self.optimizer.zero_grad()
 
-                    x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
-                        self.model.forward_reconstruct(
-                            data_t,
-                            memory_prev=memory_prev,
-                            prev_edge_weight=prev_edge_weight,
-                            target_x_next=target_next.x,
-                            beta=getattr(self.args, "beta_edge_ema", 0.9),
-                        )
+                    x_recon, last_batch, z_last = self.model.forward_reconstruct(
+                        data_t,
                     )
-
-                    if recon_loss is None:
-                        continue
+                    recon_loss, _, _ = self.model.reconstruction_loss(
+                        x_recon, target_next, reduction="mean"
+                    )
 
                     recon_loss.backward()
                     self.optimizer.step()
@@ -150,7 +144,7 @@ class Client_GC:
 
                     # update temporal state
                     # if edge_weight_new is not None:
-                    memory_prev = memory_new.detach()
+                    # memory_prev = memory_new.detach()
                     # prev_edge_weight = edge_weight_new.detach()
 
                 if n_steps > 0:
@@ -163,21 +157,21 @@ class Client_GC:
 
         self.train_stats = {"trainLosses": [mean_train_loss]}
 
-        # norms for potential diagnostics
-        self.weightsNorm = torch.norm(flatten(self.W)).item()
-        grads = {
-            key: value.grad for key, value in self.W.items() if value.grad is not None
-        }
-        if grads:
-            self.gradsNorm = torch.norm(flatten(grads)).item()
-        else:
-            self.gradsNorm = 0.0
+        # # norms for potential diagnostics
+        # self.weightsNorm = torch.norm(flatten(self.W)).item()
+        # grads = {
+        #     key: value.grad for key, value in self.W.items() if value.grad is not None
+        # }
+        # if grads:
+        #     self.gradsNorm = torch.norm(flatten(grads)).item()
+        # else:
+        #     self.gradsNorm = 0.0
 
-        if self.gconvNames is not None:
-            weights_conv = {key: self.W[key] for key in self.gconvNames}
-            self.convWeightsNorm = torch.norm(flatten(weights_conv)).item()
-        else:
-            self.convWeightsNorm = 0.0
+        # if self.gconvNames is not None:
+        #     weights_conv = {key: self.W[key] for key in self.gconvNames}
+        #     self.convWeightsNorm = torch.norm(flatten(weights_conv)).item()
+        # else:
+        #     self.convWeightsNorm = 0.0
 
     # ------------------------------------------------------------------
     # Evaluation: reconstruction loss + anomaly scores
@@ -213,28 +207,21 @@ class Client_GC:
                 seq_loss = 0.0
                 n_steps = 0
 
-                for t in range(len(graphs) - 1):
-                    data_t = graphs[t]
-                    target_next = graphs[t + 1]
+                for t in range(2, len(graphs)):
+                    data_t = graphs[:t]
+                    target_next = graphs[t]
+                    self.optimizer.zero_grad()
 
-                    x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
-                        self.model.forward_reconstruct(
-                            data_t,
-                            memory_prev=memory_prev,
-                            prev_edge_weight=prev_edge_weight,
-                            target_x_next=target_next.x,
-                            beta=getattr(self.args, "beta_edge_ema", 0.9),
-                        )
+                    x_recon, last_batch, z_last = self.model.forward_reconstruct(
+                        data_t,
+                    )
+                    recon_loss, _, _ = self.model.reconstruction_loss(
+                        x_recon, target_next, reduction="mean"
                     )
 
-                    if recon_loss is None:
-                        continue
-
                     seq_loss += recon_loss.item()
+                    # print(f"\n {recon_loss.item()}")
                     n_steps += 1
-
-                    memory_prev = memory_new
-                    prev_edge_weight = edge_weight_new
 
                 if n_steps > 0:
                     seq_losses.append(seq_loss / n_steps)
