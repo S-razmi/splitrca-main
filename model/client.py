@@ -122,11 +122,11 @@ class Client_GC:
                 # accumulate sequence loss
                 seq_loss = 0.0
                 n_steps = 0
+                self.optimizer.zero_grad()
 
                 for t in range(2, len(graphs)):
                     data_t = graphs[:t]
                     target_next = graphs[t]
-                    self.optimizer.zero_grad()
 
                     x_recon, last_batch, z_last = self.model.forward_reconstruct(
                         data_t,
@@ -135,10 +135,10 @@ class Client_GC:
                         x_recon, target_next, reduction="mean"
                     )
 
-                    recon_loss.backward()
-                    self.optimizer.step()
+                    # recon_loss.backward()
+                    # self.optimizer.step()
 
-                    seq_loss += recon_loss.item()
+                    seq_loss += recon_loss
                     # print(f"\n {recon_loss.item()}")
                     n_steps += 1
 
@@ -146,9 +146,11 @@ class Client_GC:
                     # if edge_weight_new is not None:
                     # memory_prev = memory_new.detach()
                     # prev_edge_weight = edge_weight_new.detach()
-
-                if n_steps > 0:
-                    epoch_losses.append(seq_loss / n_steps)
+                loss = seq_loss / n_steps
+                loss.backward()
+                self.optimizer.step()
+                # if n_steps > 0:
+                epoch_losses.append(loss.item())
         # update train_stats for logging
         if len(epoch_losses) == 0:
             mean_train_loss = 0.0
@@ -210,7 +212,6 @@ class Client_GC:
                 for t in range(2, len(graphs)):
                     data_t = graphs[:t]
                     target_next = graphs[t]
-                    self.optimizer.zero_grad()
 
                     x_recon, last_batch, z_last = self.model.forward_reconstruct(
                         data_t,
