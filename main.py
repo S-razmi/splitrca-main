@@ -5,6 +5,8 @@ from torch_geometric.loader import DataLoader
 import torch.nn.functional as F
 from datetime import datetime
 from sklearn.metrics import roc_auc_score, accuracy_score
+from sklearn.model_selection import train_test_split
+
 import pandas as pd
 from tqdm import tqdm
 
@@ -44,12 +46,19 @@ def run_preprocess():
     print(f"✅ Finished preprocessing. Saved samples in {PROCESSED_DIR}")
 
 
-def run_train(epochs=30, lr=1e-3, hidden=64, emb=32, step_subsample=None):
+def run_train(epochs=30, lr=1e-3, hidden=64, emb=32, seed=42, step_subsample=None):
     print("=== [2] TRAINING Dynamic GAE (next-step reconstruction) ===")
-    dataset_dir = PROCESSED_DIR / "RE3" / "RE3-TT"
-    train_ds = GraphMinuteDataset(dataset_dir, split="Train")
+    dataset_dir = PROCESSED_DIR / "RE2" / "RE2-TT"
+    ds = GraphMinuteDataset(dataset_dir)
+    train_ds, _ = train_test_split(ds, test_size=0.3, shuffle=True, random_state=seed)
+    train_ds, val_ds = train_test_split(
+        train_ds, test_size=0.1, shuffle=True, random_state=seed
+    )
     train_loader = DataLoader(
         train_ds, batch_size=4, shuffle=True, collate_fn=collate_sequence
+    )
+    val_loader = DataLoader(
+        val_ds, batch_size=4, shuffle=True, collate_fn=collate_sequence
     )
 
     # infer dims from first graph in the first sequence
@@ -64,13 +73,13 @@ def run_train(epochs=30, lr=1e-3, hidden=64, emb=32, step_subsample=None):
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     ckpt_base = f"dgae_{timestamp}"
-
+    best_eval_loss = None
     for epoch in range(epochs):
         model.train()
         total_loss = 0.0
 
         for sequence in train_loader:
-            sequence = [b.to(device) for b in sequence]
+            sequence = [b.to(device) for b in sequence if b.y[0].item() == 0]
             seq_len = len(sequence)  # expected 31
 
             # Optionally subsample timesteps for speed (e.g., step_subsample=2 -> t=1,3,5,...)
@@ -106,22 +115,67 @@ def run_train(epochs=30, lr=1e-3, hidden=64, emb=32, step_subsample=None):
 
             total_loss += float(loss.item())
 
-        avg = total_loss / max(1, len(train_loader))
-        print(f"[Epoch {epoch+1:03d}/{epochs}] Next-step Recon MSE: {avg:.6f}")
+        avg_train_loss = total_loss / max(1, len(train_loader))
 
-        ckpt_path = CHECKPOINT_DIR / f"{ckpt_base}_epoch{epoch+1}.pt"
-        torch.save(
-            {"epoch": epoch + 1, "model_state_dict": model.state_dict(), "loss": avg},
-            ckpt_path,
+        model.eval()
+        total_loss = 0.0
+
+        for sequence in val_loader:
+            sequence = [b.to(device) for b in sequence if b.y[0].item() == 0]
+            seq_len = len(sequence)  # expected 31
+
+            # Optionally subsample timesteps for speed (e.g., step_subsample=2 -> t=1,3,5,...)
+            if step_subsample is None or step_subsample < 1:
+                t_indices = range(1, seq_len)  # predict t using prefix [:t]
+            else:
+                t_indices = range(1, seq_len, step_subsample)
+
+            loss_accum = 0.0
+            n_terms = 0
+
+            # Teacher forcing: predict step t from prefix [0..t-1]
+            for t in t_indices:
+                prefix = sequence[:t]  # input history up to t-1
+                x_pred_t, _, _ = model(prefix)  # predicts graph at step t
+                target_t = sequence[t]  # ground-truth batch for step t
+
+                # Per-graph loss; use mean to get a scalar for this timestep
+                loss_t, _, _ = model.reconstruction_loss(
+                    x_pred_t, target_t, reduction="mean"
+                )
+                loss_accum += loss_t
+                n_terms += 1
+
+            if n_terms == 0:
+                continue  # safety: should not happen
+
+            loss = loss_accum / n_terms
+            total_loss += float(loss.item())
+
+        avg_eval_loss = total_loss / max(1, len(val_loader))
+        print(
+            f"[Epoch {epoch+1:03d}/{epochs}] Train Recon MSE: {avg_train_loss:.6f}, Eval Recon MSE: {avg_eval_loss:.6f}"
         )
-        print(f"💾 Saved checkpoint: {ckpt_path}")
+        if epoch % 5 == 0:
+            if (best_eval_loss is None) or (best_eval_loss > avg_eval_loss):
+                best_eval_loss = avg_eval_loss
+                ckpt_path = CHECKPOINT_DIR / f"{ckpt_base}_epoch{epoch+1}.pt"
+                torch.save(
+                    {
+                        "epoch": epoch + 1,
+                        "model_state_dict": model.state_dict(),
+                        "loss": avg_train_loss,
+                    },
+                    ckpt_path,
+                )
+                print(f"💾 Saved checkpoint: {ckpt_path}")
 
     latest_path = CHECKPOINT_DIR / "dgae_latest.pt"
     torch.save(model.state_dict(), latest_path)
     print(f"✅ Final model saved to {latest_path}")
 
 
-def run_eval(checkpoint_path=None, hidden=64, emb=32):
+def run_eval(checkpoint_path=None, hidden=64, emb=32, seed=42):
     print("=== [3] EVALUATING Dynamic GAE (reconstruction error) ===")
 
     if checkpoint_path is None:
@@ -129,7 +183,9 @@ def run_eval(checkpoint_path=None, hidden=64, emb=32):
 
     dataset_dir = PROCESSED_DIR / "RE3" / "RE3-TT"
 
-    test_ds = GraphMinuteDataset(dataset_dir, split="Test")
+    ds = GraphMinuteDataset(dataset_dir)
+    _, test_ds = train_test_split(ds, test_size=0.3, shuffle=True, random_state=seed)
+
     test_loader = DataLoader(
         test_ds, batch_size=1, shuffle=False, num_workers=0, collate_fn=collate_sequence
     )
@@ -246,10 +302,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode",
         choices=["preprocess", "train", "eval", "fit_drain_parser"],
-        default="preprocess",
+        default="eval",
         help="Which stage to run: preprocess | train | eval",
     )
-    parser.add_argument("--epochs", type=int, default=200)
+    parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--emb", type=int, default=32)
