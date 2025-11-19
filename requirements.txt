@@ -9,3 +9,4 @@ tqdm
 pyyaml
 matplotlib
 scikit-learn
+transformers

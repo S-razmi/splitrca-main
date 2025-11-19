@@ -1,16 +1,14 @@
 import pickle
 import torch
 from torch_geometric.data import InMemoryDataset, Data
-from pathlib import Path
 
 
 class GraphMinuteDataset(InMemoryDataset):
-    def __init__(self, root, split="Train"):
+    def __init__(self, root):
         super().__init__(root)
         self.samples = []
 
-        dir = root / split
-        faults_dir = [p for p in dir.iterdir()]
+        faults_dir = [p for p in root.iterdir()]
 
         for fault in faults_dir:
             for path in fault.iterdir():
@@ -18,9 +16,8 @@ class GraphMinuteDataset(InMemoryDataset):
                 nr_path = path / "normal.pkl"
                 with open(nr_path, "rb") as f:
                     sequence = pickle.load(f)  # list of 15 graphs
-                if split == "Test":
-                    with open(ab_path, "rb") as f:
-                        sequence.extend(pickle.load(f))  # list of 15 graphs
+                with open(ab_path, "rb") as f:
+                    sequence.extend(pickle.load(f))  # list of 15 graphs
 
                 graphs = []
                 for obj in sequence:
@@ -32,7 +29,7 @@ class GraphMinuteDataset(InMemoryDataset):
                     graphs.append(data)
                 self.samples.append(graphs)
 
-        print(f"Loaded {len(self.samples)} {split} sequences from {root}")
+        print(f"Loaded {len(self.samples)} sequences from {root}")
 
     def len(self):
         return len(self.samples)
