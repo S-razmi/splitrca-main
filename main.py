@@ -4,9 +4,7 @@ from pathlib import Path
 from torch_geometric.loader import DataLoader
 import torch.nn.functional as F
 from datetime import datetime
-from sklearn.metrics import roc_auc_score, accuracy_score
-from sklearn.model_selection import train_test_split
-
+from utils.misc import get_fault_grouped_splits
 import pandas as pd
 from tqdm import tqdm
 
@@ -50,10 +48,8 @@ def run_train(epochs=30, lr=1e-3, hidden=64, emb=32, seed=42, step_subsample=Non
     print("=== [2] TRAINING Dynamic GAE (next-step reconstruction) ===")
     dataset_dir = PROCESSED_DIR / "RE2" / "RE2-TT"
     ds = GraphMinuteDataset(dataset_dir)
-    train_ds, _ = train_test_split(ds, test_size=0.3, shuffle=True, random_state=seed)
-    train_ds, val_ds = train_test_split(
-        train_ds, test_size=0.1, shuffle=True, random_state=seed
-    )
+    train_ds, val_ds, _ = get_fault_grouped_splits(ds, seed=seed)
+
     train_loader = DataLoader(
         train_ds, batch_size=4, shuffle=True, collate_fn=collate_sequence
     )
@@ -184,7 +180,7 @@ def run_eval(checkpoint_path=None, hidden=64, emb=32, seed=42):
     dataset_dir = PROCESSED_DIR / "RE3" / "RE3-TT"
 
     ds = GraphMinuteDataset(dataset_dir)
-    _, test_ds = train_test_split(ds, test_size=0.3, shuffle=True, random_state=seed)
+    _, _, test_ds = get_fault_grouped_splits(ds, seed=seed)
 
     test_loader = DataLoader(
         test_ds, batch_size=1, shuffle=False, num_workers=0, collate_fn=collate_sequence
@@ -305,7 +301,7 @@ if __name__ == "__main__":
         default="eval",
         help="Which stage to run: preprocess | train | eval",
     )
-    parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--emb", type=int, default=32)

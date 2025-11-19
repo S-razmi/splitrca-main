@@ -117,3 +117,42 @@ def convert_timestamp_column(
         df[column] / factor, unit="s", errors="coerce", utc=True
     )
     return df
+
+from collections import defaultdict
+from torch.utils.data import Subset
+import numpy as np
+from sklearn.model_selection import train_test_split
+
+def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
+    # Group sample indices by fault type
+    groups = defaultdict(list)
+    for i, fault in enumerate(ds.fault_ids):
+        groups[fault].append(i)
+
+    fault_types = list(groups.keys())
+
+    # Split fault types (not samples!)
+    train_faults, test_faults = train_test_split(
+        fault_types, test_size=test_fault_ratio, random_state=seed
+    )
+
+    # From train faults get val faults
+    train_faults, val_faults = train_test_split(
+        train_faults, test_size=val_ratio, random_state=seed
+    )
+
+    def collect_indices(fault_list):
+        idxs = []
+        for f in fault_list:
+            idxs.extend(groups[f])
+        return idxs
+
+    train_idx = collect_indices(train_faults)
+    val_idx   = collect_indices(val_faults)
+    test_idx  = collect_indices(test_faults)
+
+    return (
+        Subset(ds, train_idx),
+        Subset(ds, val_idx),
+        Subset(ds, test_idx),
+    )

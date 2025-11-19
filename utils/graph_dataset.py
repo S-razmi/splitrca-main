@@ -7,7 +7,8 @@ class GraphMinuteDataset(InMemoryDataset):
     def __init__(self, root):
         super().__init__(root)
         self.samples = []
-
+        self.fault_ids = []
+        self.run_ids = []
         faults_dir = [p for p in root.iterdir()]
 
         for fault in faults_dir:
@@ -28,7 +29,8 @@ class GraphMinuteDataset(InMemoryDataset):
                     )
                     graphs.append(data)
                 self.samples.append(graphs)
-
+                self.fault_ids.append(fault.name)
+                self.run_ids.append(path.name)
         print(f"Loaded {len(self.samples)} sequences from {root}")
 
     def len(self):
