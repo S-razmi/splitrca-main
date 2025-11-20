@@ -57,23 +57,34 @@ def run_recon_fedavg(
         # -------------------------------
         # 5. (Optional) Log reconstruction loss
         # -------------------------------
-        if round_idx % 10 == 0:
+        if round_idx % 1 == 0:
             print(f"[Round {round_idx}] Reconstruction evaluation")
 
-            losses = []
+            train_losses = []
+            eval_losses = []
             sizes = []
 
             for client in clients:
                 recon_loss, _ = client.evaluate()
-                losses.append(recon_loss)
+                eval_losses.append(recon_loss)
+                train_losses.append(client.train_stats["trainLosses"][0])
                 sizes.append(client.train_size)
 
-            weighted_loss = sum(l * s for l, s in zip(losses, sizes)) / sum(sizes)
+            weighted_eval_loss = sum(l * s for l, s in zip(eval_losses, sizes)) / sum(
+                sizes
+            )
+            weighted_train_loss = sum(l * s for l, s in zip(train_losses, sizes)) / sum(
+                sizes
+            )
 
-            print(f"Weighted reconstruction loss = {weighted_loss:.4f}")
+            print(
+                f"Weighted reconstruction loss: Train: {weighted_train_loss:.4f} Eval: {weighted_eval_loss:.4f}"
+            )
 
             with open(log_file, "a") as f:
-                f.write(f"Round {round_idx}: loss={weighted_loss:.4f}\n")
+                f.write(
+                    f"Round {round_idx}: Train Loss: {weighted_train_loss:.4f} Eval loss={weighted_eval_loss:.4f}\n"
+                )
 
     # # --------------------------------------
     # # Final test loss per client

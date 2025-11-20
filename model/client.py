@@ -184,14 +184,14 @@ class Client_GC:
         Returns:
           mean_recon_loss, per_sequence_losses
         """
-        test_loader = self.dataLoader["val"]
+        val_loader = self.dataLoader["val"]
         device = self.args.device
         self.model.eval()
 
         seq_losses = []
 
         with torch.no_grad():
-            for seq in test_loader:
+            for seq in val_loader:
                 # unwrap if necessary
                 if (
                     isinstance(seq, (list, tuple))
@@ -228,11 +228,11 @@ class Client_GC:
                     seq_losses.append(seq_loss / n_steps)
 
         if len(seq_losses) == 0:
-            mean_test_loss = 0.0
+            mean_val_loss = 0.0
         else:
-            mean_test_loss = sum(seq_losses) / len(seq_losses)
+            mean_val_loss = sum(seq_losses) / len(seq_losses)
 
-        return mean_test_loss, seq_losses
+        return mean_val_loss, seq_losses
 
 
 def copy(target, source, keys):
