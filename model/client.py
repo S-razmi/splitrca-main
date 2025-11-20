@@ -200,7 +200,7 @@ class Client_GC:
                 ):
                     seq = seq[0]
 
-                graphs = [g.to(device) for g in seq]
+                graphs = [g.to(device) for g in seq if g.y[0].item() == 0]
                 if len(graphs) < 2:
                     continue
 
