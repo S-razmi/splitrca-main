@@ -122,35 +122,32 @@ class Client_GC:
                 # accumulate sequence loss
                 seq_loss = 0.0
                 n_steps = 0
-                self.optimizer.zero_grad()
 
-                for t in range(2, len(graphs)):
-                    data_t = graphs[:t]
-                    target_next = graphs[t]
-
-                    x_recon, last_batch, z_last = self.model.forward_reconstruct(
-                        data_t,
+                for t in range(len(graphs) - 1):
+                    data_t = graphs[t]
+                    target_next = graphs[t + 1]
+                    self.optimizer.zero_grad()
+                    x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
+                        self.model.forward_reconstruct(
+                            data_t,
+                            memory_prev,
+                            prev_edge_weight,
+                            target_next.x,
+                        )
                     )
-                    recon_loss, _, _ = self.model.reconstruction_loss(
-                        x_recon, target_next, reduction="mean"
-                    )
 
-                    # recon_loss.backward()
-                    # self.optimizer.step()
+                    recon_loss.backward()
+                    self.optimizer.step()
 
-                    seq_loss += recon_loss
+                    seq_loss += recon_loss.item()
                     # print(f"\n {recon_loss.item()}")
                     n_steps += 1
 
                     # update temporal state
-                    # if edge_weight_new is not None:
-                    # memory_prev = memory_new.detach()
-                    # prev_edge_weight = edge_weight_new.detach()
+                    memory_prev = memory_new.detach()
+                    prev_edge_weight = edge_weight_new.detach()
                 loss = seq_loss / n_steps
-                loss.backward()
-                self.optimizer.step()
-                # if n_steps > 0:
-                epoch_losses.append(loss.item())
+                epoch_losses.append(loss)
         # update train_stats for logging
         if len(epoch_losses) == 0:
             mean_train_loss = 0.0
@@ -188,7 +185,7 @@ class Client_GC:
         device = self.args.device
         self.model.eval()
 
-        seq_losses = []
+        epoch_losses = []
 
         with torch.no_grad():
             for seq in val_loader:
@@ -200,7 +197,7 @@ class Client_GC:
                 ):
                     seq = seq[0]
 
-                graphs = [g.to(device) for g in seq]
+                graphs = [g.to(device) for g in seq if g.y[0].item() == 0]
                 if len(graphs) < 2:
                     continue
 
@@ -209,30 +206,32 @@ class Client_GC:
                 seq_loss = 0.0
                 n_steps = 0
 
-                for t in range(2, len(graphs)):
-                    data_t = graphs[:t]
-                    target_next = graphs[t]
-
-                    x_recon, last_batch, z_last = self.model.forward_reconstruct(
-                        data_t,
+                for t in range(len(graphs) - 1):
+                    data_t = graphs[t]
+                    target_next = graphs[t + 1]
+                    x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
+                        self.model.forward_reconstruct(
+                            data_t,
+                            memory_prev,
+                            prev_edge_weight,
+                            target_next.x,
+                        )
                     )
-                    recon_loss, _, _ = self.model.reconstruction_loss(
-                        x_recon, target_next, reduction="mean"
-                    )
-
                     seq_loss += recon_loss.item()
-                    # print(f"\n {recon_loss.item()}")
                     n_steps += 1
 
-                if n_steps > 0:
-                    seq_losses.append(seq_loss / n_steps)
+                    # update temporal state
+                    memory_prev = memory_new.detach()
+                    prev_edge_weight = edge_weight_new.detach()
+                loss = seq_loss / n_steps
+                epoch_losses.append(loss)
 
-        if len(seq_losses) == 0:
+        if len(epoch_losses) == 0:
             mean_val_loss = 0.0
         else:
-            mean_val_loss = sum(seq_losses) / len(seq_losses)
+            mean_val_loss = sum(epoch_losses) / len(epoch_losses)
 
-        return mean_val_loss, seq_losses
+        return mean_val_loss, epoch_losses
 
 
 def copy(target, source, keys):

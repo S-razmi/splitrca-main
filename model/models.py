@@ -252,7 +252,7 @@ class GIN(torch.nn.Module):
     # Public: encode one graph, update memory, reconstruct next features
     # ------------------------------------------------------------------
 
-    def forward_reconstruct(
+    def forward_1reconstruct(
         self,
         data_t,
         memory_prev=None,
@@ -265,7 +265,7 @@ class GIN(torch.nn.Module):
         loss = F.mse_loss(x_hat, target_x_next)
         return x_hat, x_emb, None, loss, {}
 
-    def forward_1reconstruct(
+    def forward_reconstruct(
         self,
         data_t,
         memory_prev=None,
