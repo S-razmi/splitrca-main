@@ -16,7 +16,7 @@ from model.server import Server
 from model.client import Client_GC
 from utils.graph_dataset import GraphMinuteDataset
 from utils.utils import get_maxDegree, get_stats, split_data, get_numGraphLabels
-from utils.misc import collate_sequence
+from utils.misc import get_fault_grouped_splits, collate_sequence
 from configs import PROCESSED_DIR
 
 warnings.filterwarnings("ignore")
@@ -97,7 +97,9 @@ def prepareData_oneDS(
     return splitedData, df
 
 
-def prepare_datasets(data_dir, data_groups, batch_size=4, seed=42, split_ratio=0.8):
+def prepare_datasets(
+    data_dir, data_groups, batch_size=4, seed=42, test_ratio=0.2, val_ratio=0.2
+):
     splitedData = {}
     df = pd.DataFrame()
     dataset_names = [
@@ -114,24 +116,16 @@ def prepare_datasets(data_dir, data_groups, batch_size=4, seed=42, split_ratio=0
             for client in data_groups
             if data_dir.name == client
         ]
-    for testbed_name in dataset_names:
-        if not testbed_name.exists():
-            print(f"⚠️ Skipping {testbed_name}, not found")
+    for experiment_name in dataset_names:
+        if not experiment_name.exists():
+            print(f"⚠️ Skipping {experiment_name}, not found")
             continue
-        fault_dirs = [p for p in Path(testbed_name).iterdir() if p.is_dir()]
-        print(f"\n📂 Reading testbed {testbed_name} — found {len(fault_dirs)} faults")
-        ds = []
-        for fault_dir in fault_dirs:
-            dataset = GraphMinuteDataset(fault_dir)
-            ds.append(dataset)
+        # fault_dirs = [p for p in Path(testbed_name).iterdir() if p.is_dir()]
+        # print(f"\n📂 Reading testbed {testbed_name} — found {len(fault_dirs)} faults")
+        dataset = GraphMinuteDataset(experiment_name)
         # Split AFTER loading
-        train_size = int(0.6 * len(ds))
-        val_size = int((len(ds) - train_size) / 2)
-        test_size = val_size
-        train_ds, val_ds, test_ds = random_split(
-            ds,
-            [train_size, val_size, test_size],
-            generator=torch.Generator().manual_seed(seed),
+        train_ds, val_ds, test_ds = get_fault_grouped_splits(
+            dataset, seed=seed, test_fault_ratio=test_ratio, val_ratio=val_ratio
         )
 
         train_loader = DataLoader(
@@ -140,17 +134,18 @@ def prepare_datasets(data_dir, data_groups, batch_size=4, seed=42, split_ratio=0
         val_loader = DataLoader(
             val_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )
+
         test_loader = DataLoader(
-            test_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
+            val_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )
 
-        splitedData[testbed_name.name] = {
+        splitedData[experiment_name.name] = {
             "train": train_loader,
             "val": val_loader,
             "test": test_loader,
         }
         print(
-            f"✅ {testbed_name.name}: {len(train_ds)} train, {len(val_ds)} val samples, {len(test_ds)} test samples"
+            f"✅ {experiment_name.name}: {len(train_ds)} train, {len(val_ds)} val samples, {len(test_ds)} test samples"
         )
 
     return splitedData, df
