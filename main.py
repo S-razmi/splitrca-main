@@ -5,7 +5,6 @@ import copy
 import numpy as np
 import torch
 from pathlib import Path
-
 from model import setupGC
 from model.training import run_recon_fedavg
 
@@ -122,7 +121,7 @@ if __name__ == "__main__":
         "--split_ratio",
         help="the threshold for train test split ",
         type=float,
-        default=0.7,
+        default=0.2,
     )
 
     try:
@@ -156,7 +155,8 @@ if __name__ == "__main__":
         data_groups=args.data_group,
         batch_size=args.batch_size,
         seed=seed_dataSplit,
-        split_ratio=args.split_ratio,
+        test_ratio=args.split_ratio,
+        val_ratio=args.split_ratio,
     )
     print("Done")
 
