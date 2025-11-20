@@ -76,7 +76,17 @@ def run_recon_fedavg(
             weighted_train_loss = sum(l * s for l, s in zip(train_losses, sizes)) / sum(
                 sizes
             )
-
+            # --- FIXED PRINT ---
+            print("Client reconstruction details:")
+            for idx, client in enumerate(clients):
+                print(
+                    f"  - Client {client.id} | "
+                    f"Dataset={client.name} | "
+                    f"Size={sizes[idx]} | "
+                    f"TrainLoss={train_losses[idx]:.4f} | "
+                    f"EvalLoss={eval_losses[idx]:.4f}"
+                )
+            # --------------------
             print(
                 f"Weighted reconstruction loss: Train: {weighted_train_loss:.4f} Eval: {weighted_eval_loss:.4f}"
             )
