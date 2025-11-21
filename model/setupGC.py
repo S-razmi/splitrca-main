@@ -160,12 +160,18 @@ def setup_devices(splitedData, args):
         first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
         train_size = first_seq[-1].x.size(0)
-        cmodel_gc = DynamicGraphAutoencoder(num_node_features, 64, 32)
+        cmodel_gc = GIN(
+            num_node_features,
+            args.hidden,
+            args.nlayer,
+            args.dropout,
+            args.subgraph_ratio,
+        )
         optimizer = torch.optim.Adam(cmodel_gc.parameters(), lr=args.lr)
         clients.append(
             Client_GC(cmodel_gc, idx, ds, train_size, dataloaders, optimizer, args)
         )
 
-    smodel = ServerDGAE(num_node_features, 64, 32)
+    smodel = serverGIN(args.nlayer, args.hidden)
     server = Server(smodel, args.device)
     return clients, server, idx_clients

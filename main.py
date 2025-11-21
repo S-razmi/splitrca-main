@@ -91,7 +91,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-TT"],
+        default="all",
     )
     parser.add_argument(
         "--seq_length",
