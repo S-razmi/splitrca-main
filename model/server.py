@@ -1,4 +1,6 @@
 import random
+import torch
+import copy
 
 
 class Server:
@@ -117,3 +119,61 @@ class Server:
         Return a detached copy of shared parameters for logging / analysis.
         """
         return {name: param.data.clone() for name, param in self.W.items()}
+
+
+class FederatedServer:
+    def __init__(self):
+        self.global_codebook = {}  # {fault_type: vector}
+        self.global_weights = None
+
+    def randomSample_clients(self, all_clients, frac):
+        """
+        Uniformly sample a fraction of clients.
+        Ensures at least one client is selected.
+        """
+        num_clients = len(all_clients)
+        k = max(1, int(num_clients * frac))
+        return random.sample(all_clients, k)
+
+    def aggregate_weights(self, client_weights_list):
+        """
+        FedAvg: Simple average of weights.
+        """
+        avg_weights = copy.deepcopy(client_weights_list[0])
+
+        for key in avg_weights.keys():
+            for i in range(1, len(client_weights_list)):
+                avg_weights[key] += client_weights_list[i][key]
+            avg_weights[key] = torch.div(avg_weights[key], len(client_weights_list))
+
+        self.global_weights = avg_weights
+        return avg_weights
+
+    def aggregate_prototypes(self, client_prototypes_list):
+        """
+        Merges client prototypes into the Global Codebook.
+        If multiple clients report 'cpu_overload', average them.
+        """
+        temp_registry = {}  # {fault: [vec1, vec2]}
+
+        for c_proto in client_prototypes_list:
+            for label, vec in c_proto.items():
+                if label not in temp_registry:
+                    temp_registry[label] = []
+                temp_registry[label].append(vec)
+
+        # Average and update global codebook
+        for label, vecs in temp_registry.items():
+            stack = torch.stack(vecs)
+            new_centroid = torch.mean(stack, dim=0)
+
+            # Weighted update (Optional: Move slowly towards new centroid)
+            if label in self.global_codebook:
+                # Exponential Moving Average for stability
+                self.global_codebook[label] = (
+                    0.7 * self.global_codebook[label] + 0.3 * new_centroid
+                )
+            else:
+                self.global_codebook[label] = new_centroid
+
+        return self.global_codebook

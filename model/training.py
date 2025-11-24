@@ -1,8 +1,7 @@
-import pandas as pd
 import os
 
 
-def run_recon_fedavg(
+def run_env(
     clients,
     server,
     COMMUNICATION_ROUNDS,

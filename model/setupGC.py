@@ -11,7 +11,7 @@ from torch_geometric.data import DataLoader
 from torch_geometric.transforms import OneHotDegree
 from torch.utils.data import DataLoader, random_split
 
-from model.models import GIN, DynamicGraphAutoencoder, ServerDGAE, serverGIN
+from model.models import FedRCA
 from model.server import Server
 from model.client import Client_GC
 from utils.graph_dataset import GraphMinuteDataset

@@ -1,6 +1,7 @@
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric.nn import MessagePassing
+from torch_geometric.nn import MessagePassing, GATv2Conv, GCNConv, global_mean_pool
 from torch_geometric.utils import add_self_loops
 import torch_scatter
 
@@ -353,13 +354,6 @@ class GIN(torch.nn.Module):
         return x_hat_next, memory_new, edge_weight_new, recon_loss, aux
 
 
-# model/dynamic_gae.py
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from torch_geometric.nn import GCNConv
-
-
 class ServerDGAE(nn.Module):
     def __init__(self, in_dim: int, hidden_dim: int = 64, emb_dim: int = 32):
         super().__init__()
@@ -484,3 +478,99 @@ class DynamicGraphAutoencoder(nn.Module):
             graph_errors = torch.stack(graph_errors, dim=0)
 
         return loss, mse_per_node.detach(), graph_errors.detach()
+
+
+class TemporalAttentionPooling(nn.Module):
+    """
+    Aggregates variable length sequence [Batch, T, Hidden] -> [Batch, Hidden]
+    invariant to the length T.
+    """
+
+    def __init__(self, hidden_dim):
+        super().__init__()
+        self.attn = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.Tanh(),
+            nn.Linear(hidden_dim // 2, 1),
+        )
+
+    def forward(self, x):
+        # x: [Batch, T, Hidden]
+        weights = F.softmax(self.attn(x), dim=1)  # [Batch, T, 1]
+        out = torch.sum(x * weights, dim=1)  # [Batch, Hidden]
+        return out, weights
+
+
+class FedRCA(nn.Module):
+    def __init__(self, num_node_features=830, hidden_dim=64):
+        super().__init__()
+
+        # --- SHARED BRANCH (Uploadable) ---
+        # Captures generic fault semantics
+        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=1)
+        self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        self.pub_pool = TemporalAttentionPooling(hidden_dim)
+
+        # --- PRIVATE BRANCH (Local Only) ---
+        # Captures specific topology/IDs
+        self.priv_gnn = GCNConv(num_node_features, hidden_dim)
+        self.priv_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        self.priv_pool = TemporalAttentionPooling(hidden_dim)
+
+        # --- DECODER ---
+        self.decoder = nn.Sequential(
+            nn.Linear(hidden_dim * 2, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, num_node_features),
+        )
+
+    def forward(self, snapshot_sequence):
+        """
+        snapshot_sequence: List of PyG Data objects representing [t_1, ... t_n]
+        """
+        pub_embeds, priv_embeds = [], []
+
+        # 1. Spatial Encoding (Frame-by-frame)
+        for data in snapshot_sequence:
+            x, edge_index, batch = data.x, data.edge_index, data.batch
+
+            # Public (GAT)
+            p_x = F.elu(self.pub_gnn(x, edge_index))
+            p_g = global_mean_pool(p_x, batch)
+            pub_embeds.append(p_g)
+
+            # Private (GCN)
+            pr_x = F.relu(self.priv_gnn(x, edge_index))
+            pr_g = global_mean_pool(pr_x, batch)
+            priv_embeds.append(pr_g)
+
+        # Stack -> [Batch, T, Hidden]
+        pub_stack = torch.stack(pub_embeds, dim=1)
+        priv_stack = torch.stack(priv_embeds, dim=1)
+
+        # 2. Temporal Encoding & Pooling
+        pub_out, _ = self.pub_gru(pub_stack)
+        priv_out, _ = self.priv_gru(priv_stack)
+
+        z_pub, attn_weights = self.pub_pool(pub_out)
+        z_priv, _ = self.priv_pool(priv_out)
+
+        # 3. Disentanglement & Reconstruction
+        # Normalize z_pub for Codebook consistency
+        z_pub_norm = F.normalize(z_pub, p=2, dim=1)
+
+        combined = torch.cat([z_pub_norm, z_priv], dim=1)
+
+        # NOTE: In a real scenario, we decode back to sequence or last frame.
+        # Here we attempt to reconstruct the MEAN of the input features for simplicity
+        # or the features of the last timestamp. Let's aim for the last timestamp.
+        recon = self.decoder(combined)
+
+        return recon, z_pub_norm, z_priv, attn_weights
+
+    def get_orthogonality_loss(self, z_pub, z_priv):
+        # Force independence between Public and Private
+        z_pub = z_pub - z_pub.mean(dim=0)
+        z_priv = z_priv - z_priv.mean(dim=0)
+        correlation = torch.mm(z_pub.t(), z_priv)
+        return torch.norm(correlation, p="fro")

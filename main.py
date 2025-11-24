@@ -6,13 +6,13 @@ import numpy as np
 import torch
 from pathlib import Path
 from model import setupGC
-from model.training import run_recon_fedavg
+from model.training import run_env
 
 
-def process_fedigl(clients, server):
+def process_fedrca(clients, server):
     print("\nDone setting up FedAvg devices.")
 
-    frame = run_recon_fedavg(clients, server, args.num_rounds, args.local_epoch, args)
+    frame = run_env(clients, server, args.num_rounds, args.local_epoch, args)
     if args.repeat is None:
         outfile = os.path.join(outpath, f"accuracy_fedavg_GC.csv")
     else:
@@ -172,6 +172,6 @@ if __name__ == "__main__":
         splitedData, args
     )
     print("\nDone setting up devices.")
-    process_fedigl(
+    process_fedrca(
         clients=copy.deepcopy(init_clients), server=copy.deepcopy(init_server)
     )
