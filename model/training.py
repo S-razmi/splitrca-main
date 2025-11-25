@@ -24,7 +24,7 @@ def run_env(
 
     # Initial sync (only invariant encoder)
     for client in clients:
-        client.download_from_server(server)
+        client.set_public_weights(server.model)
 
     for round_idx in range(1, COMMUNICATION_ROUNDS + 1):
 
