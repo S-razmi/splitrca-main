@@ -1,267 +1,5 @@
 import torch
-import copy
 import torch.nn.functional as F
-
-
-class Client_GC:
-    """
-    Client for reconstruction-only temporal GIN.
-
-    Expectation:
-    - self.dataLoader is a dict with keys 'train', 'val', 'test'
-      and each loader yields sequences:
-        seq = [Data_t1, Data_t2, ..., Data_tT]
-    - The model implements:
-        forward_reconstruct(data_t,
-                            memory_prev=None,
-                            prev_edge_weight=None,
-                            target_x_next=None,
-                            beta=0.9)
-      and returns:
-        x_hat_next, memory_new, edge_weight_new, recon_loss, aux
-    """
-
-    def __init__(
-        self, model, client_id, client_name, train_size, dataLoader, optimizer, args
-    ):
-        self.model = model.to(args.device)
-        self.id = client_id
-        self.name = client_name
-        self.train_size = train_size
-        self.dataLoader = dataLoader
-        self.optimizer = optimizer
-        self.args = args
-
-        # parameter dicts (for FedAvg / server sync)
-        self.W = {key: value for key, value in self.model.named_parameters()}
-        self.dW = {
-            key: torch.zeros_like(value) for key, value in self.model.named_parameters()
-        }
-        self.W_old = {
-            key: value.data.clone() for key, value in self.model.named_parameters()
-        }
-
-        self.gconvNames = None
-
-        self.train_stats = {
-            "trainLosses": [0.0],
-            "valLosses": [0.0],
-            "testLosses": [0.0],
-        }
-        self.weightsNorm = 0.0
-        self.gradsNorm = 0.0
-        self.convGradsNorm = 0.0
-        self.convWeightsNorm = 0.0
-        self.convDWsNorm = 0.0
-
-    # ------------------------------------------------------------------
-    # Server sync
-    # ------------------------------------------------------------------
-    def download_from_server(self, server):
-        """
-        Copy server parameters into local model.
-        Assume server.W contains the subset of parameters to be synchronized
-        (e.g., invariant encoder only).
-        """
-        self.gconvNames = server.W.keys()
-        for k in server.W:
-            self.W[k].data = server.W[k].data.clone()
-
-    def cache_weights(self):
-        for name in self.W.keys():
-            self.W_old[name].data = self.W[name].data.clone()
-
-    def reset(self):
-        """
-        Reset only the synchronized parameter subset to cached values.
-        """
-        if self.gconvNames is None:
-            return
-        copy(target=self.W, source=self.W_old, keys=self.gconvNames)
-
-    # ------------------------------------------------------------------
-    # Local training: reconstruction-only
-    # ------------------------------------------------------------------
-    def local_train(self, local_epoch):
-        """
-        Reconstruction-only training for FedAvg.
-
-        For each sequence:
-          seq = [G_1, ..., G_T]
-        we iterate t = 0..T-2 and:
-          - predict X_{t+1} from G_t and memory,
-          - update memory once per step,
-          - accumulate reconstruction loss.
-        """
-
-        train_loader = self.dataLoader["train"]
-        device = self.args.device
-        self.model.train()
-
-        epoch_losses = []
-
-        for ep in range(local_epoch):
-            for seq in train_loader:
-                # seq is expected to be [Data_t1, Data_t2, ..., Data_tT]
-                # if DataLoader wrapped it with an extra list/tuple, unwrap
-                if (
-                    isinstance(seq, (list, tuple))
-                    and len(seq) == 1
-                    and isinstance(seq[0], (list, tuple))
-                ):
-                    seq = seq[0]
-
-                # move all graphs to device and ensure list
-                graphs = [g.to(device) for g in seq if g.y[0].item() == 0]
-
-                if len(graphs) < 2:
-                    continue  # need at least (t, t+1)
-
-                # reset temporal state for this sequence
-                memory_prev = None
-                prev_edge_weight = None
-
-                # accumulate sequence loss
-                seq_loss = 0.0
-                n_steps = 0
-
-                for t in range(len(graphs) - 1):
-                    data_t = graphs[t]
-                    target_next = graphs[t + 1]
-                    self.optimizer.zero_grad()
-                    x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
-                        self.model.forward_reconstruct(
-                            data_t,
-                            memory_prev,
-                            prev_edge_weight,
-                            target_next.x,
-                        )
-                    )
-
-                    recon_loss.backward()
-                    self.optimizer.step()
-
-                    seq_loss += recon_loss.item()
-                    # print(f"\n {recon_loss.item()}")
-                    n_steps += 1
-
-                    # update temporal state
-                    memory_prev = memory_new.detach()
-                    prev_edge_weight = edge_weight_new.detach()
-                loss = seq_loss / n_steps
-                epoch_losses.append(loss)
-        # update train_stats for logging
-        if len(epoch_losses) == 0:
-            mean_train_loss = 0.0
-        else:
-            mean_train_loss = sum(epoch_losses) / len(epoch_losses)
-
-        self.train_stats = {"trainLosses": [mean_train_loss]}
-
-        # # norms for potential diagnostics
-        # self.weightsNorm = torch.norm(flatten(self.W)).item()
-        # grads = {
-        #     key: value.grad for key, value in self.W.items() if value.grad is not None
-        # }
-        # if grads:
-        #     self.gradsNorm = torch.norm(flatten(grads)).item()
-        # else:
-        #     self.gradsNorm = 0.0
-
-        # if self.gconvNames is not None:
-        #     weights_conv = {key: self.W[key] for key in self.gconvNames}
-        #     self.convWeightsNorm = torch.norm(flatten(weights_conv)).item()
-        # else:
-        #     self.convWeightsNorm = 0.0
-
-    # ------------------------------------------------------------------
-    # Evaluation: reconstruction loss + anomaly scores
-    # ------------------------------------------------------------------
-    def evaluate(self):
-        """
-        Evaluate reconstruction performance on test set.
-        Returns:
-          mean_recon_loss, per_sequence_losses
-        """
-        val_loader = self.dataLoader["val"]
-        device = self.args.device
-        self.model.eval()
-
-        epoch_losses = []
-
-        with torch.no_grad():
-            for seq in val_loader:
-                # unwrap if necessary
-                if (
-                    isinstance(seq, (list, tuple))
-                    and len(seq) == 1
-                    and isinstance(seq[0], (list, tuple))
-                ):
-                    seq = seq[0]
-
-                graphs = [g.to(device) for g in seq if g.y[0].item() == 0]
-                if len(graphs) < 2:
-                    continue
-
-                memory_prev = None
-                prev_edge_weight = None
-                seq_loss = 0.0
-                n_steps = 0
-
-                for t in range(len(graphs) - 1):
-                    data_t = graphs[t]
-                    target_next = graphs[t + 1]
-                    x_hat_next, memory_new, edge_weight_new, recon_loss, aux = (
-                        self.model.forward_reconstruct(
-                            data_t,
-                            memory_prev,
-                            prev_edge_weight,
-                            target_next.x,
-                        )
-                    )
-                    seq_loss += recon_loss.item()
-                    n_steps += 1
-
-                    # update temporal state
-                    memory_prev = memory_new.detach()
-                    prev_edge_weight = edge_weight_new.detach()
-                loss = seq_loss / n_steps
-                epoch_losses.append(loss)
-
-        if len(epoch_losses) == 0:
-            mean_val_loss = 0.0
-        else:
-            mean_val_loss = sum(epoch_losses) / len(epoch_losses)
-
-        return mean_val_loss, epoch_losses
-
-
-def copy(target, source, keys):
-    for name in keys:
-        target[name].data = source[name].data.clone()
-
-
-def subtract_(target, minuend, subtrahend):
-    for name in target:
-        target[name].data = minuend[name].data.clone() - subtrahend[name].data.clone()
-
-
-def flatten(w):
-    return torch.cat([v.flatten() for v in w.values()])
-
-
-def calc_gradsNorm(gconvNames, Ws):
-    grads_conv = {k: Ws[k].grad for k in gconvNames if Ws[k].grad is not None}
-    if not grads_conv:
-        return 0.0
-    convGradsNorm = torch.norm(flatten(grads_conv)).item()
-    return convGradsNorm
-
-
-import torch
-import torch.nn.functional as F
-import copy
-import numpy as np
 
 
 class RCAClient:
@@ -275,15 +13,6 @@ class RCAClient:
         self.dataLoader = dataLoader
         self.optimizer = optimizer
         self.args = args
-
-        # parameter dicts (for FedAvg / server sync)
-        self.W = {key: value for key, value in self.model.named_parameters()}
-        self.dW = {
-            key: torch.zeros_like(value) for key, value in self.model.named_parameters()
-        }
-        self.W_old = {
-            key: value.data.clone() for key, value in self.model.named_parameters()
-        }
 
         self.train_stats = {
             "trainLosses": [],
@@ -325,7 +54,7 @@ class RCAClient:
                 try:
                     t_i = labels.index(1)  # Start of fault
                     # Assuming fault_type is a string attribute on the graph object
-                    fault_type = getattr(seq_on_device[t_i], "fault_type", None)
+                    fault_type = seq_on_device[t_i]["fault_type"][0]
                 except ValueError:
                     t_i = len(seq_on_device)  # All normal
                     fault_type = None
@@ -339,22 +68,19 @@ class RCAClient:
                     normal_seq = seq_on_device[:t_i]
 
                     # Slide over Normal Data
+                    max_start = len(normal_seq) - window_size - 1
                     # We stop 1 step early because we need a "target" (next step)
                     # Loop Logic: Input [0..20], Target [20] (Last frame of window is reconstruction target)
-                    for start_idx in range(len(normal_seq) - window_size):
-                        end_idx = start_idx + window_size
-
-                        # Input: List of 'window_size' Data objects
-                        input_window = normal_seq[start_idx:end_idx]
-
-                        # Target: The raw features of the LAST graph in this window
-                        target_graph = input_window[-1]
-
+                    for start_idx in range(max_start):
+                        input_window = normal_seq[
+                            start_idx : start_idx + window_size
+                        ]  # [t, t+ws-1]
+                        target_graph = normal_seq[start_idx + window_size]
                         self.optimizer.zero_grad()
 
                         # Forward pass
                         # model returns: reconstruction, public_embed, private_embed, attn_weights
-                        recon, z_pub, z_priv, _ = self.model(input_window)
+                        recon, _, z_pub, z_priv, _ = self.model(input_window)
 
                         # Loss 1: Reconstruction (MSE)
                         loss_rec = F.mse_loss(recon, target_graph.x)
@@ -374,40 +100,48 @@ class RCAClient:
                         batch_loss_orth += loss_orth.item()
                         batch_count += 1
 
-                # --- PHASE B: EXTRACT PROTOTYPES FROM FAULT DATA (t_i ... end) ---
-                # We use the Post-Mortem labels here to build the codebook
+                # Inside the batch/sample loop:
+                # if ep == local_epoch - 1: (Only last epoch)
                 if t_i < len(seq_on_device) and fault_type is not None:
 
-                    # We need context from the normal part to form the first window of the fault
-                    # Context: [last_N_normal + fault_part]
-                    full_context_seq = seq_on_device[t_i - window_size :]
+                    # Safe Context Slicing
+                    start_context = max(0, t_i - window_size)
+                    full_context_seq = seq_on_device[start_context:]
 
-                    self.model.eval()  # Freeze weights! We trust the encoder now.
+                    self.model.eval()  # Freeze for inference
                     with torch.no_grad():
-                        fault_len = len(seq_on_device) - t_i
+                        # We slide to cover the fault
+                        # Range starts at 1 so the window contains at least 1 fault frame
+                        max_slide = len(full_context_seq) - window_size
 
-                        # Slide over the fault section
-                        for i in range(fault_len):
-                            # Window ends at i (relative to context start)
+                        for i in range(1, max_slide):
                             input_window = full_context_seq[i : i + window_size]
+                            target_graph = full_context_seq[i + window_size]
 
-                            if len(input_window) < window_size:
+                            if len(input_window) != window_size:
                                 continue
 
-                            # Get the Public "Fingerprint"
-                            # We only care about z_pub here
-                            _, z_pub_fault, _, _ = self.model(input_window)
-
-                            # Accumulate locally
+                            # Extract Public Fingerprint
+                            # Assuming model returns: recon, fingerprint, z_pub, ...
+                            recon, fingerprint, _, _, _ = self.model(input_window)
+                            loss_rec = F.mse_loss(recon, target_graph.x)
+                            # Accumulate Raw Embeddings
                             if fault_type not in self.local_clusters:
                                 self.local_clusters[fault_type] = []
 
-                            # Store CPU version to save VRAM
+                            # Store on CPU to avoid VRAM explosion
                             self.local_clusters[fault_type].append(
-                                z_pub_fault.cpu().detach()
+                                fingerprint.detach().cpu()
                             )
+                    stack = torch.vstack(self.local_clusters[fault_type])
 
-                    self.model.train()  # Switch back for next sample
+                    # 2. Calculate Centroid (Mean): [1, Hidden_Dim]
+                    # This represents the "average" behavior of this fault for this client
+                    centroid = torch.mean(stack, dim=0, keepdim=True)
+
+                    self.local_clusters[fault_type] = [centroid]
+
+                    self.model.train()  # Switch back # Switch back for next sample
 
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
@@ -475,15 +209,15 @@ class RCAClient:
         state_dict = self.model.state_dict()
         # Filter: Only keys containing 'pub' (Public Encoder) or 'decoder'
         # We explicitly exclude 'priv' (Private Encoder)
-        public_keys = [k for k in state_dict.keys() if "pub" in k or "decoder" in k]
+        public_keys = [k for k in state_dict.keys() if "pub" in k]
         return {k: state_dict[k] for k in public_keys}
 
-    def set_public_weights(self, global_weights):
+    def set_public_weights(self, global_model):
         """
         Load global weights into local model.
         Crucial: uses strictly=False because global_weights is partial
         (missing private keys).
         """
         current_dict = self.model.state_dict()
-        current_dict.update(global_weights)
+        current_dict.update(global_model.state_dict())
         self.model.load_state_dict(current_dict)
