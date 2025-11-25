@@ -54,12 +54,6 @@ if __name__ == "__main__":
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
-        "--weight_decay",
-        type=float,
-        default=5e-4,
-        help="Weight decay (L2 loss on parameters).",
-    )
-    parser.add_argument(
         "--nlayer", type=int, default=3, help="Number of GINconv layers"
     )
     parser.add_argument(
@@ -93,12 +87,7 @@ if __name__ == "__main__":
         type=str,
         default="all",
     )
-    parser.add_argument(
-        "--seq_length",
-        help="the length of the gradient norm sequence",
-        type=int,
-        default=10,
-    )
+
     parser.add_argument(
         "--mode",
         choices=["preprocess", "train", "eval", "fit_drain_parser"],
@@ -106,24 +95,17 @@ if __name__ == "__main__":
         help="Which stage to run: preprocess | train | eval",
     )
     parser.add_argument(
-        "--epsilon1", help="the threshold epsilon1 for GCFL", type=float, default=0.1
+        "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
-        "--epsilon2", help="the threshold epsilon2 for GCFL", type=float, default=0.1
+        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
     )
-    parser.add_argument("--lambda1", type=float, default=1.0)
-    parser.add_argument("--lambda2", type=float, default=1.0)
-
-    parser.add_argument("--lambda3", type=float, default=0.15)
-
-    parser.add_argument("--subgraph_ratio", type=float, default=0.25)
     parser.add_argument(
-        "--split_ratio",
-        help="the threshold for train test split ",
-        type=float,
-        default=0.2,
+        "--lambda_rec", help="Reconstruction Loss constant", type=float, default=1
     )
-
+    parser.add_argument(
+        "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=0
+    )
     try:
         args = parser.parse_args()
     except IOError as msg:
@@ -138,13 +120,8 @@ if __name__ == "__main__":
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    EPS_1 = args.epsilon1
-    EPS_2 = args.epsilon2
-
-    outbase = os.path.join(args.outbase, f"seqLen{args.seq_length}")
-    outpath = os.path.join(
-        outbase, "_".join(f"{n}" for n in args.data_group), f"eps_{EPS_1}_{EPS_2}"
-    )
+    outbase = os.path.join(args.outbase)
+    outpath = os.path.join(outbase, "_".join(f"{n}" for n in args.data_group))
     Path(outpath).mkdir(parents=True, exist_ok=True)
     print(f"Output Path: {outpath}")
     if args.repeat is not None:
