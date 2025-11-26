@@ -104,7 +104,7 @@ if __name__ == "__main__":
         "--lambda_rec", help="Reconstruction Loss constant", type=float, default=1
     )
     parser.add_argument(
-        "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=0
+        "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=1
     )
     try:
         args = parser.parse_args()
