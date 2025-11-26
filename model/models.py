@@ -519,14 +519,6 @@ class GlobalFedRCA(nn.Module):
             nn.ReLU(),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        # === Fingerprint Projection Head (Critical!) ===
-        # This is the key: we project z_pub to a fixed, stable space
-        self.pub_fingerprint_head = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-        )
 
 
 class LocalFedRCA(nn.Module):
@@ -554,16 +546,6 @@ class LocalFedRCA(nn.Module):
 
         # Private reconstruction head (adapts to local distribution)
         self.priv_recon_head = nn.Linear(hidden_dim, num_node_features)
-
-        # === Fingerprint Projection Head (Critical!) ===
-        # This is the key: we project z_pub to a fixed, stable space
-        self.pub_fingerprint_head = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-        )
-        self.pub_fingerprint_pool = AttentionPooling(hidden_dim=hidden_dim, attn_dim=0)
 
     def forward(self, snapshot_sequence):
         """
