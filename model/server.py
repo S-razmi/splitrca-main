@@ -169,6 +169,9 @@ class Server:
         # The Global Fault Codebook: {fault_type_string: torch.Tensor(embedding)}
         self.global_codebook = {}
 
+    def get_global_weights(self):
+        return self.W
+
     # ------------------------------------------------------------------
     # Helper: find which parameters belong to the shared/public parts
     # ------------------------------------------------------------------
@@ -223,7 +226,7 @@ class Server:
             for client in selected_clients:
                 # Access client's local weight for this parameter
                 # Note: We assume client.W contains all keys or at least the shared ones
-                w_local = client.W[name].data
+                w_local = client.get_public_weights()[name].data
 
                 if weighted:
                     # Weight = (Client Samples / Total Samples)
@@ -254,7 +257,7 @@ class Server:
             for label, vec in c_proto.items():
                 if label not in temp_registry:
                     temp_registry[label] = []
-                temp_registry[label].append(vec.to(self.device))
+                temp_registry[label].append(vec[0])
 
         # 2. Update Global Codebook
         for label, vecs in temp_registry.items():
@@ -264,7 +267,7 @@ class Server:
             if label in self.global_codebook:
                 # Exponential Moving Average (EMA) for stability
                 # 0.7 keeps history, 0.3 adapts to new data
-                old_vec = self.global_codebook[label].to(self.device)
+                old_vec = self.global_codebook[label]
                 self.global_codebook[label] = 0.7 * old_vec + 0.3 * new_centroid
             else:
                 self.global_codebook[label] = new_centroid
@@ -276,16 +279,18 @@ class Server:
     # ------------------------------------------------------------------
     def sync_to_client(self, client):
         """
-        Explicitly copy global shared parameters into a client model.
-        Also syncs the Global Codebook to the client.
+        Updates the client with the global model's shared weights and the Global Codebook.
         """
         # 1. Sync Weights
-        for name in self.shared_keys:
-            client.W[name].data.copy_(self.W[name].data)
+        # We replace the manual loop with the client's built-in helper.
+        # This handles the state_dict merging safely.
+        client.set_public_weights(self.model)
 
-        # 2. Sync Codebook (Optional, depends on if client needs it for local inference)
-        # We usually pass this explicitly during validation, but can store it in client too.
-        # client.global_codebook = copy.deepcopy(self.global_codebook)
+        # 2. Sync Codebook (CRITICAL FIX)
+        # We must use deepcopy so the client gets its own independent version.
+        # Without deepcopy, all clients point to the same dictionary object,
+        # causing race conditions if they try to edit it.
+        client.load_global_codebook(copy.deepcopy(self.global_codebook))
 
     def save_model(self, path):
         """
