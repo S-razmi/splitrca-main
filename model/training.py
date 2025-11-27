@@ -126,8 +126,8 @@ def run_env(
                 metrics["rec"].append(rec)
 
                 print(
-                    f"  Client {client.id} ({client.name}): "
-                    f"Train Loss: {train_loss:.4f} Val Total Loss: {val_total_loss:.4f} Val Reconstruction Loss={val_rec_loss:.4f} | F1={f1_score:.4f}"
+                    f"  Client {client.id} ({client.name}): ",
+                    f"Train Loss: {train_loss:.4f} Val Total Loss: {val_total_loss:.4f} Val Reconstruction Loss={val_rec_loss:.4f} | F1={f1_score:.4f}",
                 )
 
             # ----------------------------------------------------
