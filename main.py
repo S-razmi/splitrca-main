@@ -45,7 +45,7 @@ if __name__ == "__main__":
         help="number of repeating rounds to simulate;",
     )
     parser.add_argument(
-        "--num_rounds", type=int, default=1000, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=100, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -54,20 +54,9 @@ if __name__ == "__main__":
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
-        "--nlayer", type=int, default=3, help="Number of GINconv layers"
-    )
-    parser.add_argument(
         "--hidden", type=int, default=512, help="Number of hidden units."
     )
-    parser.add_argument(
-        "--dropout",
-        type=float,
-        default=0.5,
-        help="Dropout rate (1 - keep probability).",
-    )
-    parser.add_argument(
-        "--batch_size", type=int, default=1, help="Batch size for node classification."
-    )
+    parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
     parser.add_argument(
@@ -120,8 +109,7 @@ if __name__ == "__main__":
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    outbase = os.path.join(args.outbase)
-    outpath = os.path.join(outbase, "_".join(f"{n}" for n in args.data_group))
+    outpath = os.path.join(args.outbase, "_".join(f"{n}" for n in args.data_group))
     Path(outpath).mkdir(parents=True, exist_ok=True)
     print(f"Output Path: {outpath}")
     if args.repeat is not None:
@@ -135,8 +123,6 @@ if __name__ == "__main__":
         test_ratio=args.split_ratio,
         val_ratio=args.split_ratio,
     )
-    print("Done")
-
     if args.repeat is None:
         outf = os.path.join(outpath, f"stats_trainData.csv")
     else:
