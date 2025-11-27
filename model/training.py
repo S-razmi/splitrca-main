@@ -1,4 +1,3 @@
-import torch
 import pandas as pd
 import os
 from datetime import datetime
@@ -116,27 +115,6 @@ def run_env(
                 val_total_loss, val_rec_loss, prec, rec, f1_score = client.evaluate(
                     loader_name="val"
                 )
-
-                # C. Anomaly Detection Performance (Calibration + Detection)
-                # 1. Calibrate threshold on Validation Data
-                # threshold = client.calibrate_threshold(
-                #     loader_name="val", safety_margin=1.1
-                # )
-
-                # # 2. Detect on Test Data using that threshold
-                # # This function returns (Precision, Recall, F1) tuple now?
-                # # Note: Adjust client.evaluate_detection to return tuple or just F1.
-                # # Assuming evaluate_detection returns just F1 based on your last request,
-                # # BUT for full reporting we ideally want P/R/F1.
-                # # Let's assume you updated evaluate_detection to return (p, r, f1).
-                # # If not, use the F1 it returns and set p, r to 0.
-
-                # # *Calling the detection method*
-                # # To be safe based on previous code, let's assume it prints metrics and returns F1.
-                # # For robust logging, I will assume we modify evaluate_detection to return (prec, rec, f1).
-                # # If you strictly use the previous code that returned only f1:
-                # f1_score = client.evaluate_detection(threshold, loader_name="test")
-                # prec, rec = 0.0, 0.0  # Placeholder if function doesn't return them
 
                 # Collect Data
                 metrics["ids"].append(client.id)
