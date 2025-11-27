@@ -1,8 +1,9 @@
 import pandas as pd
 import os
+from datetime import datetime
 
 
-def run_recon_fedavg(
+def run_env(
     clients,
     server,
     COMMUNICATION_ROUNDS,
@@ -11,97 +12,164 @@ def run_recon_fedavg(
     frac=1.0,
 ):
     """
-    Federated learning loop for dynamic-graph reconstruction with partial parameter sharing.
-    Only the invariant encoder is aggregated. Variant encoder + temporal encoder + decoder stay local.
+    Federated learning loop for FedRCA.
+    Aggregates:
+      1. Shared Weights (Public Encoder + Decoder)
+      2. Fault Prototypes (Codebook)
+    Reports:
+      1. Reconstruction Loss (MSE)
+      2. Anomaly Detection Metrics (Precision, Recall, F1)
     """
 
-    # Make output dir
-    out_dir = f"outputs/{args.data_group}/seed{args.seed}"
+    # 1. Setup Logging
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = f"outputs/{args.data_group}/{timestamp}_seed{args.seed}"
     os.makedirs(out_dir, exist_ok=True)
 
     log_file = f"{out_dir}/training_log.txt"
+    csv_file = f"{out_dir}/results.csv"
+
     with open(log_file, "w") as f:
-        f.write("Starting reconstruction FL\n")
+        f.write(f"Starting FedRCA Training - {args.data_group}\n")
+        f.write(f"Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch}\n\n")
 
-    # Initial sync (only invariant encoder)
+    # Initial Sync: Send initialized global weights to all clients
     for client in clients:
-        client.download_from_server(server)
+        server.sync_to_client(client)
 
+    # -----------------------------------------------------------
+    # Main Communication Loop
+    # -----------------------------------------------------------
     for round_idx in range(1, COMMUNICATION_ROUNDS + 1):
+        print(f"\n--- Global Round {round_idx}/{COMMUNICATION_ROUNDS} ---")
 
         # -------------------------------
-        # 1. Client selection
+        # 1. Client Selection
         # -------------------------------
         if frac >= 1.0:
             selected_clients = clients
         else:
             selected_clients = server.randomSample_clients(clients, frac)
+        # -------------------------------
+        # 2. Local Training & Prototype Extraction
+        # -------------------------------
+        client_prototypes_list = []
 
-        # -------------------------------
-        # 2. Local training
-        # -------------------------------
         for client in selected_clients:
+            # Train and get the updated local codebook (1 prototype per fault)
             client.local_train(local_epoch)
 
+            local_codebook = client.local_clusters
+            # Collect codebook for server aggregation (only if not empty)
+            if local_codebook:
+                client_prototypes_list.append(local_codebook)
         # -------------------------------
-        # 3. Server aggregation (shared layers only)
+        # 3. Server Aggregation
         # -------------------------------
-        server.aggregate_weights(selected_clients)
+        # A. Aggregate Weights (Weighted Average)
+        server.aggregate_weights(selected_clients, weighted=True)
+
+        # B. Aggregate Prototypes (Update Global Codebook)
+        if client_prototypes_list:
+            server.aggregate_prototypes(client_prototypes_list)
+            print(
+                f"  [Server] Aggregated prototypes from {len(client_prototypes_list)} clients."
+            )
 
         # -------------------------------
-        # 4. Push updated invariant encoder to clients
+        # 4. Broadcast Updates
         # -------------------------------
         for client in selected_clients:
-            client.download_from_server(server)
+            # Sync Weights AND load the new Global Codebook
+            server.sync_to_client(client)
+            client.load_global_codebook(server.global_codebook)
 
         # -------------------------------
-        # 5. (Optional) Log reconstruction loss
+        # 5. Evaluation & Reporting
         # -------------------------------
+        # We evaluate every round (or every K rounds)
         if round_idx % 1 == 0:
-            print(f"[Round {round_idx}] Reconstruction evaluation")
+            print(f"\n[Round {round_idx}] Evaluation:")
 
-            train_losses = []
-            eval_losses = []
-            sizes = []
+            # Metrics Storage
+            metrics = {
+                "ids": [],
+                "sizes": [],
+                "train_loss": [],
+                "val_loss": [],
+                "f1": [],
+                "prec": [],
+                "rec": [],
+            }
 
             for client in clients:
-                recon_loss, _ = client.evaluate()
-                eval_losses.append(recon_loss)
-                train_losses.append(client.train_stats["trainLosses"][0])
-                sizes.append(client.train_size)
+                # A. Get Training Loss (from last step of local training)
+                # Handle case where client wasn't selected this round (use last known)
+                if len(client.train_stats["trainLosses"]) > 0:
+                    train_loss = client.train_stats["trainLosses"][-1]
+                else:
+                    train_loss = 0.0
 
-            weighted_eval_loss = sum(l * s for l, s in zip(eval_losses, sizes)) / sum(
-                sizes
-            )
-            weighted_train_loss = sum(l * s for l, s in zip(train_losses, sizes)) / sum(
-                sizes
-            )
-            # --- FIXED PRINT ---
-            print("Client reconstruction details:")
-            for idx, client in enumerate(clients):
-                print(
-                    f"  - Client {client.id} | "
-                    f"Dataset={client.name} | "
-                    f"Size={sizes[idx]} | "
-                    f"TrainLoss={train_losses[idx]:.4f} | "
-                    f"EvalLoss={eval_losses[idx]:.4f}"
+                # B. Validation Reconstruction Loss
+                # We use a simple evaluate pass on validation set
+                val_total_loss, val_rec_loss, prec, rec, f1_score = client.evaluate(
+                    loader_name="val"
                 )
-            # --------------------
-            print(
-                f"Weighted reconstruction loss: Train: {weighted_train_loss:.4f} Eval: {weighted_eval_loss:.4f}"
+
+                # Collect Data
+                metrics["ids"].append(client.id)
+                metrics["sizes"].append(client.train_size)
+                metrics["train_loss"].append(train_loss)
+                metrics["val_loss"].append(val_rec_loss)
+                metrics["f1"].append(f1_score)
+                metrics["prec"].append(prec)
+                metrics["rec"].append(rec)
+
+                print(
+                    f"  Client {client.id} ({client.name}): "
+                    f"Train Loss: {train_loss:.4f} Val Total Loss: {val_total_loss:.4f} Val Reconstruction Loss={val_rec_loss:.4f} | F1={f1_score:.4f}"
+                )
+
+            # ----------------------------------------------------
+            # Calculate Weighted Averages
+            # ----------------------------------------------------
+            total_samples = sum(metrics["sizes"])
+
+            # Helper for weighted avg
+            def weighted_avg(values):
+                return (
+                    sum(v * s for v, s in zip(values, metrics["sizes"])) / total_samples
+                )
+
+            w_train_loss = weighted_avg(metrics["train_loss"])
+            w_val_loss = weighted_avg(metrics["val_loss"])
+            w_f1 = weighted_avg(metrics["f1"])
+            w_prec = weighted_avg(metrics["prec"])
+            w_rec = weighted_avg(metrics["rec"])
+
+            print("-" * 60)
+            print(f"WEIGHTED AVERAGE | Samples: {total_samples}")
+            print(f"Recon Loss  : Train={w_train_loss:.4f} | Val={w_val_loss:.4f}")
+            print(f"Detection   : F1={w_f1:.4f} (Prec={w_prec:.4f}, Rec={w_rec:.4f})")
+            print("-" * 60)
+
+            # ----------------------------------------------------
+            # Log to File
+            # ----------------------------------------------------
+            log_msg = (
+                f"Round {round_idx}: "
+                f"TrainLoss={w_train_loss:.4f} "
+                f"ValLoss={w_val_loss:.4f} "
+                f"F1={w_f1:.4f}\n"
             )
 
             with open(log_file, "a") as f:
-                f.write(
-                    f"Round {round_idx}: Train Loss: {weighted_train_loss:.4f} Eval loss={weighted_eval_loss:.4f}\n"
-                )
+                f.write(log_msg)
 
-    # # --------------------------------------
-    # # Final test loss per client
-    # # --------------------------------------
-    # frame = pd.DataFrame()
-    # for client in clients:
-    #     frame.loc[client.name, "recon_loss"] = client.evaluate_reconstruction()
-
-    # print(frame)
-    # return frame
+            # Optional: Save breakdown to CSV
+            df = pd.DataFrame(metrics)
+            df["round"] = round_idx
+            # Append to CSV (header only first time)
+            df.to_csv(
+                csv_file, mode="a", header=not os.path.exists(csv_file), index=False
+            )
