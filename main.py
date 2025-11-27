@@ -115,7 +115,7 @@ if __name__ == "__main__":
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
-    splitedData, df_stats = setupGC.prepare_datasets(
+    splitedData = setupGC.prepare_datasets(
         data_dir=args.datapath,
         data_groups=args.data_group,
         batch_size=args.batch_size,
@@ -123,13 +123,6 @@ if __name__ == "__main__":
         test_ratio=args.split_ratio,
         val_ratio=args.split_ratio,
     )
-    if args.repeat is None:
-        outf = os.path.join(outpath, f"stats_trainData.csv")
-    else:
-        outf = os.path.join(outpath, "repeats", f"{args.repeat}_stats_trainData.csv")
-
-    df_stats.to_csv(outf)
-    print(f"Wrote to {outf}")
 
     init_clients, init_server, init_idx_clients = setupGC.setup_devices(
         splitedData, args

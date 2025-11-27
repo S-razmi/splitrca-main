@@ -19,7 +19,6 @@ def prepare_datasets(
     data_dir, data_groups, batch_size=4, seed=42, test_ratio=0.2, val_ratio=0.2
 ):
     splitedData = {}
-    df = pd.DataFrame()
     dataset_names = [
         tb
         for phase in Path(data_dir).iterdir()
@@ -66,7 +65,7 @@ def prepare_datasets(
             f"✅ {experiment_name.name}: {len(train_ds)} train, {len(val_ds)} val samples, {len(test_ds)} test samples"
         )
 
-    return splitedData, df
+    return splitedData
 
 
 def setup_devices(splitedData, args):
