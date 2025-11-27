@@ -122,8 +122,7 @@ class RCAClient:
 
                             # Extract Public Fingerprint
                             # Assuming model returns: recon, fingerprint, z_pub, ...
-                            recon, fingerprint, _, _, _ = self.model(input_window)
-                            loss_rec = F.mse_loss(recon, target_graph.x)
+                            _, fingerprint, _, _, _ = self.model(input_window)
                             # Accumulate Raw Embeddings
                             if fault_type not in self.local_clusters:
                                 self.local_clusters[fault_type] = []

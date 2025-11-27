@@ -12,27 +12,7 @@ from model.training import run_env
 def process_fedrca(clients, server):
     print("\nDone setting up FedAvg devices.")
 
-    frame = run_env(clients, server, args.num_rounds, args.local_epoch, args)
-    if args.repeat is None:
-        outfile = os.path.join(outpath, f"accuracy_fedavg_GC.csv")
-    else:
-        outfile = os.path.join(
-            outpath, "repeats", f"{args.repeat}_accuracy_fedavg_GC.csv"
-        )
-
-    garph_nums = []
-    for c in clients:
-        garph_nums.append(c.train_size)
-
-    graph_nums_tensor = torch.tensor(garph_nums, dtype=torch.float32)
-    test_accs = torch.tensor(frame["test_acc"].values, dtype=torch.float32)
-    weighted_avg = torch.sum(graph_nums_tensor * test_accs) / torch.sum(
-        graph_nums_tensor
-    )
-    print(f"average test accuracy: {weighted_avg.item():.4f}")
-
-    frame.to_csv(outfile)
-    print(f"Wrote to file: {outfile}")
+    run_env(clients, server, args.num_rounds, args.local_epoch, args)
 
 
 if __name__ == "__main__":
@@ -51,11 +31,9 @@ if __name__ == "__main__":
         "--local_epoch", type=int, default=1, help="number of local epochs;"
     )
     parser.add_argument(
-        "--lr", type=float, default=0.01, help="learning rate for inner solver;"
+        "--lr", type=float, default=0.001, help="learning rate for inner solver;"
     )
-    parser.add_argument(
-        "--hidden", type=int, default=512, help="Number of hidden units."
-    )
+    parser.add_argument("--hidden", type=int, default=4, help="Number of hidden units.")
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
