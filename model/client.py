@@ -1,12 +1,62 @@
 import torch
+import numpy as np
 import torch.nn.functional as F
 
 from sklearn.metrics import precision_recall_fscore_support
 
 
+class PrototypicalContrastiveLoss:
+    def __init__(self, temperature=0.07):
+        super().__init__()
+        self.temperature = temperature
+
+    def __call__(self, finger_print, global_codebook, label_str):
+        """
+        Aligns local_embedding with the global prototype for 'label_str'.
+        """
+        # 1. Validation: We need a codebook and the label must exist in it
+        if not global_codebook or label_str not in global_codebook:
+            return torch.tensor(0.0, device=finger_print.device)
+
+        # 2. Prepare Prototypes
+        # We assume global_codebook values are [1, Hidden] or [Hidden]
+        # Stack them into [Num_Classes, Hidden]
+        keys = list(global_codebook.keys())
+        prototypes = []
+        for k in keys:
+            p = global_codebook[k][0].to(finger_print.device)
+            if p.dim() == 2:
+                p = p.squeeze(0)
+            prototypes.append(p)
+        prototypes = torch.stack(prototypes)
+
+        # 3. Target Index
+        target_idx = keys.index(label_str)
+        target = torch.tensor([target_idx], device=finger_print.device)
+
+        # 4. Cosine Similarity
+        # Normalize local embedding and prototypes
+        local_norm = F.normalize(finger_print.unsqueeze(0), p=2, dim=1)  # [1, Hidden]
+        proto_norm = F.normalize(prototypes, p=2, dim=1)  # [Num_Classes, Hidden]
+
+        # Logits: [1, Num_Classes]
+        logits = torch.mm(local_norm, proto_norm.t()) / self.temperature
+
+        # 5. Cross Entropy
+        return F.cross_entropy(logits, target)
+
+
 class RCAClient:
     def __init__(
-        self, model, client_id, client_name, train_size, dataLoader, optimizer, args
+        self,
+        model,
+        client_id,
+        client_name,
+        train_size,
+        dataLoader,
+        optimizer,
+        contrastive_criterion,
+        args,
     ):
         self.model = model.to(args.device)
         self.id = client_id
@@ -22,6 +72,7 @@ class RCAClient:
             "testLosses": [],
         }
 
+        self.contrastive_crit = contrastive_criterion
         # Local Codebook candidates (Fault Label -> List of projected Embeddings)
         # We accumulate these during Phase B of training
         self.local_clusters = {}
@@ -99,54 +150,56 @@ class RCAClient:
                         batch_loss_orth += loss_orth.item()
                         batch_count += 1
 
-                # Inside the batch/sample loop:
-                # if ep == local_epoch - 1: (Only last epoch)
+                # --- PHASE B: Contrastive Learning & Extraction (Fault Data) ---
                 if t_i < len(seq_on_device) and fault_type is not None:
 
                     # Safe Context Slicing
-                    start_context = max(0, t_i - window_size)
-                    full_context_seq = seq_on_device[start_context:]
+                    start = max(0, t_i - window_size)
+                    context_seq = seq_on_device[start:]
+                    max_slide = len(context_seq) - window_size
 
-                    self.model.eval()  # Freeze for inference
-                    with torch.no_grad():
-                        # We slide to cover the fault
-                        # Range starts at 1 so the window contains at least 1 fault frame
-                        max_slide = len(full_context_seq) - window_size
+                    # We process windows to:
+                    # 1. Train Contrastive Loss (Align to Global)
+                    # 2. Extract Fingerprints (For next update)
 
-                        for i in range(1, max_slide):
-                            input_window = full_context_seq[i : i + window_size]
-                            target_graph = full_context_seq[i + window_size]
+                    for i in range(1, max_slide + 1):
+                        input_window = context_seq[i : i + window_size]
+                        if len(input_window) != window_size:
+                            continue
 
-                            if len(input_window) != window_size:
-                                continue
+                        self.optimizer.zero_grad()
 
-                            # Extract Public Fingerprint
-                            # Assuming model returns: recon, fingerprint, z_pub, ...
-                            _, fingerprint, _, _, _ = self.model(input_window)
-                            # Accumulate Raw Embeddings
-                            if fault_type not in self.local_clusters:
-                                self.local_clusters[fault_type] = []
+                        # Forward
+                        recon, fingerprint, z_pub, z_priv, _ = self.model(input_window)
 
-                            # Store on CPU to avoid VRAM explosion
-                            self.local_clusters[fault_type].append(
-                                fingerprint.detach().cpu()
-                            )
-                    stack = torch.vstack(self.local_clusters[fault_type])
+                        # 1. Contrastive Loss (If Global Codebook exists)
+                        loss_con = self.contrastive_crit(
+                            fingerprint, self.local_clusters, fault_type
+                        )
 
-                    # 2. Calculate Centroid (Mean): [1, Hidden_Dim]
-                    # This represents the "average" behavior of this fault for this client
-                    centroid = torch.mean(stack, dim=0, keepdim=True)
+                        # Total Loss (You can mix with reconstruction if you want)
+                        # We use a small weight for contrastive to not break reconstruction
+                        loss = loss_con * self.args.lambda_con
 
-                    self.local_clusters[fault_type] = [centroid]
+                        if loss.item() > 0:
+                            loss.backward()
+                            self.optimizer.step()
 
-                    self.model.train()  # Switch back # Switch back for next sample
+                        # 2. Accumulate for Local Update (Post-Update Extraction)
+                        # Ideally, we extract *after* the gradient step
+                        # if ep == local_epoch - 1:
+                        if fault_type not in self.local_clusters:
+                            self.local_clusters[fault_type] = []
+                        self.local_clusters[fault_type].append(
+                            fingerprint.detach().cpu()
+                        )
 
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
             avg_orth = batch_loss_orth / max(1, batch_count)
             self.train_stats["trainLosses"].append(avg_rec + avg_orth)
 
-    def evaluate(self, loader_name="val", safety_margin=1.1, calibration_samples=7):
+    def evaluate_old(self, loader_name="val", safety_margin=1.1, calibration_samples=7):
         """
         Tiny-Data Anomaly Detection (Max-Margin Method).
 
@@ -245,6 +298,137 @@ class RCAClient:
         )
         return t_loss, rec_loss, prec, rec, f1
 
+    def evaluate(
+        self,
+        loader_name="val",
+        anomaly_detection_threshold=0.0,
+        fault_detection_threshold=0.5,
+    ):
+        """
+        Single-Pass Evaluation:
+        1. Anomaly Detection (Reconstruction Loss vs Threshold)
+        2. Fault Classification (Fingerprint Distance to Codebook)
+        3. Unknown Detection (Distance > Unknown Threshold)
+        """
+        self.model.eval()
+        device = self.args.device
+        loader = self.dataLoader[loader_name]
+
+        # Prepare Codebook for Fast Distance Calc
+        has_codebook = self.server_codebook and len(self.server_codebook) > 0
+        if has_codebook:
+            keys = list(self.server_codebook.keys())
+            # Stack prototypes: [Num_Prototypes, Hidden]
+            prototypes = torch.stack(
+                [self.server_codebook[k].to(device).view(-1) for k in keys]
+            )
+
+        # Metric Storage
+        results = {
+            "y_det_true": [],
+            "y_det_pred": [],  # For Binary Detection
+            "y_cls_true": [],
+            "y_cls_pred": [],  # For Classification
+            "recon_losses": [],
+            "total_faults": 0,
+            "correct_cls": 0,
+            "unknown_cls": 0,
+        }
+
+        print(
+            f"[{loader_name.upper()}] Integrated Eval | Det Thresh: {anomaly_detection_threshold:.4f}"
+        )
+
+        with torch.no_grad():
+            for sample in loader:
+                seq = [g.to(device) for g in sample]
+                seq_labels = [g.y[0].item() for g in seq]
+
+                # Identify true fault type for this sequence (if any)
+                try:
+                    t_fault = seq_labels.index(1)
+                    seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
+                except ValueError:
+                    seq_fault_str = "normal"
+
+                if len(seq) > self.args.window_size:
+                    for i in range(len(seq) - self.args.window_size):
+                        input_window = seq[i : i + self.args.window_size]
+                        target_graph = seq[i + self.args.window_size]
+                        true_is_anomaly = seq_labels[i + self.args.window_size]
+
+                        # --- 1. SINGLE FORWARD PASS ---
+                        recon, fingerprint, _, _, _ = self.model(input_window)
+
+                        # --- 2. ANOMALY DETECTION ---
+                        rec_error = F.mse_loss(recon, target_graph.x).item()
+                        pred_is_anomaly = (
+                            1 if rec_error > anomaly_detection_threshold else 0
+                        )
+
+                        results["y_det_true"].append(true_is_anomaly)
+                        results["y_det_pred"].append(pred_is_anomaly)
+
+                        if true_is_anomaly == 0:
+                            results["recon_losses"].append(rec_error)
+
+                        # --- 3. CLASSIFICATION (Only if it IS a fault) ---
+                        if true_is_anomaly == 1 and has_codebook:
+                            results["total_faults"] += 1
+
+                            # Ensure fingerprint is [1, H]
+                            if fingerprint.dim() == 1:
+                                fingerprint = fingerprint.unsqueeze(0)
+
+                            # Calculate distances to all prototypes
+                            dists = torch.cdist(
+                                fingerprint, prototypes
+                            )  # [1, 1, N] -> [1, N]
+                            min_dist, idx = torch.min(dists, dim=1)
+                            min_dist = min_dist.item()
+                            predicted_label = keys[idx.item()]
+
+                            # Logic: "Is it the correct specific fault?"
+                            if min_dist > fault_detection_threshold:
+                                results["unknown_cls"] += 1  # Predicted "Unknown"
+                                pred_cls_final = "unknown"
+                            else:
+                                pred_cls_final = predicted_label
+
+                            # Store for Reporting
+                            results["y_cls_true"].append(seq_fault_str)
+                            results["y_cls_pred"].append(pred_cls_final)
+
+                            if pred_cls_final == seq_fault_str:
+                                results["correct_cls"] += 1
+
+        # --- REPORT GENERATION ---
+
+        # 1. Detection Metrics
+        prec, rec, f1, _ = precision_recall_fscore_support(
+            results["y_det_true"],
+            results["y_det_pred"],
+            average="binary",
+            zero_division=0,
+        )
+        avg_recon = np.mean(results["recon_losses"]) if results["recon_losses"] else 0.0
+
+        # 2. Classification Metrics
+        cls_acc = 0.0
+        if results["total_faults"] > 0:
+            cls_acc = results["correct_cls"] / results["total_faults"]
+
+        print(
+            f"  > Detection: F1={f1:.4f} (P={prec:.4f}, R={rec:.4f}) | Avg Recon Loss={avg_recon:.4f}"
+        )
+        if has_codebook:
+            print(
+                f"  > Classification: Acc={cls_acc:.2%} ({results['correct_cls']}/{results['total_faults']}) | Unknown={results['unknown_cls']}"
+            )
+
+        # Return everything needed for main loop aggregation
+        return avg_recon, f1, prec, rec, cls_acc
+
     def get_prototypes_for_upload(self):
         """
         Aggregates the accumulated local embeddings into Centroids.
@@ -264,6 +448,42 @@ class RCAClient:
         # Clear buffer after upload to prevent stale data in next round
         self.local_clusters = {}
         return prototypes
+
+    # ------------------------------------------------------------------
+    # NEW: Codebook Similarity Analysis
+    # ------------------------------------------------------------------
+    def analyze_codebook_similarity(self):
+        """
+        Reports how distinguishable the faults are in the Global Codebook.
+        Returns a correlation matrix (DataFrame) or dict.
+        """
+        if not self.server_codebook or len(self.server_codebook) < 2:
+            print(
+                "  [Analysis] Codebook has insufficient prototypes for similarity check."
+            )
+            return
+
+        keys = list(self.server_codebook.keys())
+        print(f"\n  [Client {self.id}] Codebook Similarity Matrix (Cosine):")
+
+        # Print Header
+        header = " " * 15 + "".join([f"{k[:8]:>10}" for k in keys])
+        print(header)
+
+        # Compute Pairwise Cosine Similarity
+        for k1 in keys:
+            row_str = f"{k1[:12]:<15}"
+            vec1 = self.server_codebook[k1].view(1, -1).to(self.args.device)
+
+            for k2 in keys:
+                vec2 = self.server_codebook[k2].view(1, -1).to(self.args.device)
+                sim = F.cosine_similarity(vec1, vec2).item()
+
+                # Visual Indicator: High sim (bad) = Red/Bold, Low sim (good) = Normal
+                row_str += f"{sim:>10.4f}"
+
+            print(row_str)
+        print("-" * 60)
 
     def load_global_codebook(self, global_codebook):
         """
