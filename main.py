@@ -65,6 +65,12 @@ if __name__ == "__main__":
         "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
+        "--temperature",
+        help="Temperature Variable for calculating prototype contrastive loss",
+        type=int,
+        default=0.07,
+    )
+    parser.add_argument(
         "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
     )
     parser.add_argument(
@@ -72,6 +78,9 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=1
+    )
+    parser.add_argument(
+        "--lambda_con", help="Contrastive Loss constant", type=float, default=1
     )
     try:
         args = parser.parse_args()
