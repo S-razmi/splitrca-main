@@ -96,10 +96,13 @@ def run_env(
                 "ids": [],
                 "sizes": [],
                 "train_loss": [],
-                "val_loss": [],
-                "f1": [],
-                "prec": [],
-                "rec": [],
+                "val_rec_loss": [],
+                "val_orth_loss": [],
+                "ad_f1_score": [],
+                "ad_prec_score": [],
+                "ad_rec_score": [],
+                "fd_f1_score": [],
+                "fd_acc_score": [],
             }
 
             for client in clients:
@@ -112,46 +115,56 @@ def run_env(
 
                 # B. Validation Reconstruction Loss
                 # We use a simple evaluate pass on validation set
-                val_total_loss, val_rec_loss, prec, rec, f1_score = client.evaluate(
-                    loader_name="val"
-                )
+                eval_results = client.evaluate(loader_name="val")
 
                 # Collect Data
                 metrics["ids"].append(client.id)
                 metrics["sizes"].append(client.train_size)
                 metrics["train_loss"].append(train_loss)
-                metrics["val_loss"].append(val_rec_loss)
-                metrics["f1"].append(f1_score)
-                metrics["prec"].append(prec)
-                metrics["rec"].append(rec)
+                metrics["val_rec_loss"].append(eval_results["val_rec_loss"])
+                metrics["val_orth_loss"].append(eval_results["val_orth_loss"])
+                metrics["ad_f1_score"].append(eval_results["ad_f1_score"])
+                metrics["ad_prec_score"].append(eval_results["ad_prec_score"])
+                metrics["ad_rec_score"].append(eval_results["ad_rec_score"])
+                metrics["fd_f1_score"].append(eval_results["fd_f1_score"])
+                metrics["fd_acc_score"].append(eval_results["fd_acc_score"])
 
                 print(
-                    f"  Client {client.id} ({client.name}): ",
-                    f"Train Loss: {train_loss:.4f} Val Total Loss: {val_total_loss:.4f} Val Reconstruction Loss={val_rec_loss:.4f} | F1={f1_score:.4f}",
+                    f"  Client {client.id} ({client.name}): "
+                    f"Train Loss: {train_loss:.4f} | Val Recon: {eval_results['val_rec_loss']:.4f} | Orth Loss: {eval_results['val_orth_loss']:.4f} | "
+                    f"AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | "
+                    f"FD F1: {eval_results['fd_f1_score']:.4f} (Acc: {eval_results['fd_acc_score']:.4f})"
                 )
 
-            # ----------------------------------------------------
-            # Calculate Weighted Averages
-            # ----------------------------------------------------
             total_samples = sum(metrics["sizes"])
 
-            # Helper for weighted avg
-            def weighted_avg(values):
+            def weighted_avg(key):
+                if not metrics[key] or total_samples == 0:
+                    return 0.0
                 return (
-                    sum(v * s for v, s in zip(values, metrics["sizes"])) / total_samples
+                    sum(v * s for v, s in zip(metrics[key], metrics["sizes"]))
+                    / total_samples
                 )
 
-            w_train_loss = weighted_avg(metrics["train_loss"])
-            w_val_loss = weighted_avg(metrics["val_loss"])
-            w_f1 = weighted_avg(metrics["f1"])
-            w_prec = weighted_avg(metrics["prec"])
-            w_rec = weighted_avg(metrics["rec"])
+            w_train_loss = weighted_avg("train_loss")
+            w_val_rec_loss = weighted_avg("val_rec_loss")
+            w_val_orth_loss = weighted_avg("val_orth_loss")
+            w_ad_f1 = weighted_avg("ad_f1_score")
+            w_ad_prec = weighted_avg("ad_prec_score")
+            w_ad_rec = weighted_avg("ad_rec_score")
+            w_fd_f1 = weighted_avg("fd_f1_score")
+            w_fd_acc = weighted_avg("fd_acc_score")
 
-            print("-" * 60)
-            print(f"WEIGHTED AVERAGE | Samples: {total_samples}")
-            print(f"Recon Loss  : Train={w_train_loss:.4f} | Val={w_val_loss:.4f}")
-            print(f"Detection   : F1={w_f1:.4f} (Prec={w_prec:.4f}, Rec={w_rec:.4f})")
-            print("-" * 60)
+            print("-" * 75)
+            print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
+            print(
+                f"Reconstruction Loss: Train={w_train_loss:.4f} | Val={w_val_rec_loss:.4f} | Orth={w_val_orth_loss:.4f}"
+            )
+            print(
+                f"Anomaly Detection  : F1={w_ad_f1:.4f} (Prec={w_ad_prec:.4f}, Rec={w_ad_rec:.4f})"
+            )
+            print(f"Fault Diagnosis    : F1={w_fd_f1:.4f} (Acc={w_fd_acc:.4f})")
+            print("-" * 75)
 
             # ----------------------------------------------------
             # Log to File
@@ -159,8 +172,10 @@ def run_env(
             log_msg = (
                 f"Round {round_idx}: "
                 f"TrainLoss={w_train_loss:.4f} "
-                f"ValLoss={w_val_loss:.4f} "
-                f"F1={w_f1:.4f}\n"
+                f"ValRecLoss={w_val_rec_loss:.4f} "
+                f"ValOrthLoss={w_val_orth_loss:.4f} "
+                f"AD_F1={w_ad_f1:.4f} "
+                f"FD_F1={w_fd_f1:.4f}\n"
             )
 
             with open(log_file, "a") as f:
@@ -169,7 +184,11 @@ def run_env(
             # Optional: Save breakdown to CSV
             df = pd.DataFrame(metrics)
             df["round"] = round_idx
-            # Append to CSV (header only first time)
+            # Reorder columns for readability if desired
+            cols = list(metrics.keys())
+            cols.insert(0, "round")
+            df = df[cols]
+
             df.to_csv(
                 csv_file, mode="a", header=not os.path.exists(csv_file), index=False
             )

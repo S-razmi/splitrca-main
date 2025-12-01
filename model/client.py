@@ -2,7 +2,7 @@ import torch
 import numpy as np
 import torch.nn.functional as F
 
-from sklearn.metrics import precision_recall_fscore_support
+from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
 
 
 class PrototypicalContrastiveLoss:
@@ -301,42 +301,49 @@ class RCAClient:
     def evaluate(
         self,
         loader_name="val",
-        anomaly_detection_threshold=0.0,
+        safety_margin=1.1,
+        calibration_samples=7,
         fault_detection_threshold=0.5,
+        external_threshold=None,
     ):
         """
-        Single-Pass Evaluation:
-        1. Anomaly Detection (Reconstruction Loss vs Threshold)
-        2. Fault Classification (Fingerprint Distance to Codebook)
-        3. Unknown Detection (Distance > Unknown Threshold)
+        Unified Evaluation Method.
+
+        Args:
+            external_threshold (float): If provided, skips calibration and uses this value.
+                                        (Use this for Test set to avoid leakage).
         """
         self.model.eval()
         device = self.args.device
         loader = self.dataLoader[loader_name]
 
-        # Prepare Codebook for Fast Distance Calc
+        # 1. Prepare Codebook for Classification
         has_codebook = self.server_codebook and len(self.server_codebook) > 0
+        prototypes = None
+        keys = []
         if has_codebook:
             keys = list(self.server_codebook.keys())
-            # Stack prototypes: [Num_Prototypes, Hidden]
             prototypes = torch.stack(
                 [self.server_codebook[k].to(device).view(-1) for k in keys]
             )
 
-        # Metric Storage
+        # 2. Initialize State
         results = {
             "y_det_true": [],
-            "y_det_pred": [],  # For Binary Detection
+            "y_det_pred": [],  # Detection (Binary)
             "y_cls_true": [],
-            "y_cls_pred": [],  # For Classification
+            "y_cls_pred": [],  # Classification (Multi-class)
             "recon_losses": [],
-            "total_faults": 0,
-            "correct_cls": 0,
-            "unknown_cls": 0,
+            "orth_losses": [],
         }
 
+        # If threshold is None, we are in "Calibration Mode" (Blind Cold-Start)
+        threshold = external_threshold
+        calibration_errors = []
+        sample_count = 0
+
         print(
-            f"[{loader_name.upper()}] Integrated Eval | Det Thresh: {anomaly_detection_threshold:.4f}"
+            f"[{loader_name.upper()}] Eval started. Threshold: {'Calibration Mode' if threshold is None else f'{threshold:.6f}'}"
         )
 
         with torch.no_grad():
@@ -344,7 +351,7 @@ class RCAClient:
                 seq = [g.to(device) for g in sample]
                 seq_labels = [g.y[0].item() for g in seq]
 
-                # Identify true fault type for this sequence (if any)
+                # Get Fault String (Ground Truth for Classification)
                 try:
                     t_fault = seq_labels.index(1)
                     seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
@@ -357,77 +364,109 @@ class RCAClient:
                         target_graph = seq[i + self.args.window_size]
                         true_is_anomaly = seq_labels[i + self.args.window_size]
 
-                        # --- 1. SINGLE FORWARD PASS ---
-                        recon, fingerprint, _, _, _ = self.model(input_window)
+                        # --- FORWARD ---
+                        recon, fingerprint, z_pub, z_priv, _ = self.model(input_window)
 
-                        # --- 2. ANOMALY DETECTION ---
+                        # --- LOSSES ---
                         rec_error = F.mse_loss(recon, target_graph.x).item()
-                        pred_is_anomaly = (
-                            1 if rec_error > anomaly_detection_threshold else 0
+                        loss_orth = self.model.get_orthogonality_loss(
+                            z_pub, z_priv
+                        ).item()
+                        loss = (
+                            self.args.lambda_rec * rec_error
+                            + self.args.lambda_orth * loss_orth
                         )
 
-                        results["y_det_true"].append(true_is_anomaly)
-                        results["y_det_pred"].append(pred_is_anomaly)
+                        # --- LOGIC: CALIBRATION vs DETECTION ---
+                        if threshold is None:
+                            # PHASE 1: Blind Calibration (Assumes stream starts Normal)
+                            calibration_errors.append(rec_error)
+                            sample_count += 1
+                            if sample_count >= calibration_samples:
+                                max_error = max(calibration_errors)
+                                threshold = max_error * safety_margin
+                                print(f"  > Threshold Locked: {threshold:.6f}")
+                        else:
+                            # PHASE 2: Detection
+                            is_anomaly = 1 if rec_error > threshold else 0
+                            results["y_det_pred"].append(is_anomaly)
+                            results["y_det_true"].append(true_is_anomaly)
 
+                        # Track losses for Normal data only (standard practice)
                         if true_is_anomaly == 0:
                             results["recon_losses"].append(rec_error)
+                            results["orth_losses"].append(loss_orth)
 
-                        # --- 3. CLASSIFICATION (Only if it IS a fault) ---
+                        # --- CLASSIFICATION (Fault Diagnosis) ---
+                        # We only classify if it IS a fault and we HAVE a codebook
                         if true_is_anomaly == 1 and has_codebook:
-                            results["total_faults"] += 1
-
-                            # Ensure fingerprint is [1, H]
                             if fingerprint.dim() == 1:
                                 fingerprint = fingerprint.unsqueeze(0)
 
-                            # Calculate distances to all prototypes
-                            dists = torch.cdist(
-                                fingerprint, prototypes
-                            )  # [1, 1, N] -> [1, N]
+                            # Distance-based classification
+                            dists = torch.cdist(fingerprint, prototypes)
                             min_dist, idx = torch.min(dists, dim=1)
-                            min_dist = min_dist.item()
-                            predicted_label = keys[idx.item()]
 
-                            # Logic: "Is it the correct specific fault?"
-                            if min_dist > fault_detection_threshold:
-                                results["unknown_cls"] += 1  # Predicted "Unknown"
+                            if min_dist.item() > fault_detection_threshold:
                                 pred_cls_final = "unknown"
                             else:
-                                pred_cls_final = predicted_label
+                                pred_cls_final = keys[idx.item()]
 
-                            # Store for Reporting
                             results["y_cls_true"].append(seq_fault_str)
                             results["y_cls_pred"].append(pred_cls_final)
 
-                            if pred_cls_final == seq_fault_str:
-                                results["correct_cls"] += 1
+        # --- METRICS CALCULATION ---
 
-        # --- REPORT GENERATION ---
+        # 1. Detection (Binary F1)
+        if not results["y_det_true"]:
+            print("  > Warning: No samples processed in Detection phase.")
+            return {}
 
-        # 1. Detection Metrics
-        prec, rec, f1, _ = precision_recall_fscore_support(
+        det_prec, det_rec, det_f1, _ = precision_recall_fscore_support(
             results["y_det_true"],
             results["y_det_pred"],
             average="binary",
             zero_division=0,
         )
         avg_recon = np.mean(results["recon_losses"]) if results["recon_losses"] else 0.0
+        avg_orth = np.mean(results["orth_losses"]) if results["orth_losses"] else 0.0
 
-        # 2. Classification Metrics
+        # 2. Classification (Macro F1)
+        cls_f1 = 0.0
         cls_acc = 0.0
-        if results["total_faults"] > 0:
-            cls_acc = results["correct_cls"] / results["total_faults"]
+        if results["y_cls_true"]:
+            # Macro F1: Unweighted mean of per-class F1 scores (treats all classes equally)
+            cls_f1 = f1_score(
+                results["y_cls_true"],
+                results["y_cls_pred"],
+                average="macro",
+                zero_division=0,
+            )
+
+            # Accuracy (for reference)
+            cls_acc = accuracy_score(results["y_cls_true"], results["y_cls_pred"])
+
+            # Optional: Count Unknowns
+            unknown_count = results["y_cls_pred"].count("unknown")
 
         print(
-            f"  > Detection: F1={f1:.4f} (P={prec:.4f}, R={rec:.4f}) | Avg Recon Loss={avg_recon:.4f}"
+            f"  > Detection: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | Recon={avg_recon:.4f}"
         )
         if has_codebook:
             print(
-                f"  > Classification: Acc={cls_acc:.2%} ({results['correct_cls']}/{results['total_faults']}) | Unknown={results['unknown_cls']}"
+                f"  > Classification: Macro-F1={cls_f1:.4f} (Acc={cls_acc:.2%}) Unknown Faults: {unknown_count}"
             )
 
-        # Return everything needed for main loop aggregation
-        return avg_recon, f1, prec, rec, cls_acc
+        # Return Dictionary for easy unpacking
+        return {
+            "val_rec_loss": avg_recon,
+            "val_orth_loss": avg_orth,
+            "ad_f1_score": det_f1,
+            "ad_prec_score": det_prec,
+            "ad_rec_score": det_rec,
+            "fd_f1_score": cls_f1,
+            "fd_acc_score": cls_acc,
+        }
 
     def get_prototypes_for_upload(self):
         """
