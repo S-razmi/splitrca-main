@@ -19,11 +19,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
     parser.add_argument(
-        "--num_repeat",
-        type=int,
-        default=5,
-        help="number of repeating rounds to simulate;",
+        "--enable_fl",
+        type=bool,
+        default=True,
+        help="enable federated learning and codebook sync;",
     )
+
     parser.add_argument(
         "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
     )

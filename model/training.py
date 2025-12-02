@@ -34,8 +34,9 @@ def run_env(
         f.write(f"Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch}\n\n")
 
     # Initial Sync: Send initialized global weights to all clients
-    for client in clients:
-        server.sync_to_client(client)
+    if args.enable_fl:
+        for client in clients:
+            server.sync_to_client(client)
 
     # -----------------------------------------------------------
     # Main Communication Loop
@@ -79,9 +80,9 @@ def run_env(
         # -------------------------------
         # 4. Broadcast Updates
         # -------------------------------
-        for client in selected_clients:
-            # Sync Weights AND load the new Global Codebook
-            server.sync_to_client(client)
+        if args.enable_fl:
+            for client in clients:
+                server.sync_to_client(client)
 
         # -------------------------------
         # 5. Evaluation & Reporting
