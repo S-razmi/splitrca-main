@@ -82,7 +82,6 @@ def run_env(
         for client in selected_clients:
             # Sync Weights AND load the new Global Codebook
             server.sync_to_client(client)
-            client.load_global_codebook(server.global_codebook)
 
         # -------------------------------
         # 5. Evaluation & Reporting
@@ -130,7 +129,7 @@ def run_env(
                 metrics["fd_acc_score"].append(eval_results["fd_acc_score"])
 
                 print(
-                    f"  Client {client.id} ({client.name}): "
+                    f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f} | Val Recon: {eval_results['val_rec_loss']:.4f} | Orth Loss: {eval_results['val_orth_loss']:.4f} | "
                     f"AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | "
                     f"FD F1: {eval_results['fd_f1_score']:.4f} (Acc: {eval_results['fd_acc_score']:.4f})"
