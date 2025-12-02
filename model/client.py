@@ -1,7 +1,7 @@
 import torch
 import numpy as np
 import torch.nn.functional as F
-
+from torch_geometric.utils import dropout_edge
 from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
 
 
@@ -126,11 +126,34 @@ class RCAClient:
                             start_idx : start_idx + window_size
                         ]  # [t, t+ws-1]
                         target_graph = normal_seq[start_idx + window_size]
+
+                        masked_input_window = []
+
+                        for g in input_window:
+                            # Create a 'shallow' clone that we can modify safely
+                            # g.clone() creates a copy of the structure
+                            g_masked = g.clone()
+
+                            # Create Mask (1=Keep, 0=Drop)
+                            mask = torch.rand_like(g.x) > self.args.feature_mask_ratio
+
+                            # Apply Mask (Creates a NEW tensor, leaving original g.x touched)
+                            g_masked.x = g.x * mask
+                            if g.edge_index.numel() > 0:
+                                edge_index, _ = dropout_edge(
+                                    g.edge_index,
+                                    p=self.args.edge_dropout,
+                                    force_undirected=False,
+                                    training=self.model.training,
+                                )
+                                g_masked.edge_index = edge_index
+                            masked_input_window.append(g_masked)
+
                         self.optimizer.zero_grad()
 
                         # Forward pass
                         # model returns: reconstruction, public_embed, private_embed, attn_weights
-                        recon, _, z_pub, z_priv, _ = self.model(input_window)
+                        recon, _, z_pub, z_priv, _ = self.model(masked_input_window)
 
                         # Loss 1: Reconstruction (MSE)
                         loss_rec = F.mse_loss(recon, target_graph.x)
@@ -199,111 +222,12 @@ class RCAClient:
             avg_orth = batch_loss_orth / max(1, batch_count)
             self.train_stats["trainLosses"].append(avg_rec + avg_orth)
 
-    def evaluate_old(self, loader_name="val", safety_margin=1.1, calibration_samples=7):
-        """
-        Tiny-Data Anomaly Detection (Max-Margin Method).
-
-        Args:
-            safety_margin: Multiplier for the threshold (1.1 = 10% margin above max error).
-            calibration_samples: Number of windows to use for baseline (e.g., 10).
-        """
-        self.model.eval()
-        device = self.args.device
-        window_size = self.args.window_size
-
-        loader = self.dataLoader[loader_name]
-
-        y_true = []
-        y_pred = []
-
-        # Buffer for the first few errors
-        calibration_errors = []
-        threshold = None
-
-        print(
-            f"[{loader_name.upper()}] Evaluation started. Calibration: first {calibration_samples} samples."
-        )
-
-        with torch.no_grad():
-            sample_count = 0
-            reconstruction_losses = []
-            total_losses = []
-            for batch_idx, sample in enumerate(loader):
-                # Move to device
-                seq = [g.to(device) for g in sample]
-
-                # Get Ground Truth (Target is at i + window_size)
-                # Ensure we handle the label correctly
-                seq_labels = [g.y[0].item() for g in seq]
-
-                # Process Sequence
-                if len(seq) > window_size:
-                    for i in range(len(seq) - window_size):
-
-                        input_window = seq[i : i + window_size]
-                        target_graph = seq[i + window_size]
-
-                        # 1. Forecast
-                        recon, finger_print, z_pub, z_priv, _ = self.model(input_window)
-
-                        # 2. Calculate Error
-                        rec_error = F.mse_loss(recon, target_graph.x).item()
-                        loss_orth = self.model.get_orthogonality_loss(z_pub, z_priv)
-
-                        loss = (
-                            self.args.lambda_rec * rec_error
-                            + self.args.lambda_orth * loss_orth
-                        )
-
-                        if seq_labels[i + window_size] == 0:
-                            reconstruction_losses.append(rec_error)
-                            total_losses.append(loss)
-                        # --- LOGIC ---
-                        if threshold is None:
-                            # PHASE 1: Calibration
-                            calibration_errors.append(rec_error)
-                            sample_count += 1
-
-                            # Check if we have enough samples to Lock the threshold
-                            if sample_count >= calibration_samples:
-                                max_error = max(calibration_errors)
-                                threshold = max_error * safety_margin
-                                print(
-                                    f"  > Threshold Locked: {threshold:.6f} (Max Error: {max_error:.6f} * {safety_margin})"
-                                )
-                        else:
-                            # PHASE 2: Detection
-                            is_anomaly = 1 if rec_error > threshold else 0
-
-                            y_pred.append(is_anomaly)
-                            y_true.append(seq_labels[i + window_size])
-
-        # --- REPORTING ---
-        if not y_true:
-            print(
-                "⚠️ Warning: Calibration consumed all data. No samples left for detection."
-            )
-            # Fallback: If dataset is too small, maybe return 0 or handle gracefully
-            return 0.0
-
-        prec, rec, f1, _ = precision_recall_fscore_support(
-            y_true, y_pred, average="binary", zero_division=0
-        )
-
-        rec_loss = sum(reconstruction_losses) / len(reconstruction_losses)
-        t_loss = sum(total_losses) / len(total_losses)
-
-        print(
-            f"  [{loader_name.upper()}] Total Loss: {t_loss:.4f}  Reconstruction Loss: {rec_loss:.4f} Precision: {prec:.4f} | Recall: {rec:.4f} | F1: {f1:.4f}"
-        )
-        return t_loss, rec_loss, prec, rec, f1
-
     def evaluate(
         self,
         loader_name="val",
         safety_margin=1.1,
         calibration_samples=7,
-        fault_detection_threshold=0.5,
+        fault_detection_threshold=10,
         external_threshold=None,
     ):
         """
@@ -318,7 +242,9 @@ class RCAClient:
         loader = self.dataLoader[loader_name]
 
         # 1. Prepare Codebook for Classification
-        has_codebook = self.server_codebook and len(self.server_codebook) > 0
+        has_codebook = (
+            hasattr(self, "server_codebook") and len(self.server_codebook) > 0
+        )
         prototypes = None
         keys = []
         if has_codebook:
