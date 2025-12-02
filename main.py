@@ -25,13 +25,13 @@ if __name__ == "__main__":
         help="number of repeating rounds to simulate;",
     )
     parser.add_argument(
-        "--num_rounds", type=int, default=100, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
     )
     parser.add_argument(
-        "--lr", type=float, default=0.001, help="learning rate for inner solver;"
+        "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument("--hidden", type=int, default=4, help="Number of hidden units.")
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
@@ -62,7 +62,7 @@ if __name__ == "__main__":
         help="Which stage to run: preprocess | train | eval",
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=5
+        "--window_size", help="Window size for historical graphs", type=int, default=3
     )
     parser.add_argument(
         "--temperature",
@@ -77,10 +77,22 @@ if __name__ == "__main__":
         "--lambda_rec", help="Reconstruction Loss constant", type=float, default=1
     )
     parser.add_argument(
-        "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=1
+        "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=5
     )
     parser.add_argument(
-        "--lambda_con", help="Contrastive Loss constant", type=float, default=1
+        "--lambda_con", help="Contrastive Loss constant", type=float, default=10
+    )
+    parser.add_argument(
+        "--feature_mask_ratio",
+        help="Making ratio for node features",
+        type=float,
+        default=0.3,
+    )
+    parser.add_argument(
+        "--edge_dropout",
+        help="Edge dropout ratio",
+        type=float,
+        default=0.2,
     )
     try:
         args = parser.parse_args()
