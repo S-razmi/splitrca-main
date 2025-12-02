@@ -10,21 +10,21 @@ class PrototypicalContrastiveLoss:
         super().__init__()
         self.temperature = temperature
 
-    def __call__(self, finger_print, global_codebook, label_str):
+    def __call__(self, finger_print, codebook, label_str):
         """
         Aligns local_embedding with the global prototype for 'label_str'.
         """
         # 1. Validation: We need a codebook and the label must exist in it
-        if not global_codebook or label_str not in global_codebook:
+        if not codebook or label_str not in codebook:
             return torch.tensor(0.0, device=finger_print.device)
 
         # 2. Prepare Prototypes
         # We assume global_codebook values are [1, Hidden] or [Hidden]
         # Stack them into [Num_Classes, Hidden]
-        keys = list(global_codebook.keys())
+        keys = list(codebook.keys())
         prototypes = []
         for k in keys:
-            p = global_codebook[k][0].to(finger_print.device)
+            p = torch.stack(codebook[k]).mean(0).to(finger_print.device)
             if p.dim() == 2:
                 p = p.squeeze(0)
             prototypes.append(p)
@@ -91,7 +91,7 @@ class RCAClient:
             batch_loss_rec = 0
             batch_loss_orth = 0
             batch_count = 0
-
+            self.local_clusters = {}
             # 'sample' is a list of PyG Data objects representing ONE full time-series experiment
             for sample in train_loader:
                 # 1. Move entire sequence to device (careful with VRAM)
@@ -197,7 +197,9 @@ class RCAClient:
 
                         # 1. Contrastive Loss (If Global Codebook exists)
                         loss_con = self.contrastive_crit(
-                            fingerprint, self.local_clusters, fault_type
+                            fingerprint,
+                            self.local_clusters,
+                            fault_type,
                         )
 
                         # Total Loss (You can mix with reconstruction if you want)
@@ -217,6 +219,12 @@ class RCAClient:
                             fingerprint.detach().cpu()
                         )
 
+            for k in self.local_clusters.keys():
+                self.local_clusters[k] = (
+                    torch.stack(self.local_clusters[k])
+                    .mean(0)
+                    .to(device=self.args.device)
+                )
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
             avg_orth = batch_loss_orth / max(1, batch_count)
