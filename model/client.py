@@ -24,7 +24,7 @@ class PrototypicalContrastiveLoss:
         keys = list(codebook.keys())
         prototypes = []
         for k in keys:
-            p = torch.stack(codebook[k]).mean(0).to(finger_print.device)
+            p = codebook[k].to(finger_print.device)
             if p.dim() == 2:
                 p = p.squeeze(0)
             prototypes.append(p)
@@ -77,7 +77,7 @@ class RCAClient:
         # We accumulate these during Phase B of training
         self.local_clusters = {}
 
-    def local_train(self, local_epoch):
+    def local_train(self, local_epoch, training_mode="joint"):
         """
         Executes the Dual-Phase training:
         Phase A (Normal Data): Updates weights (Backprop).
@@ -87,11 +87,25 @@ class RCAClient:
         device = self.args.device
         self.model.train()
 
+        # 2. Freezing Logic (Stability Mechanism)
+        if training_mode == "contrastive":
+            # Freeze private decoder branches to keep encoder stable
+            # Assuming standard names 'priv_gnn', 'priv_gru', 'priv_recon_head'
+            for name, param in self.model.named_parameters():
+                if "priv" in name or "decoder" in name:
+                    param.requires_grad = False
+                else:
+                    # Keep shared encoder ('pub') and attention trainable
+                    param.requires_grad = True
+        else:
+            # Unfreeze everything for representation learning
+            for param in self.model.parameters():
+                param.requires_grad = True
+
         for ep in range(local_epoch):
             batch_loss_rec = 0
             batch_loss_orth = 0
             batch_count = 0
-            self.local_clusters = {}
             # 'sample' is a list of PyG Data objects representing ONE full time-series experiment
             for sample in train_loader:
                 # 1. Move entire sequence to device (careful with VRAM)
@@ -112,119 +126,91 @@ class RCAClient:
                 # 3. Setup Sliding Window
                 window_size = self.args.window_size  # e.g., 20
 
-                # --- PHASE A: TRAIN ON NORMAL DATA (0 ... t_i) ---
-                # Requirement: We need at least 'window_size' amount of normal data
-                if t_i > window_size:
-                    normal_seq = seq_on_device[:t_i]
+                # ============================================================
+                # PHASE A: REPRESENTATION LEARNING (Normal Data)
+                # Goal: Learn robust graph features via Denoising
+                # ============================================================
+                if training_mode in ["representation", "joint"]:
+                    if t_i > window_size:
+                        normal_seq = seq_on_device[:t_i]
+                        max_start = len(normal_seq) - window_size - 1
 
-                    # Slide over Normal Data
-                    max_start = len(normal_seq) - window_size - 1
-                    # We stop 1 step early because we need a "target" (next step)
-                    # Loop Logic: Input [0..20], Target [20] (Last frame of window is reconstruction target)
-                    for start_idx in range(max_start):
-                        input_window = normal_seq[
-                            start_idx : start_idx + window_size
-                        ]  # [t, t+ws-1]
-                        target_graph = normal_seq[start_idx + window_size]
+                        for start_idx in range(max_start):
+                            input_window = normal_seq[
+                                start_idx : start_idx + window_size
+                            ]
+                            target_graph = normal_seq[start_idx + window_size]
 
-                        masked_input_window = []
+                            # --- Denoising: Create Masked Inputs (Safe Copy) ---
+                            masked_window = []
+                            for g in input_window:
+                                g_masked = g.clone()
 
-                        for g in input_window:
-                            # Create a 'shallow' clone that we can modify safely
-                            # g.clone() creates a copy of the structure
-                            g_masked = g.clone()
-
-                            # Create Mask (1=Keep, 0=Drop)
-                            mask = torch.rand_like(g.x) > self.args.feature_mask_ratio
-
-                            # Apply Mask (Creates a NEW tensor, leaving original g.x touched)
-                            g_masked.x = g.x * mask
-                            if g.edge_index.numel() > 0:
-                                edge_index, _ = dropout_edge(
-                                    g.edge_index,
-                                    p=self.args.edge_dropout,
-                                    force_undirected=False,
-                                    training=self.model.training,
+                                # Node Masking (Feature Dropout)
+                                mask = (
+                                    torch.rand_like(g.x) > self.args.feature_mask_ratio
                                 )
-                                g_masked.edge_index = edge_index
-                            masked_input_window.append(g_masked)
+                                g_masked.x = g.x * mask
 
-                        self.optimizer.zero_grad()
+                                # Edge Masking (Topology Dropout)
+                                if g.edge_index.numel() > 0:
+                                    edge_index, _ = dropout_edge(
+                                        g.edge_index,
+                                        p=self.args.edge_dropout,
+                                        training=True,
+                                    )
+                                    g_masked.edge_index = edge_index
 
-                        # Forward pass
-                        # model returns: reconstruction, public_embed, private_embed, attn_weights
-                        recon, _, z_pub, z_priv, _ = self.model(masked_input_window)
+                                masked_window.append(g_masked)
 
-                        # Loss 1: Reconstruction (MSE)
-                        loss_rec = F.mse_loss(recon, target_graph.x)
+                            self.optimizer.zero_grad()
 
-                        # Loss 2: Orthogonality (Privacy Preserving)
-                        loss_orth = self.model.get_orthogonality_loss(z_pub, z_priv)
+                            # --- Forward ---
+                            recon = self.model(masked_window)
 
-                        loss = (
-                            self.args.lambda_rec * loss_rec
-                            + self.args.lambda_orth * loss_orth
-                        )
+                            # --- Loss (Recon + Orth) ---
+                            # Compare prediction against CLEAN target
+                            loss = F.mse_loss(recon, target_graph.x)
+                            # loss_orth = self.model.get_orthogonality_loss(z_pub, z_priv)
 
-                        loss.backward()
-                        self.optimizer.step()
-
-                        batch_loss_rec += loss_rec.item()
-                        batch_loss_orth += loss_orth.item()
-                        batch_count += 1
-
-                # --- PHASE B: Contrastive Learning & Extraction (Fault Data) ---
-                if t_i < len(seq_on_device) and fault_type is not None:
-
-                    # Safe Context Slicing
-                    start = max(0, t_i - window_size)
-                    context_seq = seq_on_device[start:]
-                    max_slide = len(context_seq) - window_size
-
-                    # We process windows to:
-                    # 1. Train Contrastive Loss (Align to Global)
-                    # 2. Extract Fingerprints (For next update)
-
-                    for i in range(1, max_slide + 1):
-                        input_window = context_seq[i : i + window_size]
-                        if len(input_window) != window_size:
-                            continue
-
-                        self.optimizer.zero_grad()
-
-                        # Forward
-                        recon, fingerprint, z_pub, z_priv, _ = self.model(input_window)
-
-                        # 1. Contrastive Loss (If Global Codebook exists)
-                        loss_con = self.contrastive_crit(
-                            fingerprint,
-                            self.local_clusters,
-                            fault_type,
-                        )
-
-                        # Total Loss (You can mix with reconstruction if you want)
-                        # We use a small weight for contrastive to not break reconstruction
-                        loss = loss_con * self.args.lambda_con
-
-                        if loss.item() > 0:
                             loss.backward()
                             self.optimizer.step()
 
-                        # 2. Accumulate for Local Update (Post-Update Extraction)
-                        # Ideally, we extract *after* the gradient step
-                        # if ep == local_epoch - 1:
-                        if fault_type not in self.local_clusters:
-                            self.local_clusters[fault_type] = []
-                        self.local_clusters[fault_type].append(
-                            fingerprint.detach().cpu()
-                        )
+                            batch_loss_rec += loss.item()
+                            batch_count += 1
 
-            for k in self.local_clusters.keys():
-                self.local_clusters[k] = (
-                    torch.stack(self.local_clusters[k])
-                    .mean(0)
-                    .to(device=self.args.device)
-                )
+                # ============================================================
+                # PHASE B: METRIC LEARNING (Fault Sequences)
+                # Goal: Align entire fault sequence to Global Codebook
+                # ============================================================
+                if training_mode in ["contrastive", "joint"]:
+                    if t_i < len(seq_on_device) and fault_type is not None:
+
+                        # Requirement: Need Global Codebook Target
+                        abnormal_seq = seq_on_device[t_i:]
+
+                        finger_print = self.model.get_fingerprint(abnormal_seq)
+                        # We detach the target so we don't chase a moving target within the epoch
+                        if fault_type in self.server_codebook:
+                            target_prototype = self.server_codebook[fault_type].detach()
+
+                            # 4. Contrastive Loss
+                            # "Make my aggregated fingerprint look like the Global Snapshot"
+                            # We create a temporary mini-codebook for the loss function
+                            loss_con = self.contrastive_crit(
+                                finger_print,
+                                {fault_type: target_prototype},
+                                fault_type,
+                            )
+
+                            loss = loss_con * self.args.lambda_con
+
+                            if loss.item() > 0:
+                                loss.backward()
+                                self.optimizer.step()
+                            finger_print = self.model.get_fingerprint(abnormal_seq)
+
+                        self.local_clusters[fault_type] = finger_print.detach().cpu()
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
             avg_orth = batch_loss_orth / max(1, batch_count)
@@ -250,9 +236,7 @@ class RCAClient:
         loader = self.dataLoader[loader_name]
 
         # 1. Prepare Codebook for Classification
-        has_codebook = (
-            hasattr(self, "server_codebook") and len(self.server_codebook) > 0
-        )
+        has_codebook = self.server_codebook and len(self.server_codebook) > 0
         prototypes = None
         keys = []
         if has_codebook:
@@ -284,13 +268,10 @@ class RCAClient:
             for sample in loader:
                 seq = [g.to(device) for g in sample]
                 seq_labels = [g.y[0].item() for g in seq]
-
+                anomaly_seq = []
                 # Get Fault String (Ground Truth for Classification)
-                try:
-                    t_fault = seq_labels.index(1)
-                    seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
-                except ValueError:
-                    seq_fault_str = "normal"
+                t_fault = seq_labels.index(1)
+                seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
 
                 if len(seq) > self.args.window_size:
                     for i in range(len(seq) - self.args.window_size):
@@ -299,22 +280,15 @@ class RCAClient:
                         true_is_anomaly = seq_labels[i + self.args.window_size]
 
                         # --- FORWARD ---
-                        recon, fingerprint, z_pub, z_priv, _ = self.model(input_window)
+                        recon = self.model(input_window)
 
                         # --- LOSSES ---
-                        rec_error = F.mse_loss(recon, target_graph.x).item()
-                        loss_orth = self.model.get_orthogonality_loss(
-                            z_pub, z_priv
-                        ).item()
-                        loss = (
-                            self.args.lambda_rec * rec_error
-                            + self.args.lambda_orth * loss_orth
-                        )
+                        loss = F.mse_loss(recon, target_graph.x).item()
 
                         # --- LOGIC: CALIBRATION vs DETECTION ---
                         if threshold is None:
                             # PHASE 1: Blind Calibration (Assumes stream starts Normal)
-                            calibration_errors.append(rec_error)
+                            calibration_errors.append(loss)
                             sample_count += 1
                             if sample_count >= calibration_samples:
                                 max_error = max(calibration_errors)
@@ -322,32 +296,34 @@ class RCAClient:
                                 print(f"  > Threshold Locked: {threshold:.6f}")
                         else:
                             # PHASE 2: Detection
-                            is_anomaly = 1 if rec_error > threshold else 0
+                            is_anomaly = 1 if loss > threshold else 0
                             results["y_det_pred"].append(is_anomaly)
                             results["y_det_true"].append(true_is_anomaly)
+                            if is_anomaly == 1:
+                                anomaly_seq.append(target_graph)
 
                         # Track losses for Normal data only (standard practice)
                         if true_is_anomaly == 0:
-                            results["recon_losses"].append(rec_error)
-                            results["orth_losses"].append(loss_orth)
+                            results["recon_losses"].append(loss)
 
                         # --- CLASSIFICATION (Fault Diagnosis) ---
                         # We only classify if it IS a fault and we HAVE a codebook
-                        if true_is_anomaly == 1 and has_codebook:
-                            if fingerprint.dim() == 1:
-                                fingerprint = fingerprint.unsqueeze(0)
 
-                            # Distance-based classification
-                            dists = torch.cdist(fingerprint, prototypes)
-                            min_dist, idx = torch.min(dists, dim=1)
+                    fingerprint = self.model.get_fingerprint(anomaly_seq)
+                    if fingerprint.dim() == 1:
+                        fingerprint = fingerprint.unsqueeze(0)
 
-                            if min_dist.item() > fault_detection_threshold:
-                                pred_cls_final = "unknown"
-                            else:
-                                pred_cls_final = keys[idx.item()]
+                    # Distance-based classification
+                    dists = torch.cdist(fingerprint, prototypes)
+                    min_dist, idx = torch.min(dists, dim=1)
 
-                            results["y_cls_true"].append(seq_fault_str)
-                            results["y_cls_pred"].append(pred_cls_final)
+                    if min_dist.item() > fault_detection_threshold:
+                        pred_cls_final = "unknown"
+                    else:
+                        pred_cls_final = keys[idx.item()]
+
+                    results["y_cls_true"].append(seq_fault_str)
+                    results["y_cls_pred"].append(pred_cls_final)
 
         # --- METRICS CALCULATION ---
 

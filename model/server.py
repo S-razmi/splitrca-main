@@ -135,7 +135,8 @@ class Server:
             for label, vec in c_proto.items():
                 if label not in temp_registry:
                     temp_registry[label] = []
-
+                if vec.dim() == 2:
+                    vec = vec.squeeze(0)
                 temp_registry[label].append(vec)
 
         # 2. Update Global Codebook
