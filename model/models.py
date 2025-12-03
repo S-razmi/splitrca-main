@@ -1,13 +1,12 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric.nn import GATv2Conv, GCNConv
+from torch_geometric.nn import GATv2Conv
 
 
 class AttentionPooling(nn.Module):
     """
-    Aggregates variable length sequence [Batch, T, Hidden] -> [Batch, Hidden]
-    invariant to the length T.
+    Weighted sum aggregator: sum( Softmax(Linear(x)) * x )
     """
 
     def __init__(self, hidden_dim, attn_dim=1):
@@ -20,110 +19,115 @@ class AttentionPooling(nn.Module):
         self.attn_dim = attn_dim
 
     def forward(self, x):
-        # x: [Batch, T, Hidden]
-        weights = F.softmax(self.attn(x), dim=self.attn_dim)  # [Batch, T, 1]
-        out = torch.sum(x * weights, dim=self.attn_dim)  # [Batch, Hidden]
+        # x: [Nodes, T, Hidden] (if dim=1) OR [Nodes, Hidden] (if dim=0)
+        scores = self.attn(x)
+        weights = F.softmax(scores, dim=self.attn_dim)
+        out = torch.sum(x * weights, dim=self.attn_dim)
         return out, weights
 
 
 class GlobalFedRCA(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64):
         super().__init__()
-
-        # === SHARED (Uploaded to Server) ===
-        self.pub_gnn = GATv2Conv(
-            num_node_features, hidden_dim, heads=4, concat=False
-        )  # heads=4 -> hidden_dim
+        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
-        self.pub_pool = AttentionPooling(hidden_dim, attn_dim=1)
 
-        # Shared decoder body (critical for latent space alignment!)
-        self.pub_shared_decoder_body = nn.Sequential(
-            nn.Linear(hidden_dim * 2, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-        )
+        # Attention Modules
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
 
 
 class LocalFedRCA(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64):
         super().__init__()
 
-        # === SHARED (Uploaded to Server) ===
-        self.pub_gnn = GATv2Conv(
-            num_node_features, hidden_dim, heads=4, concat=False
-        )  # heads=4 -> hidden_dim
+        # =====================================================================
+        # 1. SHARED LAYERS (Public)
+        # =====================================================================
+        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
-        self.pub_pool = AttentionPooling(hidden_dim)
 
-        # Shared decoder body (critical for latent space alignment!)
-        self.pub_shared_decoder_body = nn.Sequential(
-            nn.Linear(hidden_dim * 2, hidden_dim),
-            nn.ReLU(),
+        # Attention Modules
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
+
+        # =====================================================================
+        # 2. PRIVATE LAYERS (Local)
+        # =====================================================================
+        self.priv_adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-
-        # === PRIVATE (Never Leaves Client) ===
-        self.priv_gnn = GCNConv(num_node_features, hidden_dim)
-        self.priv_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
-        self.priv_pool = AttentionPooling(hidden_dim)
-
-        # Private reconstruction head (adapts to local distribution)
         self.priv_recon_head = nn.Linear(hidden_dim, num_node_features)
+
+    def get_sequence_embeddings(self, snapshot_sequence):
+        """
+        Extracts spatial embeddings for every graph in the sequence.
+        Returns: [Nodes, T, Hidden]
+        """
+        node_embeds = []
+        for data in snapshot_sequence:
+            # GATv2 expects (x, edge_index)
+            h = F.elu(self.pub_gnn(data.x, data.edge_index))
+            node_embeds.append(h)
+
+        # Stack time dimension: [Nodes, T, Hidden]
+        return torch.stack(node_embeds, dim=1)
 
     def forward(self, snapshot_sequence):
         """
-        snapshot_sequence: List[Data] of length T (sliding window)
-        Each Data has: x, edge_index, batch
+        TASK: Forecasting (Anomaly Detection)
+        Returns: Predicted Node Features for the NEXT timestep.
         """
-        pub_node_embeds = []
-        priv_node_embeds = []
+        # 1. Get raw sequence features [Nodes, T, Hidden]
+        seq_embeddings = self.get_sequence_embeddings(snapshot_sequence)
 
-        # 1. Per-snapshot GNN encoding (node-level)
-        for data in snapshot_sequence:
-            x, edge_index = data.x, data.edge_index
+        # 2. Temporal Modeling (GRU)
+        # output: [Nodes, T, Hidden]
+        gru_out, _ = self.pub_gru(seq_embeddings)
 
-            # Public branch: shared semantics
-            pub_h = F.elu(self.pub_gnn(x, edge_index))
-            pub_node_embeds.append(pub_h)
+        # 3. Forecast Next Step
+        # We take the LAST hidden state as the predictor for T+1
+        # last_step_context = gru_out[:, -1, :]  # [Nodes, Hidden]
+        z_nodes, _ = self.pub_temp_pool(gru_out)
 
-            # Private branch: local topology
-            priv_h = F.elu(self.priv_gnn(x, edge_index))
-            priv_node_embeds.append(priv_h)
+        # 4. Decode (Private)
+        z_adapted = self.priv_adapter(z_nodes)
+        reconstruction = self.priv_recon_head(z_adapted)
 
-        # 2. Temporal modeling on node sequences
-        pub_seq = torch.stack(pub_node_embeds, dim=1)  # [Nodes, T, D]
-        priv_seq = torch.stack(priv_node_embeds, dim=1)
+        return reconstruction
 
-        pub_temp, _ = self.pub_gru(pub_seq)
-        priv_temp, _ = self.priv_gru(priv_seq)
+    def get_fingerprint(self, snapshot_sequence):
+        """
+        TASK: Fingerprinting (Fault Classification)
+        Returns: [1, Hidden] normalized vector representing the sequence.
+        """
+        # 1. Get raw sequence features
+        seq_embeddings = self.get_sequence_embeddings(snapshot_sequence)
 
-        # 3. Temporal pooling → one vector per graph sequence
-        z_pub, pub_attn = self.pub_pool(pub_temp)  # [1, hidden_dim]
-        z_priv, _ = self.priv_pool(priv_temp)
+        # 2. Temporal Modeling (GRU)
+        # We re-use GRU to capture trends before pooling
+        gru_out, _ = self.pub_gru(seq_embeddings)
 
-        # === Reconstruction Path (Using Split Decoder) ===
-        combined = torch.cat([z_pub, z_priv], dim=1)
-        intermediate = self.pub_shared_decoder_body(combined)  # Shared
-        reconstructed_features = self.priv_recon_head(intermediate)  # Private head
+        # 3. Temporal Pooling (Collapse Time)
+        # "Which moment in the window was most critical?"
+        # Input: [Nodes, T, Hidden] -> Output: [Nodes, Hidden]
+        z_nodes, _ = self.pub_temp_pool(gru_out)
 
-        # === CRITICAL: Generate Fixed-Size Fingerprint ===
-        graph_embedding = torch.mean(z_pub, dim=0)  # [Hidden]
+        # 4. Spatial Pooling (Collapse Nodes)
+        # "Which nodes are most critical?"
+        # Input: [Nodes, Hidden] -> Output: [Hidden]
+        # Note: We assume batch_size=1 (one graph sequence) for simplicity here.
+        # If batching graphs, you'd need the batch vector.
+        graph_emb, _ = self.pub_spat_pool(z_nodes)
 
-        # 2. Optional: L2 normalization (still no parameters)
-        fingerprint = F.normalize(graph_embedding, p=2, dim=-1)  # L2 normalize
+        # 5. Normalize (Critical for Contrastive Loss)
+        if graph_emb.dim() == 1:
+            graph_emb = graph_emb.unsqueeze(0)
 
-        return (
-            reconstructed_features,
-            fingerprint,
-            z_pub,
-            z_priv,
-            pub_attn,
-        )
+        fingerprint = F.normalize(graph_emb, p=2, dim=-1)
 
-    def get_orthogonality_loss(self, z_pub, z_priv):
-        # Center first
-        z_pub = z_pub - z_pub.mean(dim=0, keepdim=True)
-        z_priv = z_priv - z_priv.mean(dim=0, keepdim=True)
-        corr = torch.mm(z_pub.t(), z_priv) / (z_pub.shape[0])
-        return torch.norm(corr, p="fro") ** 2
+        if fingerprint.dim() == 2:
+            fingerprint = fingerprint.squeeze(0)
+        return fingerprint
