@@ -40,12 +40,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--enable_fl",
         type=bool,
-        default=True,
+        default=False,
         help="enable federated learning and codebook sync;",
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=20, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -72,6 +72,12 @@ if __name__ == "__main__":
         default="processed_data",
         help="The base path for saving preprocessed data.",
     )
+    parser.add_argument(
+        "--recon_round",
+        type=int,
+        default=20,
+        help="reconstruction rounds",
+    )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
     parser.add_argument(
         "--data_group",
@@ -80,9 +86,8 @@ if __name__ == "__main__":
         type=str,
         default="all",
     )
-
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=3
+        "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
         "--temperature",
@@ -97,10 +102,7 @@ if __name__ == "__main__":
         "--lambda_rec", help="Reconstruction Loss constant", type=float, default=1
     )
     parser.add_argument(
-        "--lambda_orth", help="Orthogonalitiy Loss constant", type=float, default=5
-    )
-    parser.add_argument(
-        "--lambda_con", help="Contrastive Loss constant", type=float, default=10
+        "--lambda_con", help="Contrastive Loss constant", type=float, default=1
     )
     parser.add_argument(
         "--feature_mask_ratio",
@@ -112,7 +114,7 @@ if __name__ == "__main__":
         "--edge_dropout",
         help="Edge dropout ratio",
         type=float,
-        default=0.2,
+        default=0.0,
     )
     try:
         args = parser.parse_args()
