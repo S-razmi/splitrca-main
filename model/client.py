@@ -71,11 +71,12 @@ class RCAClient:
             "valLosses": [],
             "testLosses": [],
         }
-
+        self.training_mode = "representation"
         self.contrastive_crit = contrastive_criterion
         # Local Codebook candidates (Fault Label -> List of projected Embeddings)
         # We accumulate these during Phase B of training
         self.local_clusters = {}
+        self.server_codebook = {}
 
     def local_train(self, local_epoch, training_mode="joint"):
         """
@@ -86,9 +87,9 @@ class RCAClient:
         train_loader = self.dataLoader["train"]
         device = self.args.device
         self.model.train()
-
+        self.training_mode = training_mode
         # 2. Freezing Logic (Stability Mechanism)
-        if training_mode == "contrastive":
+        if self.training_mode == "contrastive":
             # Freeze private decoder branches to keep encoder stable
             # Assuming standard names 'priv_gnn', 'priv_gru', 'priv_recon_head'
             for name, param in self.model.named_parameters():
@@ -130,16 +131,14 @@ class RCAClient:
                 # PHASE A: REPRESENTATION LEARNING (Normal Data)
                 # Goal: Learn robust graph features via Denoising
                 # ============================================================
-                if training_mode in ["representation", "joint"]:
+                if self.training_mode in ["representation", "joint"]:
                     if t_i > window_size:
                         normal_seq = seq_on_device[:t_i]
                         max_start = len(normal_seq) - window_size - 1
 
-                        for start_idx in range(max_start):
-                            input_window = normal_seq[
-                                start_idx : start_idx + window_size
-                            ]
-                            target_graph = normal_seq[start_idx + window_size]
+                        for start_idx in range(window_size, len(normal_seq) - 1):
+                            input_window = normal_seq[:start_idx]
+                            target_graph = normal_seq[start_idx + 1]
 
                             # --- Denoising: Create Masked Inputs (Safe Copy) ---
                             masked_window = []
@@ -183,13 +182,13 @@ class RCAClient:
                 # PHASE B: METRIC LEARNING (Fault Sequences)
                 # Goal: Align entire fault sequence to Global Codebook
                 # ============================================================
-                if training_mode in ["contrastive", "joint"]:
+                if self.training_mode in ["contrastive", "joint"]:
                     if t_i < len(seq_on_device) and fault_type is not None:
 
                         # Requirement: Need Global Codebook Target
                         abnormal_seq = seq_on_device[t_i:]
 
-                        finger_print = self.model.get_fingerprint(abnormal_seq)
+                        finger_print = self.model.get_fingerprint(seq_on_device)
                         # We detach the target so we don't chase a moving target within the epoch
                         if fault_type in self.server_codebook:
                             target_prototype = self.server_codebook[fault_type].detach()
@@ -208,7 +207,7 @@ class RCAClient:
                             if loss.item() > 0:
                                 loss.backward()
                                 self.optimizer.step()
-                            finger_print = self.model.get_fingerprint(abnormal_seq)
+                            finger_print = self.model.get_fingerprint(seq_on_device)
 
                         self.local_clusters[fault_type] = finger_print.detach().cpu()
             # End of Epoch Stats
@@ -236,14 +235,19 @@ class RCAClient:
         loader = self.dataLoader[loader_name]
 
         # 1. Prepare Codebook for Classification
-        has_codebook = self.server_codebook and len(self.server_codebook) > 0
-        prototypes = None
-        keys = []
-        if has_codebook:
-            keys = list(self.server_codebook.keys())
-            prototypes = torch.stack(
-                [self.server_codebook[k].to(device).view(-1) for k in keys]
-            )
+        if self.training_mode == "contrastive":
+            if self.args.enable_fl:
+                keys = []
+                keys = list(self.server_codebook.keys())
+                prototypes = torch.stack(
+                    [self.server_codebook[k].to(device).view(-1) for k in keys]
+                )
+            else:
+                keys = []
+                keys = list(self.local_clusters.keys())
+                prototypes = torch.stack(
+                    [self.local_clusters[k].to(device).view(-1) for k in keys]
+                )
 
         # 2. Initialize State
         results = {
@@ -274,10 +278,10 @@ class RCAClient:
                 seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
 
                 if len(seq) > self.args.window_size:
-                    for i in range(len(seq) - self.args.window_size):
-                        input_window = seq[i : i + self.args.window_size]
-                        target_graph = seq[i + self.args.window_size]
-                        true_is_anomaly = seq_labels[i + self.args.window_size]
+                    for i in range(self.args.window_size, len(seq) - 1):
+                        input_window = seq[:i]
+                        target_graph = seq[i + 1]
+                        true_is_anomaly = seq_labels[i + 1]
 
                         # --- FORWARD ---
                         recon = self.model(input_window)
@@ -306,24 +310,23 @@ class RCAClient:
                         if true_is_anomaly == 0:
                             results["recon_losses"].append(loss)
 
-                        # --- CLASSIFICATION (Fault Diagnosis) ---
-                        # We only classify if it IS a fault and we HAVE a codebook
+                    # --- CLASSIFICATION (Fault Diagnosis) ---
+                    if self.training_mode == "contrastive" and len(anomaly_seq) > 0:
+                        fingerprint = self.model.get_fingerprint(seq)
+                        if fingerprint.dim() == 1:
+                            fingerprint = fingerprint.unsqueeze(0)
 
-                    fingerprint = self.model.get_fingerprint(anomaly_seq)
-                    if fingerprint.dim() == 1:
-                        fingerprint = fingerprint.unsqueeze(0)
+                        # Distance-based classification
+                        dists = torch.cdist(fingerprint, prototypes)
+                        min_dist, idx = torch.min(dists, dim=1)
 
-                    # Distance-based classification
-                    dists = torch.cdist(fingerprint, prototypes)
-                    min_dist, idx = torch.min(dists, dim=1)
+                        if min_dist.item() > fault_detection_threshold:
+                            pred_cls_final = "unknown"
+                        else:
+                            pred_cls_final = keys[idx.item()]
 
-                    if min_dist.item() > fault_detection_threshold:
-                        pred_cls_final = "unknown"
-                    else:
-                        pred_cls_final = keys[idx.item()]
-
-                    results["y_cls_true"].append(seq_fault_str)
-                    results["y_cls_pred"].append(pred_cls_final)
+                        results["y_cls_true"].append(seq_fault_str)
+                        results["y_cls_pred"].append(pred_cls_final)
 
         # --- METRICS CALCULATION ---
 
@@ -340,10 +343,13 @@ class RCAClient:
         )
         avg_recon = np.mean(results["recon_losses"]) if results["recon_losses"] else 0.0
         avg_orth = np.mean(results["orth_losses"]) if results["orth_losses"] else 0.0
-
+        print(
+            f"  > Detection: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | Recon={avg_recon:.4f}"
+        )
         # 2. Classification (Macro F1)
         cls_f1 = 0.0
         cls_acc = 0.0
+
         if results["y_cls_true"]:
             # Macro F1: Unweighted mean of per-class F1 scores (treats all classes equally)
             cls_f1 = f1_score(
@@ -359,10 +365,6 @@ class RCAClient:
             # Optional: Count Unknowns
             unknown_count = results["y_cls_pred"].count("unknown")
 
-        print(
-            f"  > Detection: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | Recon={avg_recon:.4f}"
-        )
-        if has_codebook:
             print(
                 f"  > Classification: Macro-F1={cls_f1:.4f} (Acc={cls_acc:.2%}) Unknown Faults: {unknown_count}"
             )
