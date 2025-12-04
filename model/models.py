@@ -27,30 +27,34 @@ class AttentionPooling(nn.Module):
 
 
 class GlobalFedRCA(nn.Module):
-    def __init__(self, num_node_features=830, hidden_dim=64):
+    def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
-        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
+        # self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules
-        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        # self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
         self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+
+        # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
 
 class LocalFedRCA(nn.Module):
-    def __init__(self, num_node_features=830, hidden_dim=64):
+    def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
 
         # =====================================================================
         # 1. SHARED LAYERS (Public)
         # =====================================================================
-        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
+        # self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules
-        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        # self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
         self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
 
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
         # =====================================================================
         # 2. PRIVATE LAYERS (Local)
         # =====================================================================
@@ -61,7 +65,9 @@ class LocalFedRCA(nn.Module):
         )
         self.priv_recon_head = nn.Linear(hidden_dim, num_node_features)
 
-    def get_sequence_embeddings(self, snapshot_sequence):
+        # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
+
+    def get_sequence_embeddings1(self, snapshot_sequence):
         """
         Extracts spatial embeddings for every graph in the sequence.
         Returns: [Nodes, T, Hidden]
@@ -71,8 +77,27 @@ class LocalFedRCA(nn.Module):
             # GATv2 expects (x, edge_index)
             h = F.elu(self.pub_gnn(data.x, data.edge_index))
             node_embeds.append(h)
+        node_embeds = torch.stack(node_embeds, dim=1)
+        # T = node_embeds.size(1)
+        # pos_ids = torch.arange(T, device=node_embeds.device)
+        # pos_vectors = self.pub_pos_embedding(pos_ids)
 
+        # node_embeds = node_embeds + pos_vectors.unsqueeze(0)
         # Stack time dimension: [Nodes, T, Hidden]
+        return node_embeds
+
+    def get_sequence_embeddings(self, snapshot_sequence):
+        """
+        Extracts embeddings without using graph edges.
+        Returns: [Nodes, T, Hidden]
+        """
+        node_embeds = []
+        for data in snapshot_sequence:
+            # IGNORE EDGES (data.edge_index) completely
+            # Just project raw node features x
+            h = F.elu(self.pub_encoder(data.x))
+            node_embeds.append(h)
+
         return torch.stack(node_embeds, dim=1)
 
     def forward(self, snapshot_sequence):
@@ -89,8 +114,8 @@ class LocalFedRCA(nn.Module):
 
         # 3. Forecast Next Step
         # We take the LAST hidden state as the predictor for T+1
-        # last_step_context = gru_out[:, -1, :]  # [Nodes, Hidden]
-        z_nodes, _ = self.pub_temp_pool(gru_out)
+        z_nodes = gru_out[:, -1, :]  # [Nodes, Hidden]
+        # z_nodes, _ = self.pub_temp_pool(seq_embeddings)
 
         # 4. Decode (Private)
         z_adapted = self.priv_adapter(z_nodes)
@@ -109,11 +134,12 @@ class LocalFedRCA(nn.Module):
         # 2. Temporal Modeling (GRU)
         # We re-use GRU to capture trends before pooling
         gru_out, _ = self.pub_gru(seq_embeddings)
+        z_nodes = gru_out[:, -1, :]  # [Nodes, Hidden]
 
         # 3. Temporal Pooling (Collapse Time)
         # "Which moment in the window was most critical?"
         # Input: [Nodes, T, Hidden] -> Output: [Nodes, Hidden]
-        z_nodes, _ = self.pub_temp_pool(gru_out)
+        # z_nodes, _ = self.pub_temp_pool(seq_embeddings)
 
         # 4. Spatial Pooling (Collapse Nodes)
         # "Which nodes are most critical?"
