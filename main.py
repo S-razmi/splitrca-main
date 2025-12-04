@@ -7,16 +7,35 @@ import torch
 from pathlib import Path
 from model import setupGC
 from model.training import run_env
+from utils.extract_graph_samples import extract_graph_samples
 
 
-def process_fedrca(clients, server):
+def process_fedrca(args):
     print("\nDone setting up FedAvg devices.")
 
-    run_env(clients, server, args.num_rounds, args.local_epoch, args)
+    splitedData = setupGC.prepare_datasets(
+        data_dir=args.processed_dir,
+        data_groups=args.data_group,
+        batch_size=args.batch_size,
+        seed=args.seed,
+        test_ratio=args.split_ratio,
+        val_ratio=args.split_ratio,
+    )
+
+    init_clients, init_server, init_idx_clients = setupGC.setup_devices(
+        splitedData, args
+    )
+    run_env(init_clients, init_server, args.num_rounds, args.local_epoch, args)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--mode",
+        choices=["preprocess", "train", "eval"],
+        default="train",
+        help="Which stage to run: preprocess | train | eval",
+    )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
     parser.add_argument(
         "--enable_fl",
@@ -41,11 +60,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--datapath",
         type=Path,
-        default="processed_data",
+        default="data",
         help="The input path of data.",
     )
     parser.add_argument(
         "--outbase", type=str, default="outputs", help="The base path for outputting."
+    )
+    parser.add_argument(
+        "--processed_dir",
+        type=str,
+        default="processed_data",
+        help="The base path for saving preprocessed data.",
     )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
     parser.add_argument(
@@ -56,12 +81,6 @@ if __name__ == "__main__":
         default="all",
     )
 
-    parser.add_argument(
-        "--mode",
-        choices=["preprocess", "train", "eval", "fit_drain_parser"],
-        default="eval",
-        help="Which stage to run: preprocess | train | eval",
-    )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=3
     )
@@ -87,7 +106,7 @@ if __name__ == "__main__":
         "--feature_mask_ratio",
         help="Making ratio for node features",
         type=float,
-        default=0.3,
+        default=1,
     )
     parser.add_argument(
         "--edge_dropout",
@@ -99,8 +118,6 @@ if __name__ == "__main__":
         args = parser.parse_args()
     except IOError as msg:
         parser.error(str(msg))
-
-    seed_dataSplit = 123
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -115,19 +132,10 @@ if __name__ == "__main__":
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
-    splitedData = setupGC.prepare_datasets(
-        data_dir=args.datapath,
-        data_groups=args.data_group,
-        batch_size=args.batch_size,
-        seed=seed_dataSplit,
-        test_ratio=args.split_ratio,
-        val_ratio=args.split_ratio,
-    )
-
-    init_clients, init_server, init_idx_clients = setupGC.setup_devices(
-        splitedData, args
-    )
-    print("\nDone setting up devices.")
-    process_fedrca(
-        clients=copy.deepcopy(init_clients), server=copy.deepcopy(init_server)
-    )
+    if args.mode == "preprocess":
+        extract_graph_samples(data_root=args.datapath, save_root=args.processed_dir)
+    elif args.mode == "train":
+        process_fedrca(args)
+    else:
+        # run_eval()
+        pass
