@@ -55,10 +55,14 @@ def run_env(
         # 2. Local Training & Prototype Extraction
         # -------------------------------
         client_prototypes_list = []
-
+        if round_idx > args.recon_round:
+            training_mode = "contrastive"
+        else:
+            training_mode = "representation"
         for client in selected_clients:
             # Train and get the updated local codebook (1 prototype per fault)
-            client.local_train(local_epoch)
+
+            client.local_train(local_epoch, training_mode=training_mode)
 
             local_codebook = client.local_clusters
             # Collect codebook for server aggregation (only if not empty)
