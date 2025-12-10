@@ -13,14 +13,9 @@ class GraphMinuteDataset(InMemoryDataset):
 
         for fault in faults_dir:
             for path in fault.iterdir():
-                root_cause = fault.name.split("_")[0]
-                fault_type = fault.name.split("_")[1]
-                ab_path = path / "abnormal.pkl"
-                nr_path = path / "normal.pkl"
-                with open(nr_path, "rb") as f:
+                seq_path = path / "sequence.pkl"
+                with open(seq_path, "rb") as f:
                     sequence = pickle.load(f)  # list of 15 graphs
-                with open(ab_path, "rb") as f:
-                    sequence.extend(pickle.load(f))  # list of 15 graphs
 
                 graphs = []
                 for obj in sequence:
@@ -28,8 +23,10 @@ class GraphMinuteDataset(InMemoryDataset):
                         x=obj["x"],
                         edge_index=obj["edge_index"],
                         y=torch.tensor([obj["label"]], dtype=torch.long),
-                        fault_type=fault_type,
-                        root_cause=root_cause,
+                        fault_type=obj["fault_type"],
+                        root_cause=obj["root_cause"],
+                        run=obj["run"],
+                        node_names=obj["node_names"],
                     )
                     graphs.append(data)
                 self.samples.append(graphs)
