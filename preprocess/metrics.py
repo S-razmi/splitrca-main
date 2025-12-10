@@ -24,6 +24,7 @@ def prep_metrics(metrics_df: pd.DataFrame):
     # Ensure 'datetime' column exists
     if "datetime" not in metrics_df.columns:
         metrics_df["datetime"] = pd.to_datetime(metrics_df["time"], errors="coerce")
+    metrics_df = metrics_df.drop("time", axis=1)
 
     # Set datetime as index and resample
     metrics_1min = metrics_df.set_index("datetime").resample("1min").ffill()
