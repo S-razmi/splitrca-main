@@ -136,10 +136,14 @@ class RCAClient:
                         normal_seq = seq_on_device[:t_i]
                         max_start = len(normal_seq) - window_size - 1
 
-                        for start_idx in range(window_size, len(normal_seq) - 1):
-                            input_window = normal_seq[:start_idx]
-                            target_graph = normal_seq[start_idx + 1]
-
+                        # for start_idx in range(max_start):
+                        #     input_window = normal_seq[
+                        #         start_idx : start_idx + window_size
+                        #     ]
+                        #     target_graph = normal_seq[start_idx + window_size]
+                        for id in range(window_size, len(normal_seq) - 1):
+                            input_window = normal_seq[:id]
+                            target_graph = normal_seq[id]
                             # --- Denoising: Create Masked Inputs (Safe Copy) ---
                             masked_window = []
                             for g in input_window:
@@ -169,7 +173,7 @@ class RCAClient:
 
                             # --- Loss (Recon + Orth) ---
                             # Compare prediction against CLEAN target
-                            loss = F.mse_loss(recon, target_graph.x)
+                            loss = F.mse_loss(recon, target_graph.x[:, :62])
                             # loss_orth = self.model.get_orthogonality_loss(z_pub, z_priv)
 
                             loss.backward()
@@ -219,7 +223,7 @@ class RCAClient:
         self,
         loader_name="val",
         safety_margin=1.1,
-        calibration_samples=7,
+        calibration_samples=3,
         fault_detection_threshold=10,
         external_threshold=None,
     ):
@@ -255,18 +259,15 @@ class RCAClient:
             "y_det_pred": [],  # Detection (Binary)
             "y_cls_true": [],
             "y_cls_pred": [],  # Classification (Multi-class)
+            "rca_pred": [],  # Classification (Multi-class)
+            "rca_true": [],  # Classification (Multi-class)
             "recon_losses": [],
             "orth_losses": [],
         }
 
         # If threshold is None, we are in "Calibration Mode" (Blind Cold-Start)
-        threshold = external_threshold
-        calibration_errors = []
-        sample_count = 0
 
-        print(
-            f"[{loader_name.upper()}] Eval started. Threshold: {'Calibration Mode' if threshold is None else f'{threshold:.6f}'}"
-        )
+        print(f"[{loader_name.upper()}] Eval started.")
 
         with torch.no_grad():
             for sample in loader:
@@ -276,19 +277,32 @@ class RCAClient:
                 # Get Fault String (Ground Truth for Classification)
                 t_fault = seq_labels.index(1)
                 seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
-
+                max_start = len(seq) - self.args.window_size
+                threshold = external_threshold
+                calibration_errors = []
+                sample_count = 0
                 if len(seq) > self.args.window_size:
-                    for i in range(self.args.window_size, len(seq) - 1):
-                        input_window = seq[:i]
-                        target_graph = seq[i + 1]
-                        true_is_anomaly = seq_labels[i + 1]
-
+                    # for start_idx in range(max_start):
+                    #     input_window = seq[
+                    #         start_idx : start_idx + self.args.window_size
+                    #     ]
+                    #     target_graph = seq[start_idx + self.args.window_size]
+                    #     true_is_anomaly = seq_labels[start_idx + self.args.window_size]
+                    for id in range(self.args.window_size, len(seq) - 1):
+                        input_window = seq[:id]
+                        target_graph = seq[id]
+                        true_is_anomaly = seq_labels[id]
                         # --- FORWARD ---
                         recon = self.model(input_window)
 
                         # --- LOSSES ---
-                        loss = F.mse_loss(recon, target_graph.x).item()
+                        loss = F.mse_loss(
+                            recon, target_graph.x[:, :62], reduction="none"
+                        ).mean(axis=1)
 
+                        top_losses, top_index = torch.topk(loss, k=10, largest=True)
+
+                        loss = loss.mean().item()
                         # --- LOGIC: CALIBRATION vs DETECTION ---
                         if threshold is None:
                             # PHASE 1: Blind Calibration (Assumes stream starts Normal)
@@ -297,10 +311,11 @@ class RCAClient:
                             if sample_count >= calibration_samples:
                                 max_error = max(calibration_errors)
                                 threshold = max_error * safety_margin
-                                print(f"  > Threshold Locked: {threshold:.6f}")
+                                # print(f"  > Threshold Locked: {threshold:.6f}")
                         else:
                             # PHASE 2: Detection
                             is_anomaly = 1 if loss > threshold else 0
+
                             results["y_det_pred"].append(is_anomaly)
                             results["y_det_true"].append(true_is_anomaly)
                             if is_anomaly == 1:
@@ -309,7 +324,12 @@ class RCAClient:
                         # Track losses for Normal data only (standard practice)
                         if true_is_anomaly == 0:
                             results["recon_losses"].append(loss)
-
+                            results["rca_pred"].append(top_index.cpu().tolist())
+                            results["rca_true"].append(
+                                target_graph["node_names"][0].index(
+                                    target_graph["root_cause"][0]
+                                )
+                            )
                     # --- CLASSIFICATION (Fault Diagnosis) ---
                     if self.training_mode == "contrastive" and len(anomaly_seq) > 0:
                         fingerprint = self.model.get_fingerprint(seq)
@@ -343,9 +363,23 @@ class RCAClient:
         )
         avg_recon = np.mean(results["recon_losses"]) if results["recon_losses"] else 0.0
         avg_orth = np.mean(results["orth_losses"]) if results["orth_losses"] else 0.0
-        print(
-            f"  > Detection: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | Recon={avg_recon:.4f}"
-        )
+        acc_1 = 0
+        acc_3 = 0
+        acc_5 = 0
+        acc_10 = 0
+        for id, rca in enumerate(results["rca_true"]):
+            acc_1 += 1 if rca in results["rca_pred"][id][:1] else 0
+            acc_3 += 1 if rca in results["rca_pred"][id][:3] else 0
+            acc_5 += 1 if rca in results["rca_pred"][id][:5] else 0
+            acc_10 += 1 if rca in results["rca_pred"][id][:10] else 0
+        rca_acc_1 = acc_1 / len(results["rca_true"])
+        rca_acc_3 = acc_3 / len(results["rca_true"])
+        rca_acc_5 = acc_5 / len(results["rca_true"])
+        rca_acc_10 = acc_10 / len(results["rca_true"])
+
+        # print(
+        #     f"  > GAD: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | RCA ACC@3: {rca_acc:.4f} | Recon={avg_recon:.4f}"
+        # )
         # 2. Classification (Macro F1)
         cls_f1 = 0.0
         cls_acc = 0.0
@@ -365,9 +399,9 @@ class RCAClient:
             # Optional: Count Unknowns
             unknown_count = results["y_cls_pred"].count("unknown")
 
-            print(
-                f"  > Classification: Macro-F1={cls_f1:.4f} (Acc={cls_acc:.2%}) Unknown Faults: {unknown_count}"
-            )
+            # print(
+            #     f"  > Classification: Macro-F1={cls_f1:.4f} (Acc={cls_acc:.2%}) Unknown Faults: {unknown_count}"
+            # )
 
         # Return Dictionary for easy unpacking
         return {
@@ -378,6 +412,7 @@ class RCAClient:
             "ad_rec_score": det_rec,
             "fd_f1_score": cls_f1,
             "fd_acc_score": cls_acc,
+            "rca_acc": [rca_acc_1, rca_acc_3, rca_acc_5, rca_acc_10],
         }
 
     def get_prototypes_for_upload(self):

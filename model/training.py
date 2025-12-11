@@ -137,7 +137,8 @@ def run_env(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f} | Val Recon: {eval_results['val_rec_loss']:.4f} | Orth Loss: {eval_results['val_orth_loss']:.4f} | "
                     f"AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | "
-                    f"FD F1: {eval_results['fd_f1_score']:.4f} (Acc: {eval_results['fd_acc_score']:.4f})"
+                    # f"FD F1: {eval_results['fd_f1_score']:.4f} (Acc: {eval_results['fd_acc_score']:.4f})"
+                    f"ACC@1 {eval_results['rca_acc'][0]:.2}, ACC@3 {eval_results['rca_acc'][1]:.2}, ACC@5 {eval_results['rca_acc'][2]:.2}, ACC@10 {eval_results['rca_acc'][3]:.2} |"
                 )
 
             total_samples = sum(metrics["sizes"])
