@@ -148,6 +148,18 @@ def extract_graph_samples(
                     # )
                     # fused = ((fused - mu) / sigma).clip(-10, 10)
 
+                    minute_logs = (
+                        prep_logs(
+                            nodes=nodes,
+                            minutes=fused.index,
+                            log_df=logs_df,
+                            batch_size=LOG_EMBEDDER_BATCH_SIZE,
+                            system_id=system_id,
+                        )
+                        if not logs_df.empty
+                        else pd.DataFrame()
+                    )
+
                     # ------------------- Build node features -------------------
                     node_feature_dict = {}
                     for node in nodes:
