@@ -5,29 +5,11 @@ import numpy as np
 from pathlib import Path
 from tqdm import tqdm
 from functools import reduce
-import csv
-
-
-from preprocess.metrics import prep_metrics
-from preprocess.traces import prep_trace, extract_trace_edges
-from preprocess.logs import prep_logs
-from utils.data_loader import load_trace, load_logs, load_metrics
-from utils.misc import auto_convert_timestamp
-from configs import LOG_EMBEDDER_BATCH_SIZE
-
-
-import torch
-import pickle
-import pandas as pd
-import numpy as np
-from pathlib import Path
-from tqdm import tqdm
-from functools import reduce
 import traceback
 
 from preprocess.metrics import prep_metrics, find_feature_union
 from preprocess.traces import prep_trace, extract_trace_edges
-from preprocess.logs import prep_logs
+from preprocess.logs import prep_logs, compute_node_minute_log_embeddings
 from utils.data_loader import load_trace, load_logs, load_metrics
 from utils.misc import auto_convert_timestamp
 from configs import LOG_EMBEDDER_BATCH_SIZE
@@ -62,13 +44,17 @@ def extract_graph_samples(
         system_id = exp_folder.name.split("-")[1]
         print(f"\n=== Processing {exp_folder.name} ===")
 
-        save_dir = save_root / exp_phase / exp_folder.name
+        save_dir = Path(save_root) / exp_phase / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
 
         fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
         for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
-            fault_label = fault_folder.name
+            root_cause = fault_folder.name.split("_")[0]
+            fault_label = fault_folder.name.split("_")[1]
             for run_folder in sorted(fault_folder.iterdir()):
+                if "SS" in str(run_folder) or "RE1" in str(run_folder):
+                    print(f"Path {run_folder} Skipped!")
+                    continue
                 if not run_folder.is_dir():
                     continue
 
@@ -93,9 +79,7 @@ def extract_graph_samples(
                         continue
 
                     try:
-                        logs_df = load_logs(
-                            dataset_name=run_folder, system_id=system_id
-                        )
+                        logs_df = load_logs(dataset_name=run_folder)
                     except Exception as e:
                         print(f"⚠️ Failed to load logs in {run_folder}: {e}")
                         continue
@@ -112,29 +96,21 @@ def extract_graph_samples(
                         if not metrics_df.empty
                         else pd.DataFrame()
                     )
-                    minute_logs = (
-                        prep_logs(
-                            log_df=logs_df,
-                            batch_size=LOG_EMBEDDER_BATCH_SIZE,
-                            system_id=system_id,
-                        )
-                        if not logs_df.empty
-                        else pd.DataFrame()
-                    )
+
                     minute_trace = (
                         prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
                     )
 
                     trace_nodes = {c.split("_")[0] for c in minute_trace.columns}
-                    logs_nodes = {c.split("_")[0] for c in minute_logs.columns}
+                    logs_nodes = set(logs_df["container_name"])
                     metrics_nodes = {c.split("_")[0] for c in minute_metrics.columns}
 
                     trace_features = {c.split("_")[1] for c in minute_trace.columns}
-                    logs_features = {c.split("_")[1] for c in minute_logs.columns}
+                    # logs_features = {c.split("_")[1] for c in minute_logs.columns}
                     metrics_features = set(feature_union)
 
-                    nodes = trace_nodes | logs_nodes | metrics_nodes
-                    features = trace_features | metrics_features | logs_features
+                    nodes = sorted(trace_nodes | logs_nodes | metrics_nodes)
+                    features = trace_features | metrics_features
                     node_idx = {n: i for i, n in enumerate(nodes)}
 
                     # ------------------- Build edges -------------------
@@ -146,7 +122,7 @@ def extract_graph_samples(
                             print(f"⚠️ Edge extraction failed in {run_folder}: {e}")
 
                     # ------------------- Fuse -------------------
-                    dfs = [minute_metrics, minute_trace, minute_logs]
+                    dfs = [minute_metrics, minute_trace]
                     fused = (
                         reduce(
                             lambda left, right: pd.merge(
@@ -183,8 +159,8 @@ def extract_graph_samples(
                         )
                         node_feature_dict[node] = df
 
-                    normal_samples, abnormal_samples = [], []
-                    for minute in fused.index:
+                    graph_samples = []
+                    for min_idx, minute in enumerate(fused.index):
                         try:
                             ts_unix = minute.timestamp()
                             label = (
@@ -194,15 +170,19 @@ def extract_graph_samples(
                                 else 1
                             )
                             edges = edges_by_minute.get(minute, [])
-                            node_features = torch.tensor(
+                            metric_feat = torch.tensor(
                                 np.array(
                                     [
-                                        node_df.loc[minute].to_list()
-                                        for node_df in node_feature_dict.values()
+                                        node_feature_dict[node].loc[minute].to_list()
+                                        for node in nodes
                                     ]
                                 ),
                                 dtype=torch.float,
                             )
+
+                            log_feat = minute_logs[:, min_idx, :].squeeze(axis=1)
+
+                            node_features = torch.cat((metric_feat, log_feat), dim=1)
                             edge_index = (
                                 torch.tensor(
                                     [
@@ -220,13 +200,13 @@ def extract_graph_samples(
                                 "edge_index": edge_index,
                                 "label": label,
                                 "timestamp": minute,
-                                "fault": fault_label,
+                                "root_cause": root_cause,
+                                "fault_type": fault_label,
                                 "experiment": exp_folder.name,
                                 "run": run_folder.name,
+                                "node_names": list(nodes),
                             }
-                            (normal_samples if label == 0 else abnormal_samples).append(
-                                sample
-                            )
+                            graph_samples.append(sample)
                         except Exception as e:
                             print(
                                 f"⚠️ Error building sample at {minute} in {run_folder}: {e}"
@@ -235,27 +215,21 @@ def extract_graph_samples(
 
                 except Exception as e:
                     print(
-                        f"❌ {exp_folder.name}/{fault_label}/{run_folder.name} failed:\n{e}"
+                        f"❌ {exp_folder.name}/{fault_folder.name}/{run_folder.name} failed:\n{e}"
                     )
                     traceback.print_exc()
                     continue
 
                 # ------------------- Save -------------------
-                out_dir = save_dir / fault_label / run_folder.name
+                out_dir = save_dir / fault_folder.name / run_folder.name
                 out_dir.mkdir(parents=True, exist_ok=True)
                 try:
-                    minute_metrics.to_csv(out_dir / "minute_metrics.csv")
-                    minute_logs.to_csv(out_dir / "minute_logs.csv")
-                    minute_trace.to_csv(out_dir / "minute_trace.csv")
-                    if normal_samples:
-                        with open(out_dir / "normal.pkl", "wb") as f:
-                            pickle.dump(normal_samples, f)
-                    if abnormal_samples:
-                        with open(out_dir / "abnormal.pkl", "wb") as f:
-                            pickle.dump(abnormal_samples, f)
+                    if graph_samples:
+                        with open(out_dir / "sequence.pkl", "wb") as f:
+                            pickle.dump(graph_samples, f)
                     print(
-                        f"✅ {fault_label}/{run_folder.name}: "
-                        f"{len(normal_samples)} normal, {len(abnormal_samples)} abnormal → {out_dir}"
+                        f"✅ {fault_folder.name}/{run_folder.name}: "
+                        f"{len(graph_samples)} Samples"
                     )
                 except Exception as e:
                     print(f"❌ Saving failed for {run_folder}: {e}")
