@@ -163,14 +163,14 @@ def extract_graph_samples(
                     )
 
                     # ------------------- Normalize -------------------
-                    normal_mask = fused.index < inject_time
-                    mu = (fused.loc[normal_mask] if normal_mask.any() else fused).mean()
-                    sigma = (
-                        (fused.loc[normal_mask] if normal_mask.any() else fused)
-                        .std(ddof=0)
-                        .replace(0, 1e-8)
-                    )
-                    fused = ((fused - mu) / sigma).clip(-10, 10)
+                    # normal_mask = fused.index < inject_time
+                    # mu = (fused.loc[normal_mask] if normal_mask.any() else fused).mean()
+                    # sigma = (
+                    #     (fused.loc[normal_mask] if normal_mask.any() else fused)
+                    #     .std(ddof=0)
+                    #     .replace(0, 1e-8)
+                    # )
+                    # fused = ((fused - mu) / sigma).clip(-10, 10)
 
                     # ------------------- Build node features -------------------
                     node_feature_dict = {}

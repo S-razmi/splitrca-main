@@ -26,12 +26,7 @@ def prep_metrics(metrics_df: pd.DataFrame):
         metrics_df["datetime"] = pd.to_datetime(metrics_df["time"], errors="coerce")
 
     # Set datetime as index and resample
-    metrics_1min = (
-        metrics_df.set_index("datetime")
-        .resample("1min")
-        .nearest()
-        .interpolate(method="nearest", limit_direction="both")
-    )
+    metrics_1min = metrics_df.set_index("datetime").resample("1min").ffill()
     return metrics_1min
 
 
