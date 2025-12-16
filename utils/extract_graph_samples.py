@@ -114,6 +114,7 @@ def extract_graph_samples(
                     metrics_features = set(feature_union)
 
                     nodes = sorted(trace_nodes | logs_nodes | metrics_nodes)
+                    print(f"{run_folder} {fault_folder}, {len(nodes)}")
                     features = trace_features | metrics_features
                     node_idx = {n: i for i, n in enumerate(nodes)}
 
