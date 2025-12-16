@@ -103,7 +103,11 @@ def extract_graph_samples(
 
                     trace_nodes = {c.split("_")[0] for c in minute_trace.columns}
                     logs_nodes = set(logs_df["container_name"])
-                    metrics_nodes = {c.split("_")[0] for c in minute_metrics.columns}
+                    metrics_nodes = {
+                        c.split("_")[0]
+                        for c in minute_metrics.columns
+                        if len(c.split("_")[0]) > 2
+                    }
 
                     trace_features = {c.split("_")[1] for c in minute_trace.columns}
                     # logs_features = {c.split("_")[1] for c in minute_logs.columns}
