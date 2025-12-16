@@ -6,6 +6,7 @@ from typing import Union
 from collections import defaultdict
 from torch.utils.data import Subset
 from sklearn.model_selection import train_test_split
+import torch
 
 
 def extract_service_name(feature_name: str):
@@ -155,3 +156,41 @@ def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
         Subset(ds, val_idx),
         Subset(ds, test_idx),
     )
+
+
+def normalize_dataset(train_ds, val_ds, test_ds):
+    features = []
+    for item in train_ds:
+        normal_samples = [g.x for g in item if g.y.item() == 0]
+        features.extend(normal_samples)
+    mean = torch.cat(features, dim=0).mean(dim=0)
+    std = torch.cat(features, dim=0).std(dim=0)
+    std[std == 0] = 1.0e-5
+    norm_train_ds = []
+    for item in train_ds:
+        normalized_item = []
+        for graph in item:
+            new_graph = graph.clone()
+            new_graph.x = (new_graph.x - mean) / std
+            new_graph.x = new_graph.x.clip(-10, 10)
+            normalized_item.append(new_graph)
+        norm_train_ds.append(normalized_item)
+    norm_val_ds = []
+    for item in val_ds:
+        normalized_item = []
+        for graph in item:
+            new_graph = graph.clone()
+            new_graph.x = (new_graph.x - mean) / std
+            new_graph.x = new_graph.x.clip(-10, 10)
+            normalized_item.append(new_graph)
+        norm_val_ds.append(normalized_item)
+    norm_test_ds = []
+    for item in test_ds:
+        normalized_item = []
+        for graph in item:
+            new_graph = graph.clone()
+            new_graph.x = (new_graph.x - mean) / std
+            new_graph.x = new_graph.x.clip(-10, 10)
+            normalized_item.append(new_graph)
+        norm_test_ds.append(normalized_item)
+    return norm_train_ds, norm_val_ds, norm_test_ds
