@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 from torch_geometric.data import Batch
 from copy import deepcopy
 from typing import Union
+from collections import defaultdict
+from torch.utils.data import Subset
+from sklearn.model_selection import train_test_split
 
 
 def extract_service_name(feature_name: str):
@@ -118,10 +121,6 @@ def convert_timestamp_column(
     )
     return df
 
-from collections import defaultdict
-from torch.utils.data import Subset
-import numpy as np
-from sklearn.model_selection import train_test_split
 
 def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
     # Group sample indices by fault type
@@ -148,8 +147,8 @@ def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
         return idxs
 
     train_idx = collect_indices(train_faults)
-    val_idx   = collect_indices(val_faults)
-    test_idx  = collect_indices(test_faults)
+    val_idx = collect_indices(val_faults)
+    test_idx = collect_indices(test_faults)
 
     return (
         Subset(ds, train_idx),
