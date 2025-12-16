@@ -29,11 +29,11 @@ class AttentionPooling(nn.Module):
 class GlobalFedRCA(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
-        # self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
+        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules
-        # self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
         self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
         self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
 
@@ -47,11 +47,11 @@ class LocalFedRCA(nn.Module):
         # =====================================================================
         # 1. SHARED LAYERS (Public)
         # =====================================================================
-        # self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
+        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules
-        # self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
         self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
 
         self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
@@ -67,7 +67,7 @@ class LocalFedRCA(nn.Module):
 
         # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
-    def get_sequence_embeddings1(self, snapshot_sequence):
+    def get_sequence1_embeddings(self, snapshot_sequence):
         """
         Extracts spatial embeddings for every graph in the sequence.
         Returns: [Nodes, T, Hidden]
@@ -75,7 +75,7 @@ class LocalFedRCA(nn.Module):
         node_embeds = []
         for data in snapshot_sequence:
             # GATv2 expects (x, edge_index)
-            h = F.elu(self.pub_gnn(data.x, data.edge_index))
+            h = F.elu(self.pub_gnn(data.x[:, :62], data.edge_index))
             node_embeds.append(h)
         node_embeds = torch.stack(node_embeds, dim=1)
         # T = node_embeds.size(1)
@@ -95,7 +95,7 @@ class LocalFedRCA(nn.Module):
         for data in snapshot_sequence:
             # IGNORE EDGES (data.edge_index) completely
             # Just project raw node features x
-            h = F.elu(self.pub_encoder(data.x))
+            h = F.elu(self.pub_encoder(data.x[:, :62]))
             node_embeds.append(h)
 
         return torch.stack(node_embeds, dim=1)
@@ -114,8 +114,8 @@ class LocalFedRCA(nn.Module):
 
         # 3. Forecast Next Step
         # We take the LAST hidden state as the predictor for T+1
-        z_nodes = gru_out[:, -1, :]  # [Nodes, Hidden]
-        # z_nodes, _ = self.pub_temp_pool(seq_embeddings)
+        # z_nodes = gru_out[:, -1, :]  # [Nodes, Hidden]
+        z_nodes, _ = self.pub_temp_pool(gru_out)
 
         # 4. Decode (Private)
         z_adapted = self.priv_adapter(z_nodes)
