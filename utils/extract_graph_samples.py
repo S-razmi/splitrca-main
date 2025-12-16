@@ -9,7 +9,7 @@ import traceback
 
 from preprocess.metrics import prep_metrics, find_feature_union
 from preprocess.traces import prep_trace, extract_trace_edges
-from preprocess.logs import prep_logs, compute_node_minute_log_embeddings
+from preprocess.logs import prep_logs
 from utils.data_loader import load_trace, load_logs, load_metrics
 from utils.misc import auto_convert_timestamp
 from configs import LOG_EMBEDDER_BATCH_SIZE
@@ -43,7 +43,9 @@ def extract_graph_samples(
         exp_phase = exp_folder.name.split("-")[0]
         system_id = exp_folder.name.split("-")[1]
         print(f"\n=== Processing {exp_folder.name} ===")
-
+        if "SS" in str(exp_folder) or "RE1" in str(exp_folder):
+            print(f"Path {exp_folder} Skipped!")
+            continue
         save_dir = Path(save_root) / exp_phase / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
 
@@ -52,9 +54,6 @@ def extract_graph_samples(
             root_cause = fault_folder.name.split("_")[0]
             fault_label = fault_folder.name.split("_")[1]
             for run_folder in sorted(fault_folder.iterdir()):
-                if "SS" in str(run_folder) or "RE1" in str(run_folder):
-                    print(f"Path {run_folder} Skipped!")
-                    continue
                 if not run_folder.is_dir():
                     continue
 
