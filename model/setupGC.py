@@ -10,7 +10,7 @@ from model.models import LocalFedRCA, GlobalFedRCA
 from model.server import Server
 from model.client import RCAClient, PrototypicalContrastiveLoss
 from utils.graph_dataset import GraphMinuteDataset
-from utils.misc import get_fault_grouped_splits, collate_sequence
+from utils.misc import get_fault_grouped_splits, collate_sequence, normalize_dataset
 
 warnings.filterwarnings("ignore")
 
@@ -44,7 +44,7 @@ def prepare_datasets(
         train_ds, val_ds, test_ds = get_fault_grouped_splits(
             dataset, seed=seed, test_fault_ratio=test_ratio, val_ratio=val_ratio
         )
-
+        train_ds, val_ds, test_ds = normalize_dataset(train_ds, val_ds, test_ds)
         train_loader = DataLoader(
             train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )
