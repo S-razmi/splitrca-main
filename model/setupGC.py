@@ -16,7 +16,15 @@ warnings.filterwarnings("ignore")
 
 
 def prepare_datasets(
-    data_dir, data_groups, batch_size=4, seed=42, test_ratio=0.2, val_ratio=0.2
+    data_dir,
+    data_groups,
+    batch_size=4,
+    seed=42,
+    test_ratio=0.2,
+    val_ratio=0.2,
+    use_logs=True,
+    use_traces=True,
+    use_metrics=True,
 ):
     splitedData = {}
     dataset_names = [
@@ -44,7 +52,9 @@ def prepare_datasets(
         train_ds, val_ds, test_ds = get_fault_grouped_splits(
             dataset, seed=seed, test_fault_ratio=test_ratio, val_ratio=val_ratio
         )
-        train_ds, val_ds, test_ds = normalize_dataset(train_ds, val_ds, test_ds)
+        train_ds, val_ds, test_ds = normalize_dataset(
+            train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics
+        )
         train_loader = DataLoader(
             train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
         )

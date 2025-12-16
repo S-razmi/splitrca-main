@@ -19,6 +19,9 @@ def process_fedrca(args):
         seed=args.seed,
         test_ratio=args.split_ratio,
         val_ratio=args.split_ratio,
+        use_logs=args.use_logs,
+        use_traces=args.use_traces,
+        use_metrics=args.use_metrics,
     )
 
     init_clients, init_server, init_idx_clients = setupGC.setup_devices(
@@ -44,7 +47,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=20, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=1000, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -52,7 +55,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
-    parser.add_argument("--hidden", type=int, default=4, help="Number of hidden units.")
+    parser.add_argument(
+        "--hidden", type=int, default=32, help="Number of hidden units."
+    )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
@@ -74,7 +79,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--recon_round",
         type=int,
-        default=20,
+        default=1000,
         help="reconstruction rounds",
     )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
@@ -104,16 +109,25 @@ if __name__ == "__main__":
         "--lambda_con", help="Contrastive Loss constant", type=float, default=1
     )
     parser.add_argument(
+        "--use_logs", help="include logs in input", type=bool, default=False
+    )
+    parser.add_argument(
+        "--use_metrics", help="include metrics in input", type=bool, default=True
+    )
+    parser.add_argument(
+        "--use_traces", help="include traces in input", type=bool, default=True
+    )
+    parser.add_argument(
         "--feature_mask_ratio",
         help="Making ratio for node features",
         type=float,
-        default=1,
+        default=0.5,
     )
     parser.add_argument(
         "--edge_dropout",
         help="Edge dropout ratio",
         type=float,
-        default=0.0,
+        default=0.2,
     )
     try:
         args = parser.parse_args()
