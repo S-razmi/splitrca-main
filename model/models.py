@@ -67,7 +67,7 @@ class LocalFedRCA(nn.Module):
 
         # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
-    def get_sequence1_embeddings(self, snapshot_sequence):
+    def get_sequence_embeddings(self, snapshot_sequence):
         """
         Extracts spatial embeddings for every graph in the sequence.
         Returns: [Nodes, T, Hidden]
@@ -75,7 +75,7 @@ class LocalFedRCA(nn.Module):
         node_embeds = []
         for data in snapshot_sequence:
             # GATv2 expects (x, edge_index)
-            h = F.elu(self.pub_gnn(data.x[:, :62], data.edge_index))
+            h = F.elu(self.pub_gnn(data.x, data.edge_index))
             node_embeds.append(h)
         node_embeds = torch.stack(node_embeds, dim=1)
         # T = node_embeds.size(1)
@@ -86,19 +86,19 @@ class LocalFedRCA(nn.Module):
         # Stack time dimension: [Nodes, T, Hidden]
         return node_embeds
 
-    def get_sequence_embeddings(self, snapshot_sequence):
-        """
-        Extracts embeddings without using graph edges.
-        Returns: [Nodes, T, Hidden]
-        """
-        node_embeds = []
-        for data in snapshot_sequence:
-            # IGNORE EDGES (data.edge_index) completely
-            # Just project raw node features x
-            h = F.elu(self.pub_encoder(data.x[:, :62]))
-            node_embeds.append(h)
+    # def get_sequence_embeddings(self, snapshot_sequence):
+    #     """
+    #     Extracts embeddings without using graph edges.
+    #     Returns: [Nodes, T, Hidden]
+    #     """
+    #     node_embeds = []
+    #     for data in snapshot_sequence:
+    #         # IGNORE EDGES (data.edge_index) completely
+    #         # Just project raw node features x
+    #         h = F.elu(self.pub_encoder(data.x))
+    #         node_embeds.append(h)
 
-        return torch.stack(node_embeds, dim=1)
+    #     return torch.stack(node_embeds, dim=1)
 
     def forward(self, snapshot_sequence):
         """
@@ -157,3 +157,47 @@ class LocalFedRCA(nn.Module):
         if fingerprint.dim() == 2:
             fingerprint = fingerprint.squeeze(0)
         return fingerprint
+
+
+class DummyModel(nn.Module):
+    def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
+        super().__init__()
+
+        # =====================================================================
+        # 1. SHARED LAYERS (Public)
+        # =====================================================================
+        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
+        self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+
+        # Attention Modules
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)  # Time
+        self.pub_spat_pool = AttentionPooling(hidden_dim, attn_dim=0)  # Space
+
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+        # =====================================================================
+        # 2. PRIVATE LAYERS (Local)
+        # =====================================================================
+        self.priv_adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.priv_recon_head = nn.Linear(hidden_dim, num_node_features)
+
+    def forward(self, snapshot_sequence):
+        """
+        TASK: Forecasting (Anomaly Detection)
+        Returns: Predicted Node Features for the NEXT timestep.
+        """
+        reconstruction = snapshot_sequence[-1].x
+
+        return reconstruction
+
+    def get_fingerprint(self, snapshot_sequence):
+        """
+        TASK: Fingerprinting (Fault Classification)
+        Returns: [1, Hidden] normalized vector representing the sequence.
+        """
+
+        # 5. Normalize (Critical for Contrastive Loss)
+        return torch.rand(self.hidden_dim)

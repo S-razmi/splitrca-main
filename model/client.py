@@ -136,14 +136,14 @@ class RCAClient:
                         normal_seq = seq_on_device[:t_i]
                         max_start = len(normal_seq) - window_size - 1
 
-                        # for start_idx in range(max_start):
-                        #     input_window = normal_seq[
-                        #         start_idx : start_idx + window_size
-                        #     ]
-                        #     target_graph = normal_seq[start_idx + window_size]
-                        for id in range(window_size, len(normal_seq) - 1):
-                            input_window = normal_seq[:id]
-                            target_graph = normal_seq[id]
+                        for start_idx in range(max_start):
+                            input_window = normal_seq[
+                                start_idx : start_idx + window_size
+                            ]
+                            target_graph = normal_seq[start_idx + window_size]
+                            # for id in range(window_size, len(normal_seq) - 1):
+                            # input_window = normal_seq[:id]
+                            # target_graph = normal_seq[id]
                             # --- Denoising: Create Masked Inputs (Safe Copy) ---
                             masked_window = []
                             for g in input_window:
@@ -173,11 +173,12 @@ class RCAClient:
 
                             # --- Loss (Recon + Orth) ---
                             # Compare prediction against CLEAN target
-                            loss = F.mse_loss(recon, target_graph.x[:, :62])
+                            loss = F.mse_loss(recon, target_graph.x)
                             # loss_orth = self.model.get_orthogonality_loss(z_pub, z_priv)
-
-                            loss.backward()
-                            self.optimizer.step()
+                            # if self.model.
+                            if self.args.model != "dummy":
+                                loss.backward()
+                                self.optimizer.step()
 
                             batch_loss_rec += loss.item()
                             batch_count += 1
@@ -282,46 +283,45 @@ class RCAClient:
                 calibration_errors = []
                 sample_count = 0
                 if len(seq) > self.args.window_size:
-                    # for start_idx in range(max_start):
-                    #     input_window = seq[
-                    #         start_idx : start_idx + self.args.window_size
-                    #     ]
-                    #     target_graph = seq[start_idx + self.args.window_size]
-                    #     true_is_anomaly = seq_labels[start_idx + self.args.window_size]
-                    for id in range(self.args.window_size, len(seq) - 1):
-                        input_window = seq[:id]
-                        target_graph = seq[id]
-                        true_is_anomaly = seq_labels[id]
+                    for start_idx in range(max_start):
+                        input_window = seq[
+                            start_idx : start_idx + self.args.window_size
+                        ]
+                        target_graph = seq[start_idx + self.args.window_size]
+                        true_is_anomaly = seq_labels[start_idx + self.args.window_size]
+                        # for id in range(self.args.window_size, len(seq) - 1):
+                        # input_window = seq[:id]
+                        # target_graph = seq[id]
+                        # true_is_anomaly = seq_labels[id]
                         # --- FORWARD ---
                         recon = self.model(input_window)
 
                         # --- LOSSES ---
-                        loss = F.mse_loss(
-                            recon, target_graph.x[:, :62], reduction="none"
+                        node_loss = F.mse_loss(
+                            recon, target_graph.x, reduction="none"
                         ).cpu()
 
-                        top_losses, top_index = torch.topk(loss, k=10, largest=True)
+                        top_losses, top_index = torch.topk(
+                            node_loss, k=10, largest=True
+                        )
 
-                        # loss = loss.mean().item()
+                        loss = node_loss.mean().item()
                         # --- LOGIC: CALIBRATION vs DETECTION ---
                         if threshold is None:
                             # PHASE 1: Blind Calibration (Assumes stream starts Normal)
                             calibration_errors.append(loss)
                             sample_count += 1
                             if sample_count >= calibration_samples:
-                                threshold = (
-                                    torch.stack(calibration_errors)
-                                    .mean(dim=2)
-                                    .max(dim=0)[0]
-                                ) * 1.5
-                                # thre
                                 # max_error = max(calibration_errors)
                                 # threshold = max_error * safety_margin
-                                # # print(f"  > Threshold Locked: {threshold:.6f}")
+                                threshold = (
+                                    np.median(calibration_errors) * safety_margin
+                                )
+                                # print(f"  > Threshold Locked: {threshold:.6f}")
                         else:
                             # PHASE 2: Detection
-                            # is_anomaly = 1 if loss > threshold else 0
-                            is_anomaly = loss.mean(dim=1) > threshold
+                            is_anomaly = 1 if loss > threshold else 0
+                            # is_anomaly = loss.mean(dim=1) > threshold
                             results["y_det_pred"].append(is_anomaly)
                             results["y_det_true"].append(true_is_anomaly)
                             # if is_anomaly == 1:
@@ -374,16 +374,13 @@ class RCAClient:
         acc_1 = 0
         acc_3 = 0
         acc_5 = 0
-        acc_10 = 0
         for id, rca in enumerate(results["rca_true"]):
             acc_1 += 1 if rca in results["rca_pred"][id][:1] else 0
             acc_3 += 1 if rca in results["rca_pred"][id][:3] else 0
             acc_5 += 1 if rca in results["rca_pred"][id][:5] else 0
-            # acc_10 += 1 if rca in results["rca_pred"][id][:10] else 0
         rca_acc_1 = acc_1 / len(results["rca_true"])
         rca_acc_3 = acc_3 / len(results["rca_true"])
         rca_acc_5 = acc_5 / len(results["rca_true"])
-        # rca_acc_10 = acc_10 / len(results["rca_true"])
         rca_avg = np.mean([rca_acc_1, rca_acc_3, rca_acc_5])
         # print(
         #     f"  > GAD: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | RCA ACC@3: {rca_acc:.4f} | Recon={avg_recon:.4f}"
