@@ -33,6 +33,12 @@ def process_fedrca(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
+        "--model",
+        choices=["dummy", "fedrca"],
+        default="fedrca",
+        help="Which model to use",
+    )
+    parser.add_argument(
         "--mode",
         choices=["preprocess", "train", "eval"],
         default="train",
@@ -56,7 +62,7 @@ if __name__ == "__main__":
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
-        "--hidden", type=int, default=32, help="Number of hidden units."
+        "--hidden", type=int, default=256, help="Number of hidden units."
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
@@ -91,7 +97,7 @@ if __name__ == "__main__":
         default="all",
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=5
+        "--window_size", help="Window size for historical graphs", type=int, default=7
     )
     parser.add_argument(
         "--temperature",
@@ -118,10 +124,13 @@ if __name__ == "__main__":
         "--use_traces", help="include traces in input", type=bool, default=True
     )
     parser.add_argument(
+        "--error_safety_margin", help="error safety margin", type=float, default=1.5
+    )
+    parser.add_argument(
         "--feature_mask_ratio",
         help="Making ratio for node features",
         type=float,
-        default=0.5,
+        default=0.4,
     )
     parser.add_argument(
         "--edge_dropout",
