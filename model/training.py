@@ -119,7 +119,9 @@ def run_env(
 
                 # B. Validation Reconstruction Loss
                 # We use a simple evaluate pass on validation set
-                eval_results = client.evaluate(loader_name="val")
+                eval_results = client.evaluate(
+                    loader_name="val", safety_margin=args.error_safety_margin
+                )
 
                 # Collect Data
                 metrics["ids"].append(client.id)
