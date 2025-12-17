@@ -6,7 +6,7 @@ import torch
 from torch_geometric.data import DataLoader
 from torch.utils.data import DataLoader
 
-from model.models import LocalFedRCA, GlobalFedRCA
+from model.models import LocalFedRCA, GlobalFedRCA, DummyModel
 from model.server import Server
 from model.client import RCAClient, PrototypicalContrastiveLoss
 from utils.graph_dataset import GraphMinuteDataset
@@ -90,10 +90,13 @@ def setup_devices(splitedData, args):
         contrastive_criterion = PrototypicalContrastiveLoss(
             temperature=args.temperature
         )
-        cmodel_gc = LocalFedRCA(
-            num_node_features,
-            args.hidden,
-        )
+        if args.model == "fedrca":
+            cmodel_gc = LocalFedRCA(
+                num_node_features,
+                args.hidden,
+            )
+        elif args.model == "dummy":
+            cmodel_gc = DummyModel(num_node_features, args.hidden)
         optimizer = torch.optim.Adam(cmodel_gc.parameters(), lr=args.lr)
         clients.append(
             RCAClient(
