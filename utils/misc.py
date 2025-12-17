@@ -177,7 +177,7 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
         for graph in item:
             new_graph = graph.clone()
             new_graph.x = (new_graph.x[:, indices[0] : indices[1]] - mean) / std
-            new_graph.x = new_graph.x.clip(-10, 10)
+            # new_graph.x = new_graph.x.clip(-10, 10)
             normalized_item.append(new_graph)
         norm_train_ds.append(normalized_item)
     norm_val_ds = []
@@ -186,7 +186,7 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
         for graph in item:
             new_graph = graph.clone()
             new_graph.x = (new_graph.x[:, indices[0] : indices[1]] - mean) / std
-            new_graph.x = new_graph.x.clip(-10, 10)
+            # new_graph.x = new_graph.x.clip(-10, 10)
             normalized_item.append(new_graph)
         norm_val_ds.append(normalized_item)
     norm_test_ds = []
@@ -195,7 +195,7 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
         for graph in item:
             new_graph = graph.clone()
             new_graph.x = (new_graph.x[:, indices[0] : indices[1]] - mean) / std
-            new_graph.x = new_graph.x.clip(-10, 10)
+            # new_graph.x = new_graph.x.clip(-10, 10)
             normalized_item.append(new_graph)
         norm_test_ds.append(normalized_item)
     return norm_train_ds, norm_val_ds, norm_test_ds
