@@ -156,10 +156,4 @@ if __name__ == "__main__":
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
-    if args.mode == "preprocess":
-        extract_graph_samples(data_root=args.datapath, save_root=args.processed_dir)
-    elif args.mode == "train":
-        process_fedrca(args)
-    else:
-        # run_eval()
-        pass
+    process_fedrca(args)
