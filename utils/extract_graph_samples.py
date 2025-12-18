@@ -184,7 +184,14 @@ def extract_graph_samples(
                     #     .replace(0, 1e-8)
                     # )
                     # fused = ((fused - mu) / sigma).clip(-10, 10)
-
+                    if "TT" in str(exp_folder):
+                        logs_df["message_norm"] = logs_df["message"].apply(
+                            tt_normalizer
+                        )
+                    else:
+                        logs_df["message_norm"] = logs_df["message"].apply(
+                            ss_ob_normalizer
+                        )
                     minute_logs = prep_drain_features(nodes, logs_df, template_miner)
 
                     # ------------------- Build node features -------------------
