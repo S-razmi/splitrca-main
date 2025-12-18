@@ -10,9 +10,12 @@ import traceback
 from preprocess.metrics import prep_metrics, find_feature_union
 from preprocess.traces import prep_trace, extract_trace_edges
 from preprocess.logs import prep_logs
+from preprocess.drain import prep_drain_features
+from preprocess.drain import TemplateExtractor
 from utils.data_loader import load_trace, load_logs, load_metrics
 from utils.misc import auto_convert_timestamp
 from configs import LOG_EMBEDDER_BATCH_SIZE
+from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
 
 
 def extract_graph_samples(
@@ -48,8 +51,38 @@ def extract_graph_samples(
             continue
         save_dir = Path(save_root) / exp_phase / exp_folder.name
         save_dir.mkdir(parents=True, exist_ok=True)
-
+        template_miner = TemplateExtractor()
         fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
+        for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
+            root_cause = fault_folder.name.split("_")[0]
+            fault_label = fault_folder.name.split("_")[1]
+            for run_folder in sorted(fault_folder.iterdir()):
+                if not run_folder.is_dir():
+                    continue
+
+                inject_path = run_folder / "inject_time.txt"
+                if not inject_path.exists():
+                    print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
+                    continue
+
+                try:
+                    inject_time = float(open(inject_path).read().strip())
+                    inject_time = auto_convert_timestamp(inject_time)
+                except Exception as e:
+                    print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
+                    continue
+                try:
+                    logs_df = load_logs(dataset_name=run_folder)
+                except Exception as e:
+                    print(f"⚠️ Failed to load logs in {run_folder}: {e}")
+
+                if "TT" in str(exp_folder):
+                    logs_df["message_norm"] = logs_df["message"].apply(tt_normalizer)
+                else:
+                    logs_df["message_norm"] = logs_df["message"].apply(ss_ob_normalizer)
+
+                _ = logs_df["message_norm"].apply(template_miner.extract_template_id)
+
         for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
             root_cause = fault_folder.name.split("_")[0]
             fault_label = fault_folder.name.split("_")[1]
@@ -152,17 +185,7 @@ def extract_graph_samples(
                     # )
                     # fused = ((fused - mu) / sigma).clip(-10, 10)
 
-                    minute_logs = (
-                        prep_logs(
-                            nodes=nodes,
-                            minutes=fused.index,
-                            log_df=logs_df,
-                            batch_size=LOG_EMBEDDER_BATCH_SIZE,
-                            system_id=system_id,
-                        )
-                        if not logs_df.empty
-                        else pd.DataFrame()
-                    )
+                    minute_logs = prep_drain_features(nodes, logs_df, template_miner)
 
                     # ------------------- Build node features -------------------
                     node_feature_dict = {}

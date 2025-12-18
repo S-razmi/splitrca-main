@@ -6,111 +6,14 @@ from tqdm import tqdm
 from transformers import AutoTokenizer, AutoModel
 import warnings
 
+from drain3 import TemplateMiner
+from drain3.template_miner_config import TemplateMinerConfig
+from collections import defaultdict, Counter
+from scipy.stats import entropy
+
 warnings.filterwarnings("ignore")
 
 
-# ------------------------------------------------------------
-# 1. Stateless Normalizer (Vectorized where possible)
-# ------------------------------------------------------------
-
-
-class StatelessNormalizer:
-    """
-    Stateless, regex-based normalizer with abstract service tags.
-    Preserves discriminative tokens (HTTP codes, log levels) and
-    masks volatile fields (timestamps, UUIDs, IPs, JSON numbers, etc.).
-    """
-
-    def __init__(self, system_id: str):
-        # Shared lexical masks
-        self.patterns = [
-            (r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?", "<TIME>"),
-            (r"\b\d{2}:\d{2}(:\d{2})?\b", "<TIME>"),
-            (r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<IP>"),
-            (r"ip-\d+-\d+-\d+-\d+(?:\.[A-Za-z0-9\.\-]+)?", "<HOST>"),
-            (r"\b[0-9a-fA-F]{8,}\b", "<HEX>"),
-            (r"https?://[^\s]+", "<URL>"),
-            (r"(/[\w\.-]+)+", "<PATH>"),
-        ]
-        self.compiled = [(re.compile(p), r) for p, r in self.patterns]
-
-        # System-specific service list → abstract tags
-        if system_id == "SS":  # SockShop
-            services = ["front-end", "user", "catalogue", "payment"]
-        elif system_id == "TT":  # TrainTicket
-            services = [
-                "ts-auth-service",
-                "ts-travel2-service",
-                "ts-basic-service",
-                "ts-route-service",
-                "ts-ui-dashboard",
-            ]
-        elif system_id == "OB":  # Online Boutique
-            services = [
-                "frontend",
-                "cartservice",
-                "currencyservice",
-                "productcatalogservice",
-            ]
-        else:
-            raise ValueError("system_id must be 'SS', 'OB' or 'TT'")
-
-        self.service_map = {
-            name: f"<SERVICE_{chr(65+i)}>" for i, name in enumerate(services)
-        }
-
-        # Famous HTTP codes to keep
-        self.http_codes = r"(200|201|202|204|301|302|304|400|401|403|404|408|409|429|500|501|502|503|504)"
-
-    # ---------------------------------------------------------------
-    def _mask_services(self, text: str) -> str:
-        for name, tag in self.service_map.items():
-            text = re.sub(rf"\b{re.escape(name)}\b", tag, text, flags=re.IGNORECASE)
-        return text
-
-    def normalize(self, text: str) -> str:
-        text = text.lower()
-
-        # 1️⃣ protect discriminative tokens (HTTP + log levels)
-        famous_codes = r"\b(200|201|202|204|301|302|304|400|401|403|404|408|409|429|500|501|502|503|504)\b"
-        text = re.sub(famous_codes, r"keep\1", text)
-        text = re.sub(
-            r"\b(info|error|warn|warning|debug|critical|fatal|trace)\b",
-            r"log\1",
-            text,
-        )
-
-        # 2️⃣ generic masking (time, URL, IP, path, etc.)
-        for pat, repl in self.compiled:
-            text = pat.sub(repl, text)
-
-        # 3️⃣ abstract service tags
-        text = self._mask_services(text)
-
-        # 4️⃣ quoted numeric strings → <NUM>
-        text = re.sub(r'"\s*-?\d+(?:\.\d+)?\s*"', '"<NUM>"', text)
-
-        # 5️⃣ durations and other numbers
-        text = re.sub(r"\b\d+(\.\d+)?(?=\s*ms\b)", "<NUM>", text)
-        text = re.sub(r"\b\d+\b", "<NUM>", text)
-
-        # 6️⃣ clean punctuation but keep tags
-        text = re.sub(r"(?!<[^>]+>)[^a-zA-Z0-9<> ]", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()
-
-        # 7️⃣ restore readable HTTP codes & log levels
-        text = re.sub(r"\bkeep(\d{3})\b", r"\1", text)
-        text = re.sub(r"\blog([a-z]+)\b", r"\1", text)
-
-        return text
-
-    def normalize_list(self, texts: list[str]) -> list[str]:
-        return [self.normalize(t) for t in texts]
-
-
-# ------------------------------------------------------------
-# 2. Batched BERT Embedder (GPU-optimized)
-# ------------------------------------------------------------
 class BatchedLogEmbedder:
     def __init__(
         self,
@@ -355,3 +258,130 @@ def compute_node_minute_log_embeddings(
                 final[n_idx, t_idx] = np.mean(emb_list, axis=0)
 
     return torch.from_numpy(final).float()
+
+
+def setup_drain():
+    config = TemplateMinerConfig()
+    config.load("drain3.ini", required=False)
+
+    # Important for generalization
+    config.drain_depth = 4
+    config.drain_sim_th = 0.4
+    config.max_children = 100
+    config.max_clusters = 10000
+
+    return TemplateMiner(config=config)
+
+
+def parse_log_line(line):
+    """
+    Very lightweight parser.
+    Adjust if your format differs.
+    """
+    parts = line.strip().split(" ", 4)
+    if len(parts) < 5:
+        return None
+
+    ts = f"{parts[0]} {parts[1]}"
+    level = parts[2]
+    service = parts[3]
+    message = parts[4]
+
+    return {
+        "timestamp": pd.to_datetime(ts),
+        "level": level,
+        "service": service,
+        "message": message,
+    }
+
+
+def drain_logs(log_lines, template_miner):
+    rows = []
+
+    for line in log_lines:
+        parsed = parse_log_line(line)
+        if not parsed:
+            continue
+
+        result = template_miner.add_log_message(parsed["message"])
+
+        rows.append(
+            {
+                "timestamp": parsed["timestamp"],
+                "service": parsed["service"],
+                "level": parsed["level"],
+                "template_id": result["cluster_id"],
+                "template": result["template_mined"],
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+def extract_log_features(df, window="1min", baseline_stats=None):
+    features = []
+
+    for (service, wstart), g in df.groupby(
+        ["service", pd.Grouper(key="timestamp", freq=window)]
+    ):
+        if len(g) == 0:
+            continue
+
+        template_counts = Counter(g["template_id"])
+        total_logs = sum(template_counts.values())
+
+        probs = np.array(list(template_counts.values())) / total_logs
+
+        feat = {
+            "service": service,
+            "window_start": wstart,
+            "log_volume": total_logs,
+            # Entropy of template distribution
+            "template_entropy": entropy(probs),
+            # Number of distinct templates
+            "num_templates": len(template_counts),
+            # New template ratio
+            "new_template_ratio": (
+                np.mean(
+                    [
+                        tid not in baseline_stats["templates_seen"]
+                        for tid in template_counts
+                    ]
+                )
+                if baseline_stats
+                else 0.0
+            ),
+        }
+
+        # Optional: KL divergence from baseline
+        if baseline_stats:
+            base_dist = baseline_stats["template_dist"]
+            cur_dist = defaultdict(float)
+
+            for tid, cnt in template_counts.items():
+                cur_dist[tid] = cnt / total_logs
+
+            # align distributions
+            p = []
+            q = []
+            for tid in base_dist:
+                p.append(cur_dist.get(tid, 1e-9))
+                q.append(base_dist[tid])
+
+            feat["kl_divergence"] = entropy(p, q)
+        else:
+            feat["kl_divergence"] = 0.0
+
+        features.append(feat)
+
+    return pd.DataFrame(features)
+
+
+def compute_baseline(df):
+    counts = Counter(df["template_id"])
+    total = sum(counts.values())
+
+    return {
+        "templates_seen": set(counts.keys()),
+        "template_dist": {tid: cnt / total for tid, cnt in counts.items()},
+    }
