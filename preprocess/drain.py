@@ -129,7 +129,7 @@ class TemplateExtractor:
     @staticmethod
     def setup_drain(drain_depth, drain_sim_th, max_children, max_cluster, config_path):
         config = TemplateMinerConfig()
-        persistence = FilePersistence(config_path)
+        # persistence = FilePersistence(config_path)
 
         # Important for generalization
         config.drain_depth = drain_depth
@@ -137,7 +137,7 @@ class TemplateExtractor:
         config.max_children = max_children
         config.max_clusters = max_cluster
 
-        return TemplateMiner(config=config, persistence_handler=persistence)
+        return TemplateMiner(config=config, persistence_handler=None)
 
     def extract_template_id(self, text):
         output = self.template_miner.add_log_message(text)
