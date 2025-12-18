@@ -51,10 +51,4 @@ if __name__ == "__main__":
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    outpath = os.path.join(args.outbase, "_".join(f"{n}" for n in args.data_group))
-    Path(outpath).mkdir(parents=True, exist_ok=True)
-    print(f"Output Path: {outpath}")
-    if args.repeat is not None:
-        Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
-
     extract_graph_samples(data_root=args.datapath, save_root=args.processed_dir)

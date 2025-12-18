@@ -38,12 +38,12 @@ if __name__ == "__main__":
         default="fedrca",
         help="Which model to use",
     )
-    parser.add_argument(
-        "--mode",
-        choices=["preprocess", "train", "eval"],
-        default="train",
-        help="Which stage to run: preprocess | train | eval",
-    )
+    # parser.add_argument(
+    #     "--mode",
+    #     choices=["preprocess", "train", "eval"],
+    #     default="train",
+    #     help="Which stage to run: preprocess | train | eval",
+    # )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
     parser.add_argument(
         "--enable_fl",
