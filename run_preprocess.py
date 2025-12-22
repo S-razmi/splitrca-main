@@ -4,7 +4,7 @@ import random
 import numpy as np
 import torch
 from pathlib import Path
-from utils.extract_graph_samples import extract_graph_samples
+from utils.extract_graph_samples import extract_graph_samples, drain_logs
 
 
 if __name__ == "__main__":
@@ -51,4 +51,5 @@ if __name__ == "__main__":
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    extract_graph_samples(data_root=args.datapath, save_root=args.processed_dir)
+    drain_logs(data_root=args.datapath, save_root=args.processed_dir)
+    # extract_graph_samples(data_root=args.datapath, save_root=args.processed_dir)
