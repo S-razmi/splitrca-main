@@ -101,7 +101,6 @@ def extract_graph_samples(
     logsts_path: Path=None,
     metrics_path: Path=None,
     traces_path: Path=None,
-    delta_minutes: int = 0,
     save: bool = False,
 ):
     """
@@ -176,11 +175,14 @@ def extract_graph_samples(
         # logs_features = {c.split("_")[1] for c in minute_logs.columns}
         metrics_features = set(feature_union)
         if system_id == "TT":
-            nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in TT_BUSINESS_SERVICES])
+            service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in TT_BUSINESS_SERVICES])
+            non_service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] not in TT_BUSINESS_SERVICES])
         elif system_id == "SS":
-            nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in SS_BUSINESS_SERVICES])
+            service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in SS_BUSINESS_SERVICES])
+            non_service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] not in SS_BUSINESS_SERVICES])
         elif system_id == "OB":
-            nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in OB_BUSINESS_SERVICES])
+            service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in OB_BUSINESS_SERVICES])
+            non_service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] not in OB_BUSINESS_SERVICES])
 
         features = trace_features | metrics_features
 
@@ -210,11 +212,11 @@ def extract_graph_samples(
             .fillna(0.0)
         )
 
-        minute_logs = prep_drain_features(nodes, fused.index,logs_df)
+        minute_logs = prep_drain_features(service_nodes, fused.index,logs_df)
 
         # ------------------- Build node features -------------------
         # node_feature_dict = {}
-        nodes_list = sorted(list(nodes))
+        nodes_list = sorted(list(service_nodes))
         node_idx = {n: i for i, n in enumerate(nodes_list)} # Update node_idx to match sorted list
         
         # Pre-compute (Time, Nodes, Features) array
@@ -242,7 +244,7 @@ def extract_graph_samples(
                 ts_unix = minute.timestamp()
                 label = (
                     0
-                    if ts_unix < inject_time.timestamp() - 60 * delta_minutes
+                    if ts_unix < inject_time.timestamp()
                     else 1
                 )
                 edges = edges_by_minute.get(minute, [])

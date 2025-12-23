@@ -58,7 +58,6 @@ class GraphMinuteDataset(InMemoryDataset):
                 else:
                     sequence = extract_graph_samples(
                         fault_folder=path,
-                        delta_minutes=0,
                         save=True,
                         save_root=root,
                     )
