@@ -22,6 +22,7 @@ def process_fedrca(args):
         use_logs=args.use_logs,
         use_traces=args.use_traces,
         use_metrics=args.use_metrics,
+        from_cache=args.from_cache,
     )
 
     init_clients, init_server, init_idx_clients = setupGC.setup_devices(
@@ -115,7 +116,7 @@ if __name__ == "__main__":
         "--lambda_con", help="Contrastive Loss constant", type=float, default=1
     )
     parser.add_argument(
-        "--use_logs", help="include logs in input", type=bool, default=False
+        "--use_logs", help="include logs in input", type=bool, default=True
     )
     parser.add_argument(
         "--use_metrics", help="include metrics in input", type=bool, default=True
@@ -125,6 +126,10 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--error_safety_margin", help="error safety margin", type=float, default=1.5
+    )
+
+    parser.add_argument(
+        "--from_cache", help="use cached data", type=bool, default=True
     )
     parser.add_argument(
         "--feature_mask_ratio",

@@ -14,9 +14,9 @@ from preprocess.drain import prep_drain_features
 from preprocess.drain import TemplateExtractor
 from utils.data_loader import load_trace, load_logs, load_metrics
 from utils.misc import auto_convert_timestamp
-from configs import LOG_EMBEDDER_BATCH_SIZE
+from utils.service_names import *
 from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
-
+from utils.misc import get_processed_path
 
 def drain_logs(
     data_root: Path,
@@ -38,8 +38,6 @@ def drain_logs(
     if not exp_folders:
         print(f"⚠️ No folders found for {exp} in {data_root}")
         return
-
-    feature_union = find_feature_union(exp_folders)
 
     for exp_folder in exp_folders:
         exp_phase = exp_folder.name.split("-")[0]
@@ -99,10 +97,12 @@ def drain_logs(
 
 
 def extract_graph_samples(
-    data_root: Path,
-    save_root: Path,
-    delta_minutes: int = 1,
-    experiment_phases: list = ["RE2", "RE3"],
+    fault_folder: Path,
+    logsts_path: Path=None,
+    metrics_path: Path=None,
+    traces_path: Path=None,
+    delta_minutes: int = 0,
+    save: bool = False,
 ):
     """
     Extract per-minute graph samples for RCAEval datasets and
@@ -110,254 +110,191 @@ def extract_graph_samples(
 
     Each run_folder is isolated: if one fails, processing continues.
     """
-    exp = [e.upper() for e in experiment_phases]
-    exp_folders = [
-        p
-        for p in data_root.iterdir()
-        if p.is_dir() and any(p.name.startswith(e) for e in exp)
-    ]
-    if not exp_folders:
-        print(f"⚠️ No folders found for {exp} in {data_root}")
+
+    exp_phase = fault_folder.parent.parent.name.split("-")[0]
+    system_id = fault_folder.parent.parent.name.split("-")[1]
+    feature_union = find_feature_union(fault_folder.parent.parent)
+
+    print(f"\n=== Processing {fault_folder} ===")
+    if "SS" in str(fault_folder) or "RE1" in str(fault_folder):
+        print(f"Path {fault_folder} Skipped!")
         return
 
-    feature_union = find_feature_union(exp_folders)
+    root_cause = fault_folder.parent.name.split("_")[0]
+    fault_label = fault_folder.parent.name.split("_")[1]
+    try:
+        if not fault_folder.is_dir():
+            raise Exception(f"{fault_folder} is not a directory")
 
-    for exp_folder in exp_folders:
-        exp_phase = exp_folder.name.split("-")[0]
-        system_id = exp_folder.name.split("-")[1]
-        print(f"\n=== Processing {exp_folder.name} ===")
-        if "SS" in str(exp_folder) or "RE1" in str(exp_folder):
-            print(f"Path {exp_folder} Skipped!")
-            continue
-        save_dir = Path(save_root) / exp_phase / exp_folder.name
-        save_dir.mkdir(parents=True, exist_ok=True)
-        fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
-        # for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
-        #     root_cause = fault_folder.name.split("_")[0]
-        #     fault_label = fault_folder.name.split("_")[1]
-        #     for run_folder in sorted(fault_folder.iterdir()):
-        #         if not run_folder.is_dir():
-        #             continue
+        inject_path = fault_folder / "inject_time.txt"
+        if not inject_path.exists():
+            raise Exception(f"{fault_folder} no inject_time.txt")
 
-        #         inject_path = run_folder / "inject_time.txt"
-        #         if not inject_path.exists():
-        #             print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
-        #             continue
+        try:
+            inject_time = float(open(inject_path).read().strip())
+            inject_time = auto_convert_timestamp(inject_time)
+        except Exception as e:
+            raise Exception(f"Invalid inject_time.txt in {fault_folder}: {e}")
 
-        #         try:
-        #             inject_time = float(open(inject_path).read().strip())
-        #             inject_time = auto_convert_timestamp(inject_time)
-        #         except Exception as e:
-        #             print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
-        #             continue
-        #         try:
-        #             logs_df = load_logs(dataset_name=run_folder)
-        #         except Exception as e:
-        #             print(f"⚠️ Failed to load logs in {run_folder}: {e}")
+        # ------------------- Load telemetry -------------------
+        try:
+            if metrics_path is None:
+                metrics_df = load_metrics(fault_folder)
+            else:
+                metrics_df = load_metrics(metrics_path)
+        except Exception as e:
+            raise Exception(f"Failed to load metrics in {fault_folder}: {e}")
 
-        #         if "TT" in str(exp_folder):
-        #             logs_df["message_norm"] = logs_df["message"].apply(tt_normalizer)
-        #         else:
-        #             logs_df["message_norm"] = logs_df["message"].apply(ss_ob_normalizer)
+        try:
+            if logsts_path is None:
+                logs_df = load_logs(dataset_name=fault_folder,file_name="logsts.csv")
+            else:
+                logs_df = load_logs(logsts_path,file_name="logsts.csv")
+        except Exception as e:
+            raise Exception(f"Failed to load logs in {fault_folder}: {e}")
 
-        #         _ = logs_df["message_norm"].apply(template_miner.extract_template_id)
+        try:
+            if traces_path is None:
+                trace_df = load_trace(fault_folder)
+            else:
+                trace_df = load_trace(traces_path)
+        except Exception as e:
+            raise Exception(f"Failed to load trace in {fault_folder}: {e}")
 
-        for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
-            root_cause = fault_folder.name.split("_")[0]
-            fault_label = fault_folder.name.split("_")[1]
-            for run_folder in sorted(fault_folder.iterdir()):
-                template_miner = TemplateExtractor()
-                if not run_folder.is_dir():
-                    continue
+        # ------------------- Preprocess -------------------
+        minute_metrics = (
+            prep_metrics(metrics_df=metrics_df)
+            if not metrics_df.empty
+            else pd.DataFrame()
+        )
 
-                inject_path = run_folder / "inject_time.txt"
-                if not inject_path.exists():
-                    print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
-                    continue
+        minute_trace = (
+            prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
+        )
 
-                try:
-                    inject_time = float(open(inject_path).read().strip())
-                    inject_time = auto_convert_timestamp(inject_time)
-                except Exception as e:
-                    print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
-                    continue
+        trace_features = {c.split("_")[1] for c in minute_trace.columns}
+        # logs_features = {c.split("_")[1] for c in minute_logs.columns}
+        metrics_features = set(feature_union)
+        if system_id == "TT":
+            nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in TT_BUSINESS_SERVICES])
+        elif system_id == "SS":
+            nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in SS_BUSINESS_SERVICES])
+        elif system_id == "OB":
+            nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in OB_BUSINESS_SERVICES])
 
-                try:
-                    # ------------------- Load telemetry -------------------
-                    try:
-                        metrics_df = load_metrics(run_folder)
-                    except Exception as e:
-                        print(f"⚠️ Failed to load metrics in {run_folder}: {e}")
-                        continue
+        features = trace_features | metrics_features
 
-                    try:
-                        logs_df = load_logs(dataset_name=run_folder)
-                    except Exception as e:
-                        print(f"⚠️ Failed to load logs in {run_folder}: {e}")
-                        continue
 
-                    try:
-                        trace_df = load_trace(run_folder)
-                    except Exception as e:
-                        print(f"⚠️ Failed to load trace in {run_folder}: {e}")
-                        continue
+        # ------------------- Build edges -------------------
+        edges_by_minute = {}
+        if not trace_df.empty:
+            try:
+                _, edges_by_minute = extract_trace_edges(trace_df)
+            except Exception as e:
+                print(f"⚠️ Edge extraction failed in {fault_folder}: {e}")  
 
-                    # ------------------- Preprocess -------------------
-                    minute_metrics = (
-                        prep_metrics(metrics_df=metrics_df)
-                        if not metrics_df.empty
-                        else pd.DataFrame()
-                    )
+        # ------------------- Fuse -------------------
+        dfs = [minute_metrics, minute_trace]
+        fused = (
+            reduce(
+                lambda left, right: pd.merge(
+                    left,
+                    right,
+                    left_index=True,
+                    right_index=True,
+                    how="outer",
+                ),
+                dfs,
+            )
+            .apply(pd.to_numeric, errors="coerce")
+            .fillna(0.0)
+        )
 
-                    minute_trace = (
-                        prep_trace(trace_df) if not trace_df.empty else pd.DataFrame()
-                    )
+        minute_logs = prep_drain_features(nodes, fused.index,logs_df)
 
-                    trace_nodes = {c.split("_")[0] for c in minute_trace.columns}
-                    logs_nodes = set(logs_df["container_name"])
-                    metrics_nodes = {
-                        c.split("_")[0]
-                        for c in minute_metrics.columns
-                        if len(c.split("_")[0]) > 2
-                    }
+        # ------------------- Build node features -------------------
+        # node_feature_dict = {}
+        nodes_list = sorted(list(nodes))
+        node_idx = {n: i for i, n in enumerate(nodes_list)} # Update node_idx to match sorted list
+        
+        # Pre-compute (Time, Nodes, Features) array
+        # First, ensure all DFs have same index and store them
+        node_dfs = []
+        for node in nodes_list:
+            cols = [f"{node}_{feat}" for feat in features]
+            df = (
+                fused.reindex(columns=cols)
+                .apply(pd.to_numeric, errors="coerce")
+                .fillna(0.0)
+                .astype(np.float32)
+            )
+            node_dfs.append(df)
+            
+        # Stack values: each df is (Time, Features). Result: (Time, Nodes, Features)
+        # We assume all DFs have the same index as 'fused'.
+        all_metric_features = np.stack([df.values for df in node_dfs], axis=1)
+        all_metric_features_tensor = torch.tensor(all_metric_features, dtype=torch.float)
+        minute_logs = minute_logs.permute(1,0,2)
+        total_features = torch.cat([all_metric_features_tensor, minute_logs], dim=2)
+        graph_samples = []
+        for min_idx, minute in enumerate(fused.index):
+            try:
+                ts_unix = minute.timestamp()
+                label = (
+                    0
+                    if ts_unix < inject_time.timestamp() - 60 * delta_minutes
+                    else 1
+                )
+                edges = edges_by_minute.get(minute, [])
+                
+                # Fast slicing instead of slow pandas lookup
+                node_features = total_features[min_idx]
 
-                    trace_features = {c.split("_")[1] for c in minute_trace.columns}
-                    # logs_features = {c.split("_")[1] for c in minute_logs.columns}
-                    metrics_features = set(feature_union)
-
-                    nodes = sorted(trace_nodes | logs_nodes | metrics_nodes)
-                    print(f"{run_folder} {fault_folder}, {len(nodes)}")
-                    features = trace_features | metrics_features
-                    node_idx = {n: i for i, n in enumerate(nodes)}
-
-                    # ------------------- Build edges -------------------
-                    edges_by_minute = {}
-                    if not trace_df.empty:
-                        try:
-                            _, edges_by_minute = extract_trace_edges(trace_df)
-                        except Exception as e:
-                            print(f"⚠️ Edge extraction failed in {run_folder}: {e}")
-
-                    # ------------------- Fuse -------------------
-                    dfs = [minute_metrics, minute_trace]
-                    fused = (
-                        reduce(
-                            lambda left, right: pd.merge(
-                                left,
-                                right,
-                                left_index=True,
-                                right_index=True,
-                                how="outer",
-                            ),
-                            dfs,
-                        )
-                        .apply(pd.to_numeric, errors="coerce")
-                        .fillna(0.0)
-                    )
-
-                    # ------------------- Normalize -------------------
-                    # normal_mask = fused.index < inject_time
-                    # mu = (fused.loc[normal_mask] if normal_mask.any() else fused).mean()
-                    # sigma = (
-                    #     (fused.loc[normal_mask] if normal_mask.any() else fused)
-                    #     .std(ddof=0)
-                    #     .replace(0, 1e-8)
-                    # )
-                    # fused = ((fused - mu) / sigma).clip(-10, 10)
-                    if "TT" in str(exp_folder):
-                        logs_df["message_norm"] = logs_df["message"].apply(
-                            tt_normalizer
-                        )
-                    else:
-                        logs_df["message_norm"] = logs_df["message"].apply(
-                            ss_ob_normalizer
-                        )
-                    minute_logs = prep_drain_features(nodes, logs_df, template_miner)
-
-                    # ------------------- Build node features -------------------
-                    node_feature_dict = {}
-                    for node in nodes:
-                        cols = [f"{node}_{feat}" for feat in features]
-                        df = (
-                            fused.reindex(columns=cols)
-                            .apply(pd.to_numeric, errors="coerce")
-                            .fillna(0.0)
-                        )
-                        node_feature_dict[node] = df
-
-                    graph_samples = []
-                    for min_idx, minute in enumerate(fused.index):
-                        try:
-                            ts_unix = minute.timestamp()
-                            label = (
-                                0
-                                if ts_unix
-                                < inject_time.timestamp() - 60 * delta_minutes
-                                else 1
-                            )
-                            edges = edges_by_minute.get(minute, [])
-                            metric_feat = torch.tensor(
-                                np.array(
-                                    [
-                                        node_feature_dict[node].loc[minute].to_list()
-                                        for node in nodes
-                                    ]
-                                ),
-                                dtype=torch.float,
-                            )
-
-                            log_feat = minute_logs[:, min_idx, :].squeeze(axis=1)
-
-                            node_features = torch.cat((metric_feat, log_feat), dim=1)
-                            edge_index = (
-                                torch.tensor(
-                                    [
-                                        [node_idx[e[0]], node_idx[e[1]]]
-                                        for e in edges
-                                        if e[0] in node_idx and e[1] in node_idx
-                                    ],
-                                    dtype=torch.long,
-                                ).T
-                                if edges
-                                else torch.empty((2, 0), dtype=torch.long)
-                            )
-                            sample = {
-                                "x": node_features,
-                                "edge_index": edge_index,
-                                "label": label,
-                                "timestamp": minute,
-                                "root_cause": root_cause,
-                                "fault_type": fault_label,
-                                "experiment": exp_folder.name,
-                                "run": run_folder.name,
-                                "node_names": list(nodes),
-                            }
-                            graph_samples.append(sample)
-                        except Exception as e:
-                            print(
-                                f"⚠️ Error building sample at {minute} in {run_folder}: {e}"
-                            )
-                            continue
-
-                except Exception as e:
+                edge_index = (
+                    torch.tensor(
+                        [
+                            [node_idx[e[0]], node_idx[e[1]]]
+                            for e in edges
+                            if e[0] in node_idx and e[1] in node_idx
+                        ],
+                        dtype=torch.long,
+                    ).T
+                    if edges
+                    else torch.empty((2, 0), dtype=torch.long)
+                )
+                sample = {
+                    "x": node_features,
+                    "edge_index": edge_index,
+                    "label": label,
+                    "timestamp": minute,
+                    "root_cause": root_cause,
+                    "fault_type": fault_label,
+                    "experiment": fault_folder.parent.name,
+                    "run": fault_folder.name,
+                    "node_names": list(nodes_list),
+                }
+                graph_samples.append(sample)
+            except Exception as e:
+                raise Exception(
+                    f"Error building sample at {minute} in {fault_folder}: {e}"
+                )
+        # ------------------- Save -------------------
+        if save:
+            try:
+                if graph_samples:
+                    save_folder = get_processed_path(fault_folder,"processed_data")
+                    with open(save_folder / "sequence.pkl", "wb") as f:
+                        pickle.dump(graph_samples, f)
                     print(
-                        f"❌ {exp_folder.name}/{fault_folder.name}/{run_folder.name} failed:\n{e}"
-                    )
-                    traceback.print_exc()
-                    continue
-
-                # ------------------- Save -------------------
-                out_dir = save_dir / fault_folder.name / run_folder.name
-                out_dir.mkdir(parents=True, exist_ok=True)
-                try:
-                    if graph_samples:
-                        with open(out_dir / "sequence.pkl", "wb") as f:
-                            pickle.dump(graph_samples, f)
-                    print(
-                        f"✅ {fault_folder.name}/{run_folder.name}: "
+                        f"✅ Saved {save_folder}: "
                         f"{len(graph_samples)} Samples"
                     )
-                except Exception as e:
-                    print(f"❌ Saving failed for {run_folder}: {e}")
-                    traceback.print_exc()
-                    continue
+            except Exception as e:
+                raise Exception(f"Saving failed for {save_folder}: {e}")
+        return graph_samples
+
+    except Exception as e:
+        raise Exception(
+            f"❌ Failed to extract graph samples for {fault_folder}:\n{e}"
+        )
+

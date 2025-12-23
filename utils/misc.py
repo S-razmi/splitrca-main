@@ -7,7 +7,7 @@ from collections import defaultdict
 from torch.utils.data import Subset
 from sklearn.model_selection import train_test_split
 import torch
-
+from pathlib import Path
 
 def extract_service_name(feature_name: str):
     """
@@ -161,7 +161,7 @@ def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
 def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
     features = []
     start_index = 0 if use_traces else 4
-    end_index = -1 if use_logs else 62
+    end_index = -1 if use_logs else -3
     indices = (start_index, end_index)
     for item in train_ds:
         normal_samples = [
@@ -199,3 +199,37 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
             normalized_item.append(new_graph)
         norm_test_ds.append(normalized_item)
     return norm_train_ds, norm_val_ds, norm_test_ds
+
+
+def get_processed_path(original_path: Union[str, Path], processed_root: Union[str, Path]):
+    """
+    Finds the equivalent folder of the original data folder in the processed_data folder.
+    
+    Example:
+    data/RE2-TT/fault_type/run_id -> processed_data/RE2/RE2-TT/fault_type/run_id
+    """
+    original_path = Path(original_path)
+    processed_root = Path(processed_root)
+
+    # The experiment folder is expected to be in the format PHASE-SYSTEM (e.g., RE2-TT)
+    # We need to find which part of the path is the experiment folder.
+    # We'll search backwards from the run folder.
+    
+    parts = original_path.parts
+    exp_idx = -1
+    for i, part in enumerate(parts):
+        if "-" in part and any(p in part for p in ["RE", "SS"]):
+            exp_idx = i
+            break
+            
+    if exp_idx == -1:
+        # Fallback to simple relative path if structure is unexpected
+        return processed_root / original_path.name
+
+    experiment_name = parts[exp_idx]
+    phase = experiment_name.split("-")[0]
+    
+    # Path from experiment folder onwards
+    sub_path = Path(*parts[exp_idx:])
+    
+    return processed_root / phase / sub_path

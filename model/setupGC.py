@@ -10,7 +10,12 @@ from model.models import LocalFedRCA, GlobalFedRCA, DummyModel
 from model.server import Server
 from model.client import RCAClient, PrototypicalContrastiveLoss
 from utils.graph_dataset import GraphMinuteDataset
-from utils.misc import get_fault_grouped_splits, collate_sequence, normalize_dataset
+from utils.extract_graph_samples import extract_graph_samples
+from utils.misc import (
+    get_fault_grouped_splits,
+    collate_sequence,
+    normalize_dataset,
+)
 
 warnings.filterwarnings("ignore")
 
@@ -25,6 +30,7 @@ def prepare_datasets(
     use_logs=True,
     use_traces=True,
     use_metrics=True,
+    from_cache=False,
 ):
     splitedData = {}
     dataset_names = [
@@ -47,7 +53,8 @@ def prepare_datasets(
             continue
         # fault_dirs = [p for p in Path(testbed_name).iterdir() if p.is_dir()]
         # print(f"\n📂 Reading testbed {testbed_name} — found {len(fault_dirs)} faults")
-        dataset = GraphMinuteDataset(experiment_name)
+        
+        dataset = GraphMinuteDataset(experiment_name, from_cache=from_cache)
         # Split AFTER loading
         train_ds, val_ds, test_ds = get_fault_grouped_splits(
             dataset, seed=seed, test_fault_ratio=test_ratio, val_ratio=val_ratio
