@@ -74,8 +74,15 @@ class LocalFedRCA(nn.Module):
         """
         node_embeds = []
         for data in snapshot_sequence:
-            # GATv2 expects (x, edge_index)
-            h = F.elu(self.pub_gnn(data.x, data.edge_index))
+            # GATv2 expects (x, edge_index). 
+            # Check for empty edges using .numel() (len is always 2).
+            if data.edge_index.numel() == 0:
+                # If no edges, create self-loops: [[0, 1, ...], [0, 1, ...]]
+                num_nodes = data.x.size(0)
+                edge_index = torch.arange(num_nodes, device=data.x.device).repeat(2, 1)
+                h = F.elu(self.pub_gnn(data.x, edge_index))
+            else:
+                h = F.elu(self.pub_gnn(data.x, data.edge_index))
             node_embeds.append(h)
         node_embeds = torch.stack(node_embeds, dim=1)
         # T = node_embeds.size(1)
