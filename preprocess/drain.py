@@ -58,42 +58,39 @@ def extract_log_features(df, window="1min", baseline_stats=None):
     return pd.DataFrame(features)
 
 
-def prep_drain_features(
-    nodes,
-    logs_df,
-    template_miner,  # function that maps list[str] -> np.ndarray [B, D]
-):
+def prep_drain_features(nodes, minutes, logs_df):
+    """
+    Vectorized version of prep_drain_features.
+    """
     nodes = list(nodes)
-    logs_df["minute"] = logs_df["datetime"].dt.floor("min")
+    minutes = list(minutes)
 
-    minutes = list(logs_df["minute"].unique())
+    # Extract features using the existing function
+    features_df = extract_log_features(logs_df)
 
-    node_to_idx = {n: i for i, n in enumerate(nodes)}
-    minute_to_idx = {m: i for i, m in enumerate(minutes)}
+    if features_df.empty:
+        return torch.zeros((len(nodes), len(minutes), 0), dtype=torch.float32)
 
+    # Set index to match the target alignment (container, time)
+    features_df = features_df.set_index(["container", "window_start"])
+
+    # Create a MultiIndex of all (node, minute) combinations
+    full_index = pd.MultiIndex.from_product(
+        [nodes, minutes], names=["container", "window_start"]
+    )
+
+    # Reindex to align features with all nodes and minutes, filling missing values with 0
+    # This automatically handles filtering, alignment, and missing value imputation.
+    aligned_features = features_df.reindex(full_index, fill_value=0)
+
+    # Reshape from (N*T, F) to (N, T, F)
     num_nodes = len(nodes)
     num_minutes = len(minutes)
+    num_features = aligned_features.shape[1]
 
-    gb = logs_df.groupby(["minute", "container_name"])
-    grouped_items = list(gb.groups.items())
-
-    logs_df["template_id"] = logs_df["message_norm"].apply(
-        template_miner.extract_template_id
+    final = aligned_features.values.reshape(num_nodes, num_minutes, num_features).astype(
+        np.float32
     )
-    features = extract_log_features(logs_df)
-    features = features.set_index(["container", "window_start"])
-    final = np.zeros((num_nodes, num_minutes, features.shape[1]), dtype=np.float32)
-    for (minute, node), idx in grouped_items:
-        # Skip logs for nodes or minutes we don't care about
-        if minute not in minute_to_idx or node not in node_to_idx:
-            continue
-
-        values = features.loc[(node, minute)].to_list()
-
-        t_idx = minute_to_idx[minute]
-        n_idx = node_to_idx[node]
-
-        final[n_idx, t_idx, :] = values
 
     return torch.from_numpy(final).float()
 
