@@ -42,9 +42,12 @@ def extract_trace_edges(trace_df: pd.DataFrame):
 
     # Map parentSpanID -> parent service
     trace_df = trace_df.dropna(subset=["serviceName", "spanID", "parentSpanID"]).copy()
-    trace_df["caller"] = trace_df["parentSpanID"].map(
-        trace_df.set_index("spanID")["serviceName"]
-    )
+    
+    # Ensure spanID index is unique before mapping to avoid InvalidIndexError
+    span_to_service = trace_df.set_index("spanID")["serviceName"]
+    span_to_service = span_to_service[~span_to_service.index.duplicated(keep="first")]
+    
+    trace_df["caller"] = trace_df["parentSpanID"].map(span_to_service)
 
     # Keep only edges where parent exists and is different from child
     edges_df = trace_df[
