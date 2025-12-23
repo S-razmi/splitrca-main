@@ -31,7 +31,7 @@ def prep_metrics(metrics_df: pd.DataFrame):
     return metrics_1min
 
 
-def find_metrics_files(exp_folders: list) -> List[Path]:
+def find_metrics_files(exp_folder: list) -> List[Path]:
     """
     Find all metrics.csv files under specific experiment folders (RE1, RE2, RE3, etc.)
     defined by experiment_phases.
@@ -44,8 +44,7 @@ def find_metrics_files(exp_folders: list) -> List[Path]:
         List[Path]: paths to all metrics.csv files found in matching experiment folders
     """
     metrics_files = []
-    for folder in exp_folders:
-        metrics_files.extend([p for p in folder.rglob("metrics.csv") if p.is_file()])
+    metrics_files.extend([p for p in exp_folder.rglob("metrics.csv") if p.is_file()])
 
     return metrics_files
 
@@ -91,8 +90,7 @@ def find_feature_union(exp_folders: List):
     metrics_files = find_metrics_files(exp_folders)
     if not metrics_files:
         print(f"No metrics.csv files found", file=sys.stderr)
-        sys.exit(1)
-
+        return
     file2features = collect_file_features(metrics_files)
 
     union_set: Set[str] = set()
