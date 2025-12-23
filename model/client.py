@@ -281,6 +281,7 @@ class RCAClient:
                 max_start = len(seq) - self.args.window_size
                 threshold = external_threshold
                 calibration_errors = []
+                error_history = []
                 sample_count = 0
                 if len(seq) > self.args.window_size:
                     for start_idx in range(max_start):
@@ -300,9 +301,9 @@ class RCAClient:
                         node_loss = F.mse_loss(
                             recon, target_graph.x, reduction="none"
                         ).cpu()
-
+                        error_history.append(node_loss)
                         top_losses, top_index = torch.topk(
-                            node_loss, k=10, largest=True
+                            node_loss.mean(dim=1), k=10, largest=True
                         )
 
                         loss = node_loss.mean().item()
