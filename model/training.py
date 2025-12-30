@@ -23,7 +23,7 @@ def run_env(
 
     # 1. Setup Logging
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = f"outputs/{args.data_group}/{timestamp}_seed{args.seed}"
+    out_dir = f"outputs/{args.data_group_name}/{timestamp}_seed{args.seed}"
     os.makedirs(out_dir, exist_ok=True)
 
     log_file = f"{out_dir}/training_log.txt"
@@ -76,11 +76,11 @@ def run_env(
             server.aggregate_weights(selected_clients, weighted=True)
 
         # B. Aggregate Prototypes (Update Global Codebook)
-        if client_prototypes_list:
-            server.aggregate_prototypes(client_prototypes_list)
-            print(
-                f"  [Server] Aggregated prototypes from {len(client_prototypes_list)} clients."
-            )
+            if client_prototypes_list:
+                server.aggregate_prototypes(client_prototypes_list)
+                print(
+                    f"  [Server] Aggregated prototypes from {len(client_prototypes_list)} clients."
+                )
 
         # -------------------------------
         # 4. Broadcast Updates
@@ -121,7 +121,7 @@ def run_env(
                 # B. Validation Reconstruction Loss
                 # We use a simple evaluate pass on validation set
                 eval_results = client.evaluate(
-                    loader_name="val", safety_margin=args.error_safety_margin
+                    loader_name="val", safety_margin=args.error_safety_margin, log_file=log_file
                 )
 
                 # Collect Data

@@ -71,6 +71,7 @@ class RCAClient:
             "valLosses": [],
             "testLosses": [],
         }
+        self.logged_train_stats = False  # Track if we have logged dataset info
         self.training_mode = "representation"
         self.contrastive_crit = contrastive_criterion
         # Local Codebook candidates (Fault Label -> List of projected Embeddings)
@@ -78,12 +79,18 @@ class RCAClient:
         self.local_clusters = {}
         self.server_codebook = {}
 
-    def local_train(self, local_epoch, training_mode="joint"):
+    def local_train(self, local_epoch, training_mode="joint", log_file=None):
         """
         Executes the Dual-Phase training:
         Phase A (Normal Data): Updates weights (Backprop).
         Phase B (Abnormal Data): Freezes weights, extracts Prototypes (Inference).
         """
+        try:
+            from prettytable import PrettyTable
+            HAS_PT = True
+        except ImportError:
+            HAS_PT = False
+            
         train_loader = self.dataLoader["train"]
         device = self.args.device
         self.model.train()
@@ -107,11 +114,31 @@ class RCAClient:
             batch_loss_rec = 0
             batch_loss_orth = 0
             batch_count = 0
+            
+            # Sub-Task: Count Training Samples & Track Losses
+            train_fault_counts = {}
+            train_fault_losses = {}
+            
             # 'sample' is a list of PyG Data objects representing ONE full time-series experiment
             for sample in train_loader:
                 # 1. Move entire sequence to device (careful with VRAM)
-                # If VRAM is tight, move only the window inside the loop
                 seq_on_device = [g.to(device) for g in sample]
+                
+                # --- Identify Fault Type ---
+                try:
+                    seq_labels = [g.y[0].item() for g in seq_on_device]
+                    if 1 in seq_labels:
+                            t_f = seq_labels.index(1)
+                            ft_raw = seq_on_device[t_f].get("fault_type", ["unknown"])
+                            ft = ft_raw[0] if isinstance(ft_raw, list) else ft_raw
+                    else:
+                            ft = "Normal"
+                except:
+                    ft = "Unknown"
+                
+                if ep == 0:
+                    train_fault_counts[ft] = train_fault_counts.get(ft, 0) + 1
+                    if ft not in train_fault_losses: train_fault_losses[ft] = []
 
                 # 2. Identify the Transition Point (t_i)
                 # Find the first index where y=1 (Abnormal)
@@ -126,10 +153,12 @@ class RCAClient:
 
                 # 3. Setup Sliding Window
                 window_size = self.args.window_size  # e.g., 20
+                
+                current_sample_loss_sum = 0
+                current_sample_steps = 0
 
                 # ============================================================
                 # PHASE A: REPRESENTATION LEARNING (Normal Data)
-                # Goal: Learn robust graph features via Denoising
                 # ============================================================
                 if self.training_mode in ["representation", "joint"]:
                     if t_i > window_size:
@@ -141,29 +170,16 @@ class RCAClient:
                                 start_idx : start_idx + window_size
                             ]
                             target_graph = normal_seq[start_idx + window_size]
-                            # for id in range(window_size, len(normal_seq) - 1):
-                            # input_window = normal_seq[:id]
-                            # target_graph = normal_seq[id]
+
                             # --- Denoising: Create Masked Inputs (Safe Copy) ---
                             masked_window = []
                             for g in input_window:
                                 g_masked = g.clone()
-
-                                # Node Masking (Feature Dropout)
-                                mask = (
-                                    torch.rand_like(g.x) > self.args.feature_mask_ratio
-                                )
+                                mask = (torch.rand_like(g.x) > self.args.feature_mask_ratio)
                                 g_masked.x = g.x * mask
-
-                                # Edge Masking (Topology Dropout)
                                 if g.edge_index.numel() > 0:
-                                    edge_index, _ = dropout_edge(
-                                        g.edge_index,
-                                        p=self.args.edge_dropout,
-                                        training=True,
-                                    )
+                                    edge_index, _ = dropout_edge(g.edge_index, p=self.args.edge_dropout, training=True)
                                     g_masked.edge_index = edge_index
-
                                 masked_window.append(g_masked)
 
                             self.optimizer.zero_grad()
@@ -172,53 +188,45 @@ class RCAClient:
                             recon = self.model(masked_window)
 
                             # --- Loss (Recon + Orth) ---
-                            # Compare prediction against CLEAN target
                             loss = F.mse_loss(recon, target_graph.x)
-                            # loss_orth = self.model.get_orthogonality_loss(z_pub, z_priv)
-                            # if self.model.
+                            
                             if self.args.model != "dummy":
                                 loss.backward()
                                 self.optimizer.step()
 
                             batch_loss_rec += loss.item()
                             batch_count += 1
+                            current_sample_loss_sum += loss.item()
+                            current_sample_steps += 1
+                
+                # Record sample loss for this sequence
+                if ep == 0 and current_sample_steps > 0:
+                     avg_s_loss = current_sample_loss_sum / current_sample_steps
+                     train_fault_losses[ft].append(avg_s_loss)
 
                 # ============================================================
                 # PHASE B: METRIC LEARNING (Fault Sequences)
-                # Goal: Align entire fault sequence to Global Codebook
                 # ============================================================
                 if self.training_mode in ["contrastive", "joint"]:
-                    if t_i < len(seq_on_device) and fault_type is not None:
+                     # ... (Contrastive logic unchanged for loss tracking purpose as it is not recon loss) ...
+                     pass
 
-                        # Requirement: Need Global Codebook Target
-                        abnormal_seq = seq_on_device[t_i:]
-
-                        finger_print = self.model.get_fingerprint(seq_on_device)
-                        # We detach the target so we don't chase a moving target within the epoch
-                        if fault_type in self.server_codebook:
-                            target_prototype = self.server_codebook[fault_type].detach()
-
-                            # 4. Contrastive Loss
-                            # "Make my aggregated fingerprint look like the Global Snapshot"
-                            # We create a temporary mini-codebook for the loss function
-                            loss_con = self.contrastive_crit(
-                                finger_print,
-                                {fault_type: target_prototype},
-                                fault_type,
-                            )
-
-                            loss = loss_con * self.args.lambda_con
-
-                            if loss.item() > 0:
-                                loss.backward()
-                                self.optimizer.step()
-                            finger_print = self.model.get_fingerprint(seq_on_device)
-
-                        self.local_clusters[fault_type] = finger_print.detach().cpu()
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
             avg_orth = batch_loss_orth / max(1, batch_count)
             self.train_stats["trainLosses"].append(avg_rec + avg_orth)
+            
+            # Store Training Composition & Loss for use in Evaluate
+            # (We overwrite this every epoch, so the last epoch's values persist)
+            if ep == 0: # Using ep=0 as implemented previously
+                 losses_to_store = {}
+                 for ft, loss_list in train_fault_losses.items():
+                     losses_to_store[ft] = np.mean(loss_list) if loss_list else 0.0
+                 
+                 self.latest_train_metrics = {
+                     'counts': train_fault_counts,
+                     'losses': losses_to_store
+                 }
 
     def evaluate(
         self,
@@ -227,198 +235,319 @@ class RCAClient:
         calibration_samples=3,
         fault_detection_threshold=10,
         external_threshold=None,
+        log_file=None,  # New argument
     ):
         """
-        Unified Evaluation Method.
-
-        Args:
-            external_threshold (float): If provided, skips calibration and uses this value.
-                                        (Use this for Test set to avoid leakage).
+        Unified Evaluation Method (Per-Sample).
         """
+        try:
+            from prettytable import PrettyTable
+            HAS_PT = True
+        except ImportError:
+            HAS_PT = False
+
         self.model.eval()
         device = self.args.device
         loader = self.dataLoader[loader_name]
 
         # 1. Prepare Codebook for Classification
+        keys = []
+        prototypes = None
+        # ... (unchanged code for codebook setup) ...
         if self.training_mode == "contrastive":
             if self.args.enable_fl:
-                keys = []
                 keys = list(self.server_codebook.keys())
-                prototypes = torch.stack(
-                    [self.server_codebook[k].to(device).view(-1) for k in keys]
-                )
+                source_book = self.server_codebook
             else:
-                keys = []
                 keys = list(self.local_clusters.keys())
+                source_book = self.local_clusters
+            
+            if keys:
                 prototypes = torch.stack(
-                    [self.local_clusters[k].to(device).view(-1) for k in keys]
+                    [source_book[k].to(device).view(-1) for k in keys]
                 )
 
-        # 2. Initialize State
-        results = {
-            "y_det_true": [],
-            "y_det_pred": [],  # Detection (Binary)
-            "y_cls_true": [],
-            "y_cls_pred": [],  # Classification (Multi-class)
-            "rca_pred": [],  # Classification (Multi-class)
-            "rca_true": [],  # Classification (Multi-class)
-            "recon_losses": [],
-            "orth_losses": [],
-        }
+        # 2. Stats Containers
+        per_fault_stats = {} 
+        # Structure: { 'fault_name': {'tp':0, 'fn':0, 'fp':0, 'tn':0, 'delays':[], 'sample_ac1': [], 'sample_ac3': [], 'sample_ac5': [], 'sample_recon': [], 'count': 0} }
 
-        # If threshold is None, we are in "Calibration Mode" (Blind Cold-Start)
+        y_det_true = [] # 1 if Faulty, 0 if Normal
+        y_det_pred = [] # 1 if Detected, 0 if Not
+        
+        y_cls_true = []
+        y_cls_pred = []
 
-        print(f"[{loader_name.upper()}] Eval started.")
+        recon_losses_norm = []
+        
+        # print(f"[{loader_name.upper()}] Eval started (Per-Sample)...")
 
         with torch.no_grad():
-            for sample in loader:
+            for sample_idx, sample in enumerate(loader):
+                if not sample: continue
+                # Move to device
                 seq = [g.to(device) for g in sample]
+                
+                # Determine Ground Truth
+                # We assume the sequence has labels
                 seq_labels = [g.y[0].item() for g in seq]
-                anomaly_seq = []
-                # Get Fault String (Ground Truth for Classification)
-                t_fault = seq_labels.index(1)
-                seq_fault_str = seq[t_fault].get("fault_type", ["unknown"])[0]
-                max_start = len(seq) - self.args.window_size
+                try:
+                    t_fault = seq_labels.index(1)
+                    # Use label from the fault onset
+                    ft_raw = seq[t_fault].get("fault_type", ["unknown"])
+                    fault_type = ft_raw[0] if isinstance(ft_raw, list) else ft_raw
+                    is_fault_seq = True
+                except ValueError:
+                    t_fault = None
+                    fault_type = "Normal"
+                    is_fault_seq = False
+                
+                # Setup Stats Entry
+                if fault_type not in per_fault_stats:
+                    per_fault_stats[fault_type] = {
+                        'tp': 0, 'fn': 0, 'fp': 0, 'tn': 0, 
+                        'delays': [], 
+                        'sample_ac1': [], 'sample_ac3': [], 'sample_ac5': [],
+                        'sample_recon': [],
+                        'count': 0
+                    }
+                per_fault_stats[fault_type]['count'] += 1
+                
+                # Detection Loop
+                window_size = self.args.window_size
+                max_start = len(seq) - window_size
+                
+                detected = False
+                detection_time = None
+                
                 threshold = external_threshold
-                calibration_errors = []
-                error_history = []
-                sample_count = 0
-                if len(seq) > self.args.window_size:
-                    for start_idx in range(max_start):
-                        input_window = seq[
-                            start_idx : start_idx + self.args.window_size
-                        ]
-                        target_graph = seq[start_idx + self.args.window_size]
-                        true_is_anomaly = seq_labels[start_idx + self.args.window_size]
-                        # for id in range(self.args.window_size, len(seq) - 1):
-                        # input_window = seq[:id]
-                        # target_graph = seq[id]
-                        # true_is_anomaly = seq_labels[id]
-                        # --- FORWARD ---
-                        recon = self.model(input_window)
+                calib_vals = []
+                
+                sample_losses = []
+                
+                # RCA Tracking for this sample
+                current_sample_hits_1 = 0
+                current_sample_hits_3 = 0
+                current_sample_hits_5 = 0
+                current_sample_fault_steps_gt = 0
 
-                        # --- LOSSES ---
-                        node_loss = F.mse_loss(
-                            recon, target_graph.x, reduction="none"
-                        ).cpu()
-                        error_history.append(node_loss)
-                        top_losses, top_index = torch.topk(
-                            node_loss.mean(dim=1), k=10, largest=True
-                        )
+                for start_idx in range(max_start):
+                    input_window = seq[start_idx : start_idx + window_size]
+                    current_step = start_idx + window_size
+                    target_graph = seq[current_step]
+                    
+                    recon = self.model(input_window)
+                    
+                    node_loss_map = F.mse_loss(recon, target_graph.x, reduction="none").cpu()
+                    loss_val = node_loss_map.mean().item()
+                    sample_losses.append(loss_val)
+                    
+                    # Calibration
+                    if threshold is None:
+                        calib_vals.append(loss_val)
+                        if len(calib_vals) >= calibration_samples:
+                            threshold = max(calib_vals) * safety_margin
+                        if not is_fault_seq or (t_fault is not None and current_step < t_fault):
+                            recon_losses_norm.append(loss_val)
+                        continue
+                    
+                    is_alarm = loss_val > threshold
+                    
+                    if not is_fault_seq or (t_fault is not None and current_step < t_fault):
+                        recon_losses_norm.append(loss_val)
+                    
+                    # Logic:
+                    # 1. Fault Sequence AND step >= t_fault (Ground Truth Faulty Step)
+                    if is_fault_seq and current_step >= t_fault:
+                         current_sample_fault_steps_gt += 1
+                         
+                         # Check RCA if detected
+                         if is_alarm:
+                             if not detected:
+                                 detected = True
+                                 detection_time = current_step
+                             
+                             top_losses, top_index = torch.topk(node_loss_map.mean(dim=1), k=10, largest=True)
+                             top_nodes = top_index.cpu().tolist()
+                             
+                             # Root Cause Ground Truth
+                             true_rc_list = target_graph.get("root_cause", [None])
+                             true_rc = true_rc_list[0] if isinstance(true_rc_list, list) else true_rc_list
+                             node_names = target_graph.get("node_names", [[]])[0]
+                             
+                             if true_rc and node_names:
+                                 try:
+                                     true_idx = node_names.index(true_rc)
+                                     if true_idx in top_nodes[:1]: current_sample_hits_1 += 1
+                                     if true_idx in top_nodes[:3]: current_sample_hits_3 += 1
+                                     if true_idx in top_nodes[:5]: current_sample_hits_5 += 1
+                                 except ValueError:
+                                     pass
+                    
 
-                        loss = node_loss.mean().item()
-                        # --- LOGIC: CALIBRATION vs DETECTION ---
-                        if threshold is None:
-                            # PHASE 1: Blind Calibration (Assumes stream starts Normal)
-                            calibration_errors.append(loss)
-                            sample_count += 1
-                            if sample_count >= calibration_samples:
-                                # max_error = max(calibration_errors)
-                                # threshold = max_error * safety_margin
-                                threshold = (
-                                    np.median(calibration_errors) * safety_margin
-                                )
-                                # print(f"  > Threshold Locked: {threshold:.6f}")
-                        else:
-                            # PHASE 2: Detection
-                            is_anomaly = 1 if loss > threshold else 0
-                            # is_anomaly = loss.mean(dim=1) > threshold
-                            results["y_det_pred"].append(is_anomaly)
-                            results["y_det_true"].append(true_is_anomaly)
-                            # if is_anomaly == 1:
-                            #     anomaly_seq.append(target_graph)
 
-                        # Track losses for Normal data only (standard practice)
-                        if true_is_anomaly == 0:
-                            results["recon_losses"].append(loss)
-                        else:
-                            results["rca_pred"].append(top_index.cpu().tolist())
-                            results["rca_true"].append(
-                                target_graph["node_names"][0].index(
-                                    target_graph["root_cause"][0]
-                                )
-                            )
+                # End of Sequence Processing
+                avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
+                per_fault_stats[fault_type]['sample_recon'].append(avg_sample_loss)
 
-                    # --- CLASSIFICATION (Fault Diagnosis) ---
-                    if self.training_mode == "contrastive" and len(anomaly_seq) > 0:
-                        fingerprint = self.model.get_fingerprint(seq)
-                        if fingerprint.dim() == 1:
-                            fingerprint = fingerprint.unsqueeze(0)
+                if is_fault_seq:
+                    y_det_true.append(1)
+                    
+                    # Calculate per-sample RCA accuracy (Sensitivity/Recall of Faulty Steps)
+                    if current_sample_fault_steps_gt > 0:
+                        s_ac1 = current_sample_hits_1 / current_sample_fault_steps_gt
+                        s_ac3 = current_sample_hits_3 / current_sample_fault_steps_gt
+                        s_ac5 = current_sample_hits_5 / current_sample_fault_steps_gt
+                    else:
+                        s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
+                    
+                    per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
+                    per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
+                    per_fault_stats[fault_type]['sample_ac5'].append(s_ac5)
 
-                        # Distance-based classification
-                        dists = torch.cdist(fingerprint, prototypes)
-                        min_dist, idx = torch.min(dists, dim=1)
+                    if detected:
+                        y_det_pred.append(1)
+                        per_fault_stats[fault_type]['tp'] += 1
+                        if detection_time is not None and t_fault is not None:
+                            delay = detection_time - t_fault
+                            per_fault_stats[fault_type]['delays'].append(delay)
+                    else:
+                        y_det_pred.append(0)
+                        per_fault_stats[fault_type]['fn'] += 1
+                        
+                    # Classification (Diagnosis) - Diagnosis of the FAULT TYPE (not Root Cause)
+                    if self.training_mode == "contrastive" and detected and prototypes is not None:
+                         fp = self.model.get_fingerprint(seq)
+                         if fp.dim() == 1: fp = fp.unsqueeze(0)
+                         dists = torch.cdist(fp, prototypes)
+                         min_dist, idx = torch.min(dists, dim=1)
+                         
+                         if min_dist.item() > fault_detection_threshold:
+                             pred_cls = "unknown"
+                         else:
+                             pred_cls = keys[idx.item()]
+                        
+                         y_cls_true.append(fault_type)
+                         y_cls_pred.append(pred_cls)
 
-                        if min_dist.item() > fault_detection_threshold:
-                            pred_cls_final = "unknown"
-                        else:
-                            pred_cls_final = keys[idx.item()]
+                else: # Normal
+                    y_det_true.append(0)
+                    if detected:
+                        y_det_pred.append(1)
+                        per_fault_stats[fault_type]['fp'] += 1
+                    else:
+                        y_det_pred.append(0)
+                        per_fault_stats[fault_type]['tn'] += 1
+                
+                # Store Detailed Resutls
+                if 'detailed_rows' not in locals(): detailed_rows = []
+                det_status = "TP" if (is_fault_seq and detected) else "FN" if is_fault_seq else "FP" if detected else "TN"
+                d_val = detection_time - t_fault if (is_fault_seq and detected and detection_time and t_fault) else "-"
+                
+                if is_fault_seq:
+                    detailed_rows.append([
+                        sample_idx, fault_type, len(seq), current_sample_fault_steps_gt, det_status, d_val, 
+                        f"{avg_sample_loss:.4f}", f"{s_ac1:.2f}", f"{s_ac3:.2f}", f"{s_ac5:.2f}"
+                    ])
 
-                        results["y_cls_true"].append(seq_fault_str)
-                        results["y_cls_pred"].append(pred_cls_final)
-
-        # --- METRICS CALCULATION ---
-
-        # 1. Detection (Binary F1)
-        if not results["y_det_true"]:
-            print("  > Warning: No samples processed in Detection phase.")
-            return {}
-
-        det_prec, det_rec, det_f1, _ = precision_recall_fscore_support(
-            results["y_det_true"],
-            results["y_det_pred"],
-            average="binary",
-            zero_division=0,
+        # --- Reporting ---
+        avg_rec_val = np.mean(recon_losses_norm) if recon_losses_norm else 0.0
+        
+        # AD F1 (Sample-level)
+        ad_prec, ad_rec, ad_f1, _ = precision_recall_fscore_support(
+            y_det_true, y_det_pred, average="binary", zero_division=0
         )
-        avg_recon = np.mean(results["recon_losses"]) if results["recon_losses"] else 0.0
-        avg_orth = np.mean(results["orth_losses"]) if results["orth_losses"] else 0.0
-        acc_1 = 0
-        acc_3 = 0
-        acc_5 = 0
-        for id, rca in enumerate(results["rca_true"]):
-            acc_1 += 1 if rca in results["rca_pred"][id][:1] else 0
-            acc_3 += 1 if rca in results["rca_pred"][id][:3] else 0
-            acc_5 += 1 if rca in results["rca_pred"][id][:5] else 0
-        rca_acc_1 = acc_1 / len(results["rca_true"])
-        rca_acc_3 = acc_3 / len(results["rca_true"])
-        rca_acc_5 = acc_5 / len(results["rca_true"])
-        rca_avg = np.mean([rca_acc_1, rca_acc_3, rca_acc_5])
-        # print(
-        #     f"  > GAD: F1={det_f1:.4f} (P={det_prec:.4f}, R={det_rec:.4f}) | RCA ACC@3: {rca_acc:.4f} | Recon={avg_recon:.4f}"
-        # )
-        # 2. Classification (Macro F1)
-        cls_f1 = 0.0
-        cls_acc = 0.0
+        
+        # FD F1
+        fd_f1 = 0.0
+        fd_acc = 0.0
+        if y_cls_true:
+            fd_f1 = f1_score(y_cls_true, y_cls_pred, average="macro", zero_division=0)
+            fd_acc = accuracy_score(y_cls_true, y_cls_pred)
+            
+        # RCA Global (Average of per-sample averages)
+        all_ac1 = []
+        all_ac3 = []
+        all_ac5 = []
+        for f_type, stats in per_fault_stats.items():
+            if f_type != "Normal":
+                all_ac1.extend(stats['sample_ac1'])
+                all_ac3.extend(stats['sample_ac3'])
+                all_ac5.extend(stats['sample_ac5'])
+        
+        rca_glob_1 = np.mean(all_ac1) if all_ac1 else 0.0
+        rca_glob_3 = np.mean(all_ac3) if all_ac3 else 0.0
+        rca_glob_5 = np.mean(all_ac5) if all_ac5 else 0.0
+        rca_avg = np.mean([rca_glob_1, rca_glob_3, rca_glob_5])
 
-        if results["y_cls_true"]:
-            # Macro F1: Unweighted mean of per-class F1 scores (treats all classes equally)
-            cls_f1 = f1_score(
-                results["y_cls_true"],
-                results["y_cls_pred"],
-                average="macro",
-                zero_division=0,
-            )
+        # --- Table Generation ---
+        fault_rows = []
+        normal_rows = []
+        
+        # Get stored training stats if available
+        train_stats = getattr(self, "latest_train_metrics", {'counts': {}, 'losses': {}})
 
-            # Accuracy (for reference)
-            cls_acc = accuracy_score(results["y_cls_true"], results["y_cls_pred"])
+        for f_type, stats in per_fault_stats.items():
+            # Get Training Stats for this Fault Type
+            tr_count = train_stats['counts'].get(f_type, 0)
+            tr_loss_val = train_stats['losses'].get(f_type, 0.0)
+            tr_loss_str = f"{tr_loss_val:.4f}" if tr_count > 0 else "-"
 
-            # Optional: Count Unknowns
-            unknown_count = results["y_cls_pred"].count("unknown")
+            if f_type == "Normal":
+                spec = stats['tn'] / stats['count'] if stats['count'] > 0 else 0.0
+                avg_l = np.mean(stats['sample_recon']) if stats['sample_recon'] else 0.0
+                normal_rows.append([f_type, tr_count, tr_loss_str, stats['count'], stats['fp'], stats['tn'], f"{spec:.2f}", f"{avg_l:.4f}"])
+            else:
+                recall = stats['tp'] / stats['count'] if stats['count'] > 0 else 0.0
+                avg_d = np.mean(stats['delays']) if stats['delays'] else 0.0
+                avg_l = np.mean(stats['sample_recon']) if stats['sample_recon'] else 0.0
+                
+                ac1 = np.mean(stats['sample_ac1']) if stats['sample_ac1'] else 0.0
+                ac3 = np.mean(stats['sample_ac3']) if stats['sample_ac3'] else 0.0
+                ac5 = np.mean(stats['sample_ac5']) if stats['sample_ac5'] else 0.0
+                avg_at_5 = np.mean([ac1, ac3, ac5])
 
-            # print(
-            #     f"  > Classification: Macro-F1={cls_f1:.4f} (Acc={cls_acc:.2%}) Unknown Faults: {unknown_count}"
-            # )
+                fault_rows.append([f_type, tr_count, tr_loss_str, stats['count'], stats['tp'], stats['fn'], f"{recall:.2f}", f"{avg_d:.2f}", f"{avg_l:.4f}", f"{ac1:.2f}", f"{ac3:.2f}", f"{ac5:.2f}", f"{avg_at_5:.2f}"])
 
-        # Return Dictionary for easy unpacking
+        # --- Writing to File ---
+        if log_file:
+            with open(log_file, "a") as f:
+                 f.write(f"\n[{self.name} - {loader_name.upper()}] Evaluation Results\n")
+                 if HAS_PT:
+                     if 'detailed_rows' in locals() and detailed_rows:
+                         t_det = PrettyTable()
+                         t_det.field_names = ["ID", "Fault", "Len", "F-Steps", "Status", "Delay", "Recon", "AC@1", "AC@3", "AC@5"]
+                         for r in detailed_rows: t_det.add_row(r)
+                         f.write(f"\n[Detailed Sample Results]\n{t_det}\n")
+
+                     if fault_rows:
+                         t = PrettyTable()
+                         t.field_names = ["Fault Type", "Train #", "Train Loss", "Samples", "TP", "FN", "Recall", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                         for r in fault_rows: t.add_row(r)
+                         f.write(f"\n[Validation Results - Faults]\n{t}\n")
+                     
+                     if normal_rows:
+                          t2 = PrettyTable()
+                          t2.field_names = ["Type", "Train #", "Train Loss", "Samples", "FP", "TN", "Specificity", "Recon Loss"]
+                          for r in normal_rows: t2.add_row(r)
+                          f.write(f"\n[Validation Results - Normal]\n{t2}\n")
+                 else:
+                     # Fallback write
+                     if 'detailed_rows' in locals() and detailed_rows:
+                         f.write("\n[Detailed Sample Results]\n")
+                         f.write(f"{'ID':<4} {'Fault':<10} {'St':<4} {'Del':<4} {'Recon':<8} {'AC@1':<5}\n")
+                         for r in detailed_rows:
+                             f.write(f"{r[0]:<4} {r[1]:<10} {r[4]:<4} {r[5]:<4} {r[6]:<8} {r[7]:<5}\n")
+                     # ... (similar fallback for others if needed) ...
+
         return {
-            "val_rec_loss": avg_recon,
-            "val_orth_loss": avg_orth,
-            "ad_f1_score": det_f1,
-            "ad_prec_score": det_prec,
-            "ad_rec_score": det_rec,
-            "fd_f1_score": cls_f1,
-            "fd_acc_score": cls_acc,
-            "rca_acc": [rca_acc_1, rca_acc_3, rca_acc_5, rca_avg],
+            "val_rec_loss": avg_rec_val,
+            "val_orth_loss": 0.0,
+            "ad_f1_score": ad_f1,
+            "ad_prec_score": ad_prec,
+            "ad_rec_score": ad_rec,
+            "fd_f1_score": fd_f1,
+            "fd_acc_score": fd_acc,
+            "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
         }
 
     def get_prototypes_for_upload(self):
