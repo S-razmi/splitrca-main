@@ -11,16 +11,18 @@ from functools import partial
 from utils.extract_graph_samples import extract_graph_samples, drain_logs
 from preprocess.metrics import find_feature_union
 from utils.misc import get_processed_path
+
+def drain_worker(task):
+    dataset_path, processed_dir = task
+    try:
+        drain_logs(dataset_path, processed_dir)
+    except Exception as e:
+        print(f"❌ Error draining {dataset_path}: {e}")
 def process_run(task, processed_dir):
     run, feature_union = task
     try:
         path = get_processed_path(run,processed_dir)
         logts_path = path
-        # if not (logts_path/"logsts.csv").exists():
-        #     print(f"Draining logs for {run}...")
-        #     experiment_name = "OB" if "OB" in str(run) else "TT"
-        #     drain_logs(run,logts_path,[experiment_name])
-        # print(f"Extracting graph samples for {run}...")
 
         extract_graph_samples(
             fault_folder=run,
@@ -59,6 +61,30 @@ def main(args):
             for run in path.iterdir():
                 if run.is_dir():
                     tasks.append((run, feature_union))
+    
+    # --- PHASE 1: DRAIN (Optional) ---
+    if args.drain:
+        print("\n" + "="*40)
+        print("          PHASE 1: DRAIN LOGS")
+        print("="*40)
+        # Drain operates at Dataset level (experiment_name)
+        drain_tasks = [(d, args.processed_dir) for d in dataset_names if not ("SS" in str(d) or "RE1" in str(d) or not d.is_dir())]
+        
+        if drain_tasks:
+            print(f"🚀 Found {len(drain_tasks)} datasets to drain.")
+            if args.num_workers > 1:
+                with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
+                     list(tqdm(executor.map(drain_worker, drain_tasks), total=len(drain_tasks), desc="Draining Datasets"))
+            else:
+                 for t in tqdm(drain_tasks, desc="Draining Datasets"):
+                     drain_worker(t)
+        else:
+            print("No datasets found to drain.")
+            
+    # --- PHASE 2: EXTRACTION ---
+    print("\n" + "="*40)
+    print("      PHASE 2: FEATURE EXTRACTION")
+    print("="*40)
 
     if not tasks:
         print("No tasks found to process.")
@@ -81,7 +107,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=os.cpu_count(), help="Number of workers for parallel processing.")
+    parser.add_argument("--num_workers", type=int, default=1, help="Number of workers for parallel processing.")
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -106,6 +132,12 @@ if __name__ == "__main__":
         help="specify the group of datasets",
         type=str,
         default="all",
+    )
+    parser.add_argument( # Add --drain flag
+        "--drain",
+        action="store_true",
+        help="Run Drain log parsing on datasets before feature extraction.",
+        default=True,
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=7

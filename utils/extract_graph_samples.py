@@ -19,81 +19,72 @@ from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
 from utils.misc import get_processed_path
 
 def drain_logs(
-    data_root: Path,
+    exp_folder: Path,
     save_root: Path,
-    experiment_phases: list = ["RE2", "RE3"],
 ):
     """
-    Extract per-minute graph samples for RCAEval datasets and
-    aggregate all normal/abnormal samples into pickle files per run.
-
-    Each run_folder is isolated: if one fails, processing continues.
+    Run Drain parsing on all logs within a specific experiment folder (Dataset).
+    Resets TemplateExtractor for this dataset.
+    Saves output to 'logts_1.csv'.
     """
-    exp = [e.upper() for e in experiment_phases]
-    exp_folders = [
-        p
-        for p in data_root.iterdir()
-        if p.is_dir() and any(p.name.startswith(e) for e in exp)
-    ]
-    if not exp_folders:
-        print(f"⚠️ No folders found for {exp} in {data_root}")
-        return
+    print(f"\n=== Draining Logs for {exp_folder.name} ===")
+    
+    exp_phase = exp_folder.name.split("-")[0]
+    # save_dir = Path(save_root) / exp_phase / exp_folder.name
+    # The processed path structure in run_preprocess usually ends with the run name. 
+    # Here we are iterating over runs inside the exp_folder.
+    
+    # We want to save to: save_root / exp_phase / exp_folder.name / fault / run / logts_1.csv
+    # But get_processed_path usually handles the structure.
+    # Let's align with how run_preprocess expects it.
+    
+    fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
+    template_miner = TemplateExtractor() # Reset per Dataset
+    
+    for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
+        for run_folder in sorted(fault_folder.iterdir()):
+            if not run_folder.is_dir():
+                continue
+            
+            # Construct processed output directory
+            # Structure: processed_dir / exp_phase / exp_name / fault_name / run_name
+            # helper get_processed_path(run_folder, save_root) does this.
+            out_dir = get_processed_path(run_folder, save_root)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            
+            # Check inject time existence (optional, but good for validity)
+            inject_path = run_folder / "inject_time.txt"
+            if not inject_path.exists():
+                # print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
+                continue
 
-    for exp_folder in exp_folders:
-        exp_phase = exp_folder.name.split("-")[0]
-        system_id = exp_folder.name.split("-")[1]
-        print(f"\n=== Processing {exp_folder.name} ===")
-        if "SS" in str(exp_folder) or "RE1" in str(exp_folder):
-            print(f"Path {exp_folder} Skipped!")
-            continue
-        save_dir = Path(save_root) / exp_phase / exp_folder.name
-        save_dir.mkdir(parents=True, exist_ok=True)
-        fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
-        template_miner = TemplateExtractor()
-        for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
-            root_cause = fault_folder.name.split("_")[0]
-            fault_label = fault_folder.name.split("_")[1]
-            for run_folder in sorted(fault_folder.iterdir()):
-                if not run_folder.is_dir():
-                    continue
-                out_dir = save_dir / fault_folder.name / run_folder.name
-                out_dir.mkdir(parents=True, exist_ok=True)
-                inject_path = run_folder / "inject_time.txt"
-                if not inject_path.exists():
-                    print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
-                    continue
+            try:
+                logs_df = load_logs(dataset_name=run_folder)
+            except Exception as e:
+                print(f"⚠️ Failed to load logs in {run_folder}: {e}")
+                continue
 
-                try:
-                    inject_time = float(open(inject_path).read().strip())
-                    inject_time = auto_convert_timestamp(inject_time)
-                except Exception as e:
-                    print(f"⚠️ Invalid inject_time.txt in {run_folder}: {e}")
-                    continue
-                try:
-                    logs_df = load_logs(dataset_name=run_folder)
-                except Exception as e:
-                    print(f"⚠️ Failed to load logs in {run_folder}: {e}")
-
-                try:
-                    if "TT" in str(exp_folder):
-                        logs_df["message_norm"] = logs_df["message"].apply(
-                            tt_normalizer
-                        )
-                    else:
-                        logs_df["message_norm"] = logs_df["message"].apply(
-                            ss_ob_normalizer
-                        )
-                    logs_df["message_template"] = logs_df["message_norm"].apply(
-                        template_miner.extract_template
+            try:
+                if "TT" in str(exp_folder):
+                    logs_df["message_norm"] = logs_df["message"].apply(
+                        tt_normalizer
                     )
-                    logs_df["template_id"] = logs_df["message_norm"].apply(
-                        template_miner.extract_template_id
+                else:
+                    logs_df["message_norm"] = logs_df["message"].apply(
+                        ss_ob_normalizer
                     )
+                logs_df["message_template"] = logs_df["message_norm"].apply(
+                    template_miner.extract_template
+                )
+                logs_df["template_id"] = logs_df["message_norm"].apply(
+                    template_miner.extract_template_id
+                )
 
-                    logs_df.to_csv(out_dir / "logsts.csv")
-                except Exception as e:
-                    print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
-                    continue
+                # Save as logts_1.csv
+                logs_df.to_csv(out_dir / "logts_1.csv")
+            except Exception as e:
+                print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
+                continue
 
 
 def extract_graph_samples(
@@ -146,9 +137,9 @@ def extract_graph_samples(
 
         try:
             if logsts_path is None:
-                logs_df = load_logs(dataset_name=fault_folder,file_name="logsts.csv")
+                logs_df = load_logs(dataset_name=fault_folder,file_name="logts_1.csv")
             else:
-                logs_df = load_logs(logsts_path,file_name="logsts.csv")
+                logs_df = load_logs(logsts_path,file_name="logts_1.csv")
         except Exception as e:
             raise Exception(f"Failed to load logs in {fault_folder}: {e}")
 
