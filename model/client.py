@@ -366,7 +366,22 @@ class RCAClient:
                                  detected = True
                                  detection_time = current_step
                              
-                             top_losses, top_index = torch.topk(node_loss_map.mean(dim=1), k=10, largest=True)
+                             # Apply Mask to Ignore Non-Service Nodes (Infra)
+                             node_mask = target_graph.get("node_masks", None) # Shape [Num_Nodes]
+                             if node_mask is not None:
+                                 # Set loss of Infra nodes (mask=0) to -infinity so they aren't topk
+                                 # node_loss_map shape: [Num_Nodes, Feat] -> mean(dim=1) -> [Num_Nodes]
+                                 node_scores = node_loss_map.mean(dim=1).to(device)
+                                 
+                                 # Mask: 1=Service, 0=Infra. We want to keep 1s.
+                                 # If 0, score = -1e9
+                                 # Ensure mask is on device
+                                 m = node_mask.to(device)
+                                 node_scores = node_scores * m - (1 - m) * 1e9
+                             else:
+                                 node_scores = node_loss_map.mean(dim=1)
+
+                             top_losses, top_index = torch.topk(node_scores, k=10, largest=True)
                              top_nodes = top_index.cpu().tolist()
                              
                              # Root Cause Ground Truth

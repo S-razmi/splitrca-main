@@ -212,12 +212,20 @@ def extract_graph_samples(
             .fillna(0.0)
         )
 
-        minute_logs = prep_drain_features(service_nodes, fused.index,logs_df)
+        # minute_logs = prep_drain_features(service_nodes, fused.index,logs_df)
 
         # ------------------- Build node features -------------------
         # node_feature_dict = {}
-        nodes_list = sorted(list(service_nodes))
+        # node_feature_dict = {}
+        nodes_list = sorted(list(service_nodes | non_service_nodes))
         node_idx = {n: i for i, n in enumerate(nodes_list)} # Update node_idx to match sorted list
+        
+        # Create Node Type Mask (1 for Service, 0 for Non-Service)
+        # Shape: [Num_Nodes]
+        node_type_mask = torch.tensor(
+            [1.0 if n in service_nodes else 0.0 for n in nodes_list],
+            dtype=torch.float
+        )
         
         # Pre-compute (Time, Nodes, Features) array
         # First, ensure all DFs have same index and store them
@@ -236,8 +244,24 @@ def extract_graph_samples(
         # We assume all DFs have the same index as 'fused'.
         all_metric_features = np.stack([df.values for df in node_dfs], axis=1)
         all_metric_features_tensor = torch.tensor(all_metric_features, dtype=torch.float)
-        minute_logs = minute_logs.permute(1,0,2)
-        total_features = torch.cat([all_metric_features_tensor, minute_logs], dim=2)
+        
+        # Add Node Type Mask as an extra feature
+        # Mask shape: [Num_Nodes] -> [1, Num_Nodes, 1] -> broadcasted
+        T, N, F_dim = all_metric_features_tensor.shape
+        type_feat = node_type_mask.view(1, N, 1).expand(T, N, 1)
+        
+        # Concatenate: Metrics + Logs + Type
+        # Ensure minute_logs matches dimensions. If minute_logs only covers service_nodes, we might need padding.
+        # However, drain_features usually expects specific nodes. Let's assume drain handles it or returns zeros for infra if not present.
+        # Actually, prep_drain_features takes 'service_nodes'. We should probably update it to take 'nodes_list' or zero-pad here.
+        # Current prep_drain_features likely returns [T, Len(service_nodes), Hidden].
+        # We need to align it with nodes_list.
+        
+        # Re-Generate Logs features for ALL nodes (Infra will have 0 logs)
+        minute_logs = prep_drain_features(logs_df=logs_df,nodes=set(nodes_list),minutes=fused.index)
+        minute_logs = minute_logs.permute(1, 0, 2) # [T, N, Log_Dim]
+
+        total_features = torch.cat([all_metric_features_tensor, minute_logs, type_feat], dim=2)
         graph_samples = []
         for min_idx, minute in enumerate(fused.index):
             try:
@@ -274,6 +298,7 @@ def extract_graph_samples(
                     "experiment": fault_folder.parent.name,
                     "run": fault_folder.name,
                     "node_names": list(nodes_list),
+                    "node_masks": node_type_mask, # 1=Business, 0=Infra
                 }
                 graph_samples.append(sample)
             except Exception as e:
