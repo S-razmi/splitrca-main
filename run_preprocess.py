@@ -27,7 +27,6 @@ def process_run(task, processed_dir):
             logsts_path=logts_path,
             metrics_path=run,
             traces_path=run,
-            delta_minutes=0,
             save=True,
         )
     except Exception as e:
