@@ -155,7 +155,12 @@ if __name__ == "__main__":
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    outpath = os.path.join(args.outbase, "_".join(f"{n}" for n in args.data_group))
+    if isinstance(args.data_group, list):
+        args.data_group_name = "_".join(args.data_group)
+    else:
+        args.data_group_name = args.data_group
+
+    outpath = os.path.join(args.outbase, args.data_group_name)
     Path(outpath).mkdir(parents=True, exist_ok=True)
     print(f"Output Path: {outpath}")
     if args.repeat is not None:
