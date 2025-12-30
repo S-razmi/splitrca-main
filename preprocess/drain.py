@@ -58,10 +58,19 @@ def extract_log_features(df, window="1min", baseline_stats=None):
     return pd.DataFrame(features)
 
 
-def prep_drain_features(nodes, minutes, logs_df):
+def prep_drain_features(
+    logs_df,
+    nodes=None,
+    minutes=None,
+):
     """
     Vectorized version of prep_drain_features.
     """
+    if nodes is None:
+        nodes = logs_df["container"].unique()
+    else:
+        minutes = logs_df["datetime"].dt.floor("min").unique()
+
     nodes = list(nodes)
     minutes = list(minutes)
 
@@ -88,9 +97,9 @@ def prep_drain_features(nodes, minutes, logs_df):
     num_minutes = len(minutes)
     num_features = aligned_features.shape[1]
 
-    final = aligned_features.values.reshape(num_nodes, num_minutes, num_features).astype(
-        np.float32
-    )
+    final = aligned_features.values.reshape(
+        num_nodes, num_minutes, num_features
+    ).astype(np.float32)
 
     return torch.from_numpy(final).float()
 
