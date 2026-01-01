@@ -27,6 +27,8 @@ def prep_metrics(metrics_df: pd.DataFrame):
     metrics_df = metrics_df.drop("time", axis=1)
 
     # Set datetime as index and resample
+    metrics_df = metrics_df[metrics_df["datetime"].notna()]
+    metrics_df = metrics_df.sort_values("datetime").drop_duplicates(subset="datetime", keep="first")    
     metrics_1min = metrics_df.set_index("datetime").resample("1min").ffill()
     return metrics_1min
 
