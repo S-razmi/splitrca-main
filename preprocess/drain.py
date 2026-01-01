@@ -68,7 +68,7 @@ def prep_drain_features(
     """
     if nodes is None:
         nodes = logs_df["container"].unique()
-    else:
+    if minutes is None:
         minutes = logs_df["datetime"].dt.floor("min").unique()
 
     nodes = list(nodes)
