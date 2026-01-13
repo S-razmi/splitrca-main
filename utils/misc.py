@@ -233,3 +233,27 @@ def get_processed_path(original_path: Union[str, Path], processed_root: Union[st
     sub_path = Path(*parts[exp_idx:])
     
     return processed_root / phase / sub_path
+
+
+def get_original_path(processed_path: Union[str, Path], original_root: Union[str, Path]):
+    """
+    Finds the equivalent folder of the processed data folder in the original data folder.
+    
+    Example:
+    processed_data/RE2/RE2-TT/fault_type/run_id -> data/RE2-TT/fault_type/run_id
+    """
+    processed_path = Path(processed_path)
+    original_root = Path(original_root)
+
+    parts = processed_path.parts
+    exp_idx = -1
+    for i, part in enumerate(parts):
+        if "-" in part and any(p in part for p in ["RE", "SS"]):
+            exp_idx = i
+            break
+
+    if exp_idx == -1:
+        return original_root / processed_path.name
+
+    sub_path = Path(*parts[exp_idx:])
+    return original_root / sub_path
