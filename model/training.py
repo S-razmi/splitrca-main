@@ -1,5 +1,7 @@
 import pandas as pd
 import os
+import torch
+import pickle
 from datetime import datetime
 
 
@@ -27,6 +29,9 @@ def run_env(
     os.makedirs(out_dir, exist_ok=True)
 
     log_file = f"{out_dir}/training_log.txt"
+    log_csv = f"{out_dir}/training_log.csv"
+    eval_csv = f"{out_dir}/evaluation_details.csv"
+    fingerprints_file = f"{out_dir}/fault_fingerprints.pkl"
     csv_file = f"{out_dir}/results.csv"
 
     with open(log_file, "w") as f:
@@ -110,6 +115,8 @@ def run_env(
                 "fd_acc_score": [],
             }
 
+            all_round_fingerprints = {}
+
             for client in clients:
                 # A. Get Training Loss (from last step of local training)
                 # Handle case where client wasn't selected this round (use last known)
@@ -121,8 +128,13 @@ def run_env(
                 # B. Validation Reconstruction Loss
                 # We use a simple evaluate pass on validation set
                 eval_results = client.evaluate(
-                    loader_name="val", safety_margin=args.error_safety_margin, log_file=log_file
+                    loader_name="val", safety_margin=args.error_safety_margin, log_file=log_file, csv_file=eval_csv
                 )
+
+                # NEW: Collect fingerprints
+                client_fps = eval_results.get("fingerprints", {})
+                for ftype, fp_tensor in client_fps.items():
+                    all_round_fingerprints[(client.name, ftype)] = fp_tensor
 
                 # Collect Data
                 metrics["ids"].append(client.id)
@@ -188,6 +200,31 @@ def run_env(
 
             with open(log_file, "a") as f:
                 f.write(log_msg)
+
+            # Global summary to CSV
+            summary_data = {
+                "round": [round_idx],
+                "train_loss": [w_train_loss],
+                "val_rec_loss": [w_val_rec_loss],
+                "val_orth_loss": [w_val_orth_loss],
+                "ad_f1": [w_ad_f1],
+                "fd_f1": [w_fd_f1]
+            }
+            summary_df = pd.DataFrame(summary_data)
+            summary_df.to_csv(
+                log_csv, mode="a", header=not os.path.exists(log_csv), index=False
+            )
+
+            # Save rounded fingerprints
+            if all_round_fingerprints:
+                if os.path.exists(fingerprints_file):
+                    with open(fingerprints_file, "rb") as f:
+                        master_fps = pickle.load(f)
+                else:
+                    master_fps = {}
+                master_fps[round_idx] = all_round_fingerprints
+                with open(fingerprints_file, "wb") as f:
+                    pickle.dump(master_fps, f)
 
             # Optional: Save breakdown to CSV
             df = pd.DataFrame(metrics)
