@@ -100,3 +100,60 @@ def find_feature_union(exp_folders: List):
         union_set |= feats
     union_feats = sorted(union_set)
     return union_feats
+
+
+def find_common_features(dataset_folders: List[Path]):
+    """
+    Finds the INTERSECTION of features across multiple datasets (Experiment Folders).
+    Used for Federated Learning to ensure consistent input dimensions.
+    """
+    if not dataset_folders:
+        return []
+
+    # 1. Collect all feature sets
+    dataset_features = {}
+    print(f"🔍 Finding common features across {len(dataset_folders)} datasets...")
+    
+    for exp_folder in dataset_folders:
+        feats = find_feature_union(exp_folder)
+        if not feats:
+            print(f"⚠️ No features found for {exp_folder}")
+            continue
+        dataset_features[exp_folder.name] = set(feats)
+
+    if not dataset_features:
+        return []
+
+    # 2. Compute Intersection
+    common_features = set.intersection(*dataset_features.values())
+    
+    # 3. Report Statistics
+    try:
+        from prettytable import PrettyTable
+        t = PrettyTable()
+        t.field_names = ["Dataset", "Total Features", "Shared (Kept)", "Distinct (Dropped)"]
+        for name, feats in dataset_features.items():
+            diff = len(feats) - len(common_features)
+            t.add_row([name, len(feats), len(common_features), diff])
+        print("\n=== Feature Unification Report ===")
+        print(t)
+        print("==================================\n")
+    except ImportError:
+        print("\n=== Feature Unification Report ===")
+        print(f"{'Dataset':<20} {'Total':<10} {'Shared':<10} {'Dropped':<10}")
+        for name, feats in dataset_features.items():
+            diff = len(feats) - len(common_features)
+            print(f"{name:<20} {len(feats):<10} {len(common_features):<10} {diff:<10}")
+        print("==================================\n")
+            
+    # 4. Report Dropped Features
+    print("[Dropped Features Detail]")
+    for name, feats in dataset_features.items():
+        dropped = sorted(list(feats - common_features))
+        if dropped:
+            print(f"Dataset: {name}")
+            print(f"  - Dropped ({len(dropped)}): {dropped}")
+            print("")
+    print("==================================\n")
+
+    return sorted(list(common_features))
