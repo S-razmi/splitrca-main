@@ -1,6 +1,8 @@
 import torch
 import numpy as np
 import torch.nn.functional as F
+import os
+import pandas as pd
 from torch_geometric.utils import dropout_edge
 from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
 
@@ -235,7 +237,8 @@ class RCAClient:
         calibration_samples=3,
         fault_detection_threshold=10,
         external_threshold=None,
-        log_file=None,  # New argument
+        log_file=None,
+        csv_file=None,
     ):
         """
         Unified Evaluation Method (Per-Sample).
@@ -249,6 +252,8 @@ class RCAClient:
         self.model.eval()
         device = self.args.device
         loader = self.dataLoader[loader_name]
+
+        fault_fingerprints_acc = {} # NEW: Collect feature-wise recon errors for fingerprints
 
         # 1. Prepare Codebook for Classification
         keys = []
@@ -286,7 +291,9 @@ class RCAClient:
                 if not sample: continue
                 # Move to device
                 seq = [g.to(device) for g in sample]
-                
+                node_mask = seq[0].get("node_masks", None)
+                if node_mask is not None:
+                    node_mask = node_mask.to(device)
                 # Determine Ground Truth
                 # We assume the sequence has labels
                 seq_labels = [g.y[0].item() for g in seq]
@@ -337,8 +344,22 @@ class RCAClient:
                     
                     recon = self.model(input_window)
                     
-                    node_loss_map = F.mse_loss(recon, target_graph.x, reduction="none").cpu()
-                    loss_val = node_loss_map.mean().item()
+                    node_loss_map = F.mse_loss(recon, target_graph.x, reduction="none")
+                    
+                    # Compute feature-wise error per step for fingerprinting
+                    if is_fault_seq and current_step >= t_fault:
+                        if node_mask is not None:
+                            # Average over business nodes (mask=1)
+                            m_expanded = node_mask.view(-1, 1).to(device)
+                            step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
+                        else:
+                            step_fp = node_loss_map.mean(dim=0)
+                        
+                        if fault_type not in fault_fingerprints_acc:
+                            fault_fingerprints_acc[fault_type] = []
+                        fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
+                        
+                    loss_val = (node_loss_map.mean(dim=1) * node_mask).mean().item()
                     sample_losses.append(loss_val)
                     
                     # Calibration
@@ -367,7 +388,6 @@ class RCAClient:
                                  detection_time = current_step
                              
                              # Apply Mask to Ignore Non-Service Nodes (Infra)
-                             node_mask = target_graph.get("node_masks", None) # Shape [Num_Nodes]
                              if node_mask is not None:
                                  # Set loss of Infra nodes (mask=0) to -infinity so they aren't topk
                                  # node_loss_map shape: [Num_Nodes, Feat] -> mean(dim=1) -> [Num_Nodes]
@@ -376,8 +396,7 @@ class RCAClient:
                                  # Mask: 1=Service, 0=Infra. We want to keep 1s.
                                  # If 0, score = -1e9
                                  # Ensure mask is on device
-                                 m = node_mask.to(device)
-                                 node_scores = node_scores * m - (1 - m) * 1e9
+                                 node_scores = node_scores * node_mask
                              else:
                                  node_scores = node_loss_map.mean(dim=1)
 
@@ -554,6 +573,27 @@ class RCAClient:
                              f.write(f"{r[0]:<4} {r[1]:<10} {r[4]:<4} {r[5]:<4} {r[6]:<8} {r[7]:<5}\n")
                      # ... (similar fallback for others if needed) ...
 
+        # --- Writing to CSV ---
+        if csv_file:
+            # Append detailed per-fault rows to the csv if provided
+            all_eval_rows = []
+            for r in fault_rows:
+                all_eval_rows.append([self.name, loader_name] + r)
+            for r in normal_rows:
+                # Normal rows have fewer columns, pad with "N/A"
+                all_eval_rows.append([self.name, loader_name] + r + ["N/A"]*5)
+            
+            if all_eval_rows:
+                colnames = ["Client", "Phase", "Fault Type", "Train #", "Train Loss", "Samples", "TP/FP", "FN/TN", "Metric", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
+                df_eval.to_csv(csv_file, mode="a", header=not os.path.exists(csv_file), index=False)
+
+        # RCA Fingerprints (average across all faulty steps)
+        final_fingerprints = {}
+        for ftype, fps_list in fault_fingerprints_acc.items():
+            if fps_list:
+                final_fingerprints[ftype] = torch.stack(fps_list).mean(dim=0)
+
         return {
             "val_rec_loss": avg_rec_val,
             "val_orth_loss": 0.0,
@@ -563,6 +603,7 @@ class RCAClient:
             "fd_f1_score": fd_f1,
             "fd_acc_score": fd_acc,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
+            "fingerprints": final_fingerprints,
         }
 
     def get_prototypes_for_upload(self):
