@@ -9,7 +9,7 @@ from tqdm import tqdm
 from functools import partial
 
 from utils.extract_graph_samples import extract_graph_samples, drain_logs
-from preprocess.metrics import find_feature_union
+from preprocess.metrics import find_feature_union, find_common_features
 from utils.misc import get_processed_path
 
 def drain_worker(task):
@@ -30,6 +30,7 @@ def process_run(task, processed_dir):
             metrics_path=run,
             traces_path=run,
             save=True,
+            allowed_features=feature_union  # Pass common features
         )
     except Exception as e:
         print(f"\n❌ Error processing {run}: {e}")
@@ -44,6 +45,14 @@ def main(args):
             if data_dir.name == client
         ]
     
+    # NEW: Find Common Features across All Selected Datasets
+    print(f"🔍 Calculating Intersection of Metrics across {len(dataset_names)} datasets...")
+    # Filter only valid datasets first
+    valid_datasets = [d for d in dataset_names if not ("SS" in str(d) or "RE1" in str(d)) and d.exists()]
+    common_features = find_common_features(valid_datasets)
+    print(f"✅ Found {len(common_features)} common metrics.")
+    print(f"Sample: {common_features[:5]}")
+
     tasks = []
     for experiment_name in dataset_names:
         if "SS" in str(experiment_name) or "RE1" in str(experiment_name):
@@ -53,14 +62,14 @@ def main(args):
             print(f"⚠️ Skipping {experiment_name}, not found")
             continue
         
-        print(f"🔍 Pre-calculating feature union for {experiment_name}...")
-        feature_union = find_feature_union(experiment_name)
+        # print(f"🔍 Pre-calculating feature union for {experiment_name}...")
+        # feature_union = find_feature_union(experiment_name)
         
         fault_dirs = [p for p in experiment_name.iterdir() if p.is_dir()]
         for path in fault_dirs:
             for run in path.iterdir():
                 if run.is_dir():
-                    tasks.append((run, feature_union))
+                    tasks.append((run, common_features))
     
     # --- PHASE 1: DRAIN (Optional) ---
     if args.drain:
@@ -107,7 +116,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=1, help="Number of workers for parallel processing.")
+    parser.add_argument("--num_workers", type=int, default=os.cpu_count(), help="Number of workers for parallel processing.")
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -137,7 +146,7 @@ if __name__ == "__main__":
         "--drain",
         action="store_true",
         help="Run Drain log parsing on datasets before feature extraction.",
-        default=True,
+        default=False,
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=7
