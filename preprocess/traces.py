@@ -236,7 +236,7 @@ def prep_trace(trace_df):
     )
     features["minute"] = pd.to_datetime(features["minute"], utc=True)
     features = features.sort_values("minute")
-
+    features.columns = features.columns.str.replace("_", "-")
     # set index for pivot
     value_cols = [c for c in features.columns if c not in ["minute", "serviceName"]]
 
