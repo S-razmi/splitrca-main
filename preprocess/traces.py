@@ -1,7 +1,7 @@
 import pandas as pd
 
 
-def prep_trace(trace_df: pd.DataFrame):
+def prep_trace2(trace_df: pd.DataFrame):
     trace_df["minute"] = trace_df["datetime"].dt.floor("min")
 
     agg = (
@@ -70,3 +70,186 @@ def extract_trace_edges(trace_df: pd.DataFrame):
     )
 
     return edges_df, edges_by_minute
+
+def compute_local_trace_features(trace_df):
+    agg = (
+        trace_df
+        .groupby(["minute", "serviceName"])["duration"]
+        .agg(
+            trace_reqcount="count",
+            trace_lat_mean="mean",
+            trace_lat_p95=lambda x: x.quantile(0.95),
+            trace_lat_p99=lambda x: x.quantile(0.99),
+            trace_lat_std="std",
+        )
+        .reset_index()
+    )
+
+    agg["trace_lat_cv"] = (
+        agg["trace_lat_std"] / agg["trace_lat_mean"]
+    ).fillna(0)
+
+    return agg.drop(columns=["trace_lat_std"])
+def build_edge_table(trace_df):
+    span_to_service = (
+        trace_df
+        .set_index("spanID")["serviceName"]
+        .to_dict()
+    )
+
+    df = trace_df.dropna(subset=["parentSpanID", "spanID"]).copy()
+    df["caller"] = df["parentSpanID"].map(span_to_service)
+    df["callee"] = df["serviceName"]
+
+    edges = df[
+        df["caller"].notna() &
+        (df["caller"] != df["callee"])
+    ]
+
+    edges = (
+        edges
+        .groupby(["minute", "caller", "callee"])
+        .agg(
+            edge_reqcount=("spanID", "count"),
+            edge_lat_mean=("duration", "mean"),
+            edge_lat_p95=("duration", lambda x: x.quantile(0.95)),
+            edge_lat_p99=("duration", lambda x: x.quantile(0.99)),
+            edge_lat_std=("duration", "std"),
+        )
+        .reset_index()
+    )
+
+    edges["edge_lat_cv"] = (
+        edges["edge_lat_std"] / edges["edge_lat_mean"]
+    ).fillna(0)
+
+    return edges.drop(columns=["edge_lat_std"])
+
+def compute_in_edge_features(edges):
+    in_edges = (
+        edges
+        .groupby(["minute", "callee"])
+        .agg(
+            trace_in_edge_reqcount=("edge_reqcount", "sum"),
+            trace_in_edge_p95=("edge_lat_p95", "max"),
+            trace_in_edge_cv=("edge_lat_cv", "max"),
+        )
+        .reset_index()
+        .rename(columns={"callee": "serviceName"})
+    )
+
+    return in_edges
+
+def compute_out_edge_features(edges):
+    out_edges = (
+        edges
+        .groupby(["minute", "caller"])
+        .agg(
+            trace_out_edge_reqcount=("edge_reqcount", "sum"),
+            trace_out_edge_p95=("edge_lat_p95", "max"),
+            trace_out_edge_cv=("edge_lat_cv", "max"),
+        )
+        .reset_index()
+        .rename(columns={"caller": "serviceName"})
+    )
+
+    return out_edges
+
+def compute_cp_features(cp_spans):
+    cp = (
+        cp_spans
+        .groupby(["minute", "serviceName"])["duration"]
+        .sum()
+        .reset_index(name="trace_cp_contribution")
+    )
+
+    cp["trace_cp_ratio"] = (
+        cp["trace_cp_contribution"] /
+        cp.groupby("minute")["trace_cp_contribution"].transform("sum")
+    ).fillna(0)
+
+    return cp
+
+def mark_cp_spans(trace_df):
+    trace_df = trace_df.copy()
+    trace_df["is_cp"] = False
+
+    for trace_id, df in trace_df.groupby("traceID"):
+        dur = dict(zip(df["spanID"], df["duration"]))
+        parent = dict(zip(df["spanID"], df["parentSpanID"]))
+
+        best_len = {}
+        best_prev = {}
+
+        def longest_to(s):
+            if s in best_len:
+                return best_len[s]
+
+            p = parent.get(s)
+            if p not in dur:   # orphan or outside trace
+                best_len[s] = dur[s]
+                best_prev[s] = None
+            else:
+                best_len[s] = dur[s] + longest_to(p)
+                best_prev[s] = p
+
+            return best_len[s]
+
+        # Compute longest path ending at every span
+        for s in dur:
+            longest_to(s)
+
+        # Find CP endpoint
+        end = max(best_len, key=best_len.get)
+
+        # Backtrack CP
+        cp = []
+        while end is not None:
+            cp.append(end)
+            end = best_prev[end]
+
+        trace_df.loc[
+            (trace_df["traceID"] == trace_id) &
+            (trace_df["spanID"].isin(cp)),
+            "is_cp"
+        ] = True
+
+    return trace_df
+
+def prep_trace(trace_df):
+    trace_df['minute'] = trace_df['datetime'].dt.floor("min")
+    trace_df = mark_cp_spans(trace_df)
+    local = compute_local_trace_features(trace_df)
+    edges = build_edge_table(trace_df)
+    in_edge = compute_in_edge_features(edges)
+    out_edge = compute_out_edge_features(edges)
+    cp_spans = trace_df[trace_df["is_cp"]].copy()
+
+    cp = compute_cp_features(cp_spans)  # if available
+
+    features = (
+        local
+        .merge(in_edge, on=["minute", "serviceName"], how="left")
+        .merge(out_edge, on=["minute", "serviceName"], how="left")
+        .merge(cp, on=["minute", "serviceName"], how="left")
+        .fillna(0)
+    )
+    features["minute"] = pd.to_datetime(features["minute"], utc=True)
+    features = features.sort_values("minute")
+
+    # set index for pivot
+    value_cols = [c for c in features.columns if c not in ["minute", "serviceName"]]
+
+    wide = (
+        features
+        .pivot(index="minute", columns="serviceName", values=value_cols)
+    )
+
+    # flatten MultiIndex columns -> servicename_featurename
+    wide.columns = [
+        f"{service}_{feature}"
+        for feature, service in wide.columns
+    ]
+
+    # optional: reset index if you want minute as a column
+    return wide
