@@ -239,6 +239,7 @@ class RCAClient:
         external_threshold=None,
         log_file=None,
         csv_file=None,
+        save_dir=None,  # NEW: Directory to save loss maps
     ):
         """
         Unified Evaluation Method (Per-Sample).
@@ -254,6 +255,10 @@ class RCAClient:
         loader = self.dataLoader[loader_name]
 
         fault_fingerprints_acc = {} # NEW: Collect feature-wise recon errors for fingerprints
+        
+        # storage for node_loss_map sequences: { fault_type: [ (sample_idx, numpy_array_of_seq) ] }
+        # or simplified: { fault_type: [ numpy_array_seq1, numpy_array_seq2 ... ] }
+        node_loss_sequences = {}
 
         # 1. Prepare Codebook for Classification
         keys = []
@@ -336,6 +341,12 @@ class RCAClient:
                 current_sample_hits_3 = 0
                 current_sample_hits_5 = 0
                 current_sample_fault_steps_gt = 0
+                
+                # Temporary storage for this sample's loss sequence
+                # We will store one map per step
+                sample_loss_maps = []
+                sample_pred_rc = []
+                sample_anomaly_state = []
 
                 for start_idx in range(max_start):
                     input_window = seq[start_idx : start_idx + window_size]
@@ -346,6 +357,33 @@ class RCAClient:
                     
                     node_loss_map = F.mse_loss(recon, target_graph.x, reduction="none")
                     
+                    # Store loss map
+                    sample_loss_maps.append(node_loss_map.detach().cpu().numpy())
+
+                    # Calculate Predicted Root Cause (Top-1 Node) for this step
+                    # Using the same logic as detection loop but without threshold for the 'prediction/localization' part
+                    # Apply Mask if exists
+                    if node_mask is not None:
+                         node_scores = node_loss_map.mean(dim=1).to(device)
+                         node_scores = node_scores * node_mask
+                    else:
+                         node_scores = node_loss_map.mean(dim=1)
+                    
+                    # Find max loss node
+                    max_loss, max_idx = torch.max(node_scores, dim=0)
+                    try:
+                        # Get node name
+                        # Need to access node names from target_graph
+                        # Assuming node_names attribute is consistent across graphs or at least present
+                        nn = target_graph.get("node_names", [[]])[0]
+                        if isinstance(nn, list) and max_idx < len(nn):
+                             pred_rc_name = nn[max_idx.item()]
+                        else:
+                             pred_rc_name = str(max_idx.item())
+                    except:
+                        pred_rc_name = str(max_idx.item())
+                    sample_pred_rc.append(pred_rc_name)
+
                     # Compute feature-wise error per step for fingerprinting
                     if is_fault_seq and current_step >= t_fault:
                         if node_mask is not None:
@@ -369,9 +407,12 @@ class RCAClient:
                             threshold = max(calib_vals) * safety_margin
                         if not is_fault_seq or (t_fault is not None and current_step < t_fault):
                             recon_losses_norm.append(loss_val)
+                        # Record 'False' for anomaly detection during calibration if we want strictly per-step
+                        sample_anomaly_state.append(False) 
                         continue
                     
                     is_alarm = loss_val > threshold
+                    sample_anomaly_state.append(is_alarm)
                     
                     if not is_fault_seq or (t_fault is not None and current_step < t_fault):
                         recon_losses_norm.append(loss_val)
@@ -422,6 +463,46 @@ class RCAClient:
                 # End of Sequence Processing
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
                 per_fault_stats[fault_type]['sample_recon'].append(avg_sample_loss)
+                
+                # Save loss maps for this faulty sample
+                if is_fault_seq and save_dir:
+                    if fault_type not in node_loss_sequences:
+                        node_loss_sequences[fault_type] = []
+                    
+                    # Extract Metadata
+                    # Assuming we can get it from the last processed target_graph or any graph in the fault window
+                    try:
+                        # Find a graph in the fault window to get attributes
+                        # Use the last target_graph from the loop if available, else standard extraction
+                        # Note: attributes like 'root_cause' and 'node_names' are usually on every graph object in the sequence
+                        ref_graph = seq[t_fault] if t_fault is not None and t_fault < len(seq) else seq[-1]
+                        
+                        rc_list = ref_graph.get("root_cause", [None])
+                        root_cause = rc_list[0] if isinstance(rc_list, list) else rc_list
+                        
+                        nn_list = ref_graph.get("node_names", [[]])
+                        node_names = nn_list[0] if isinstance(nn_list, list) else nn_list
+                        
+                        seq_arr = np.stack(sample_loss_maps, axis=0)
+                        
+                        # Extract labels for the processed steps (from window_size to end)
+                        # seq_labels was computed earlier: seq_labels = [g.y[0].item() for g in seq]
+                        # The loop runs for current_step starting at window_size
+                        processed_labels = seq_labels[window_size:]
+                        
+                        sample_data = {
+                            "loss_map": seq_arr,
+                            "root_cause": root_cause,
+                            "node_names": node_names,
+                            "fault_type": fault_type,
+                            "labels": processed_labels,
+                            "predicted_rc": sample_pred_rc,
+                            "anomaly_state": sample_anomaly_state,
+                            "node_mask": node_mask.cpu().tolist() if node_mask is not None else None
+                        }
+                        node_loss_sequences[fault_type].append(sample_data)
+                    except Exception as e:
+                        print(f"Error stacking maps/metadata for {fault_type}: {e}")
 
                 if is_fault_seq:
                     y_det_true.append(1)
@@ -593,6 +674,17 @@ class RCAClient:
         for ftype, fps_list in fault_fingerprints_acc.items():
             if fps_list:
                 final_fingerprints[ftype] = torch.stack(fps_list).mean(dim=0)
+
+        # --- Save Node Loss Sequences ---
+        if save_dir and node_loss_sequences:
+            import pickle
+            fname = os.path.join(save_dir, f"node_loss_map_{self.name}.pkl")
+            try:
+                with open(fname, "wb") as f:
+                    pickle.dump(node_loss_sequences, f)
+                # print(f"Saved node loss sequences to {fname}")
+            except Exception as e:
+                print(f"Failed to save node loss sequences: {e}")
 
         return {
             "val_rec_loss": avg_rec_val,
