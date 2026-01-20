@@ -1,4 +1,3 @@
-import pandas as pd
 from pathlib import Path
 import warnings
 
@@ -10,7 +9,6 @@ from model.models import LocalFedRCA, GlobalFedRCA, DummyModel
 from model.server import Server
 from model.client import RCAClient, PrototypicalContrastiveLoss
 from utils.graph_dataset import GraphMinuteDataset
-from utils.extract_graph_samples import extract_graph_samples
 from utils.misc import (
     get_fault_grouped_splits,
     collate_sequence,

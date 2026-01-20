@@ -1,9 +1,8 @@
 import pandas as pd
 import csv
-import os
 import sys
 from pathlib import Path
-from typing import List, Dict, Set, Tuple
+from typing import List, Dict, Set
 
 
 def prep_metrics(metrics_df: pd.DataFrame):
