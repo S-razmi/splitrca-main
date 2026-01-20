@@ -9,7 +9,7 @@ from tqdm import tqdm
 from functools import partial
 
 from utils.extract_graph_samples import extract_graph_samples, drain_logs
-from preprocess.metrics import find_feature_union, find_common_features
+from preprocess.metrics import find_common_features
 from utils.misc import get_processed_path
 
 def drain_worker(task):

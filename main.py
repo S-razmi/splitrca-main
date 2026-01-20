@@ -6,7 +6,6 @@ import torch
 from pathlib import Path
 from model import setupGC
 from model.training import run_env
-from utils.extract_graph_samples import extract_graph_samples
 
 
 def process_fedrca(args):
@@ -39,12 +38,6 @@ if __name__ == "__main__":
         default="fedrca",
         help="Which model to use",
     )
-    # parser.add_argument(
-    #     "--mode",
-    #     choices=["preprocess", "train", "eval"],
-    #     default="train",
-    #     help="Which stage to run: preprocess | train | eval",
-    # )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
     parser.add_argument(
         "--enable_fl",

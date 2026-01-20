@@ -1,7 +1,6 @@
 import torch
 from drain3 import TemplateMiner
 from drain3.template_miner_config import TemplateMinerConfig
-from drain3.file_persistence import FilePersistence
 from collections import defaultdict, Counter
 import pandas as pd
 import numpy as np

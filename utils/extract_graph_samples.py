@@ -5,11 +5,9 @@ import numpy as np
 from pathlib import Path
 from tqdm import tqdm
 from functools import reduce
-import traceback
 
 from preprocess.metrics import prep_metrics, find_feature_union
 from preprocess.traces import prep_trace, extract_trace_edges
-from preprocess.logs import prep_logs
 from preprocess.drain import prep_drain_features
 from preprocess.drain import TemplateExtractor
 from utils.data_loader import load_trace, load_logs, load_metrics

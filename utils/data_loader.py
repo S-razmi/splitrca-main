@@ -1,7 +1,5 @@
 import pandas as pd
 from pathlib import Path
-
-from configs import DATA_DIR
 from utils.misc import convert_timestamp_column
 
 
