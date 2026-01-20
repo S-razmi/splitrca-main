@@ -143,6 +143,21 @@ if __name__ == "__main__":
         type=float,
         default=0.2,
     )
+    parser.add_argument(
+        "--top_k", help="Top k for evaluation", type=int, default=3
+    )
+    parser.add_argument(
+        "--eps", help="Epsilon for evaluation", type=float, default=1e-6
+    )
+    parser.add_argument(
+        "--baseline_samples", help="Number of baseline samples", type=int, default=3
+    )
+    parser.add_argument(
+        "--fault_detection_threshold", help="Fault detection threshold", type=int, default=10
+    )
+    parser.add_argument(
+        "--tau", help="Temperature for evaluation", type=float, default=6.0
+    )
     try:
         args = parser.parse_args()
     except IOError as msg:
