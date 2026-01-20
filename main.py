@@ -158,6 +158,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--tau", help="Temperature for evaluation", type=float, default=6.0
     )
+    parser.add_argument(
+        "--consecutive_anomaly_steps",
+        help="Number of consecutive steps to flag anomaly",
+        type=int,
+        default=2,
+    )
     try:
         args = parser.parse_args()
     except IOError as msg:

@@ -239,6 +239,7 @@ class RCAClient:
         baseline_samples=3,
         fault_detection_threshold=10,
         tau=6.0,
+        consecutive_anomaly_steps=1,
         log_file=None,
         csv_file=None,
         save_dir=None,  # NEW: Directory to save loss maps
@@ -345,6 +346,9 @@ class RCAClient:
                 # Initialize running_cum_scores later when we know N.
                 running_cum_scores = None 
                 
+                # State for consecutive anomaly check
+                consecutive_alarms = 0
+                
                 for start_idx in range(max_start):
                     input_window = seq[start_idx : start_idx + window_size]
                     current_step = start_idx + window_size
@@ -381,7 +385,8 @@ class RCAClient:
                     # In this loop `start_idx` goes 0, 1, ...
                     # So `start_idx` is effectively our time index `t` relative to the start of sliding
                                         
-                    is_alarm = False
+                    is_alarm_raw = False
+                    is_alarm_confirmed = False
                     
                     if start_idx < baseline_samples:
                         baseline_losses.append(loss_vector_np)
@@ -435,8 +440,17 @@ class RCAClient:
                     topk_scores = np.sort(scores)[-top_k:]
                     system_score = np.mean(topk_scores)
                     
-                    is_alarm = system_score > tau
-                    sample_anomaly_state.append(is_alarm)
+                    is_alarm_raw = system_score > tau
+                    
+                    # Consecutive Anomaly Check
+                    if is_alarm_raw:
+                        consecutive_alarms += 1
+                    else:
+                        consecutive_alarms = 0
+                    
+                    is_alarm_confirmed = consecutive_alarms >= consecutive_anomaly_steps
+                    
+                    sample_anomaly_state.append(is_alarm_confirmed)
                     
                     # RCA: Cumulative Score
                     # "use the cummulative anomaly score of each node for each window"
@@ -496,7 +510,7 @@ class RCAClient:
                     if is_fault_seq and current_step >= t_fault:
                          current_sample_fault_steps_gt += 1
                          
-                         if is_alarm:
+                         if is_alarm_confirmed:
                              if not detected:
                                  detected = True
                                  detection_time = current_step

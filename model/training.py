@@ -125,10 +125,16 @@ def run_env(
                 else:
                     train_loss = 0.0
 
-                # B. Validation Reconstruction Loss
-                # We use a simple evaluate pass on validation set
                 eval_results = client.evaluate(
-                    loader_name="val", top_k=args.top_k, eps=args.eps, baseline_samples=args.baseline_samples, fault_detection_threshold=args.fault_detection_threshold, tau=args.tau, log_file=log_file, csv_file=eval_csv
+                    loader_name="val", 
+                    top_k=args.top_k, 
+                    eps=args.eps, 
+                    baseline_samples=args.baseline_samples, 
+                    fault_detection_threshold=args.fault_detection_threshold, 
+                    tau=args.tau, 
+                    consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                    log_file=log_file, 
+                    csv_file=eval_csv
                 )
 
                 # NEW: Collect fingerprints
