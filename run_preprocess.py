@@ -71,7 +71,7 @@ def main(args):
                     tasks.append((run, common_features))
     
     # --- PHASE 1: DRAIN (Optional) ---
-    if args.drain:
+    if not args.skip_drain:
         print("\n" + "="*40)
         print("          PHASE 1: DRAIN LOGS")
         print("="*40)
@@ -142,10 +142,10 @@ if __name__ == "__main__":
         default="all",
     )
     parser.add_argument( # Add --drain flag
-        "--drain",
-        type=bool,
-        help="Run Drain log parsing on datasets before feature extraction.",
-        default=True,
+        "--skip_drain",
+        action="store_true",
+        help="Skip Drain log parsing on datasets before feature extraction.",
+        default=False,
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=7
