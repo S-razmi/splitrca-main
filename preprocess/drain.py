@@ -150,7 +150,7 @@ class TemplateExtractor:
 
     def extract_template(self, text):
         output = self.template_miner.add_log_message(text)
-        return output["template_mined"]
+        return output["template_mined"], output["cluster_id"]
 
     def save_state(self, snapshot_reason):
         self.template_miner.save_state(snapshot_reason)

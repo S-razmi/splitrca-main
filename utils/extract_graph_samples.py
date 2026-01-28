@@ -26,8 +26,7 @@ def drain_logs(
     Saves output to 'logts_1.csv'.
     """
     print(f"\n=== Draining Logs for {exp_folder.name} ===")
-    
-    exp_phase = exp_folder.name.split("-")[0]
+
     # save_dir = Path(save_root) / exp_phase / exp_folder.name
     # The processed path structure in run_preprocess usually ends with the run name. 
     # Here we are iterating over runs inside the exp_folder.
@@ -64,20 +63,17 @@ def drain_logs(
 
             try:
                 if "TT" in str(exp_folder):
-                    logs_df["message_norm"] = logs_df["message"].apply(
+                    logs_df["message_norm"] = logs_df["message"].map(
                         tt_normalizer
                     )
                 else:
-                    logs_df["message_norm"] = logs_df["message"].apply(
+                    logs_df["message_norm"] = logs_df["message"].map(
                         ss_ob_normalizer
                     )
-                logs_df["message_template"] = logs_df["message_norm"].apply(
-                    template_miner.extract_template
+                logs_df[["message_template", "template_id"]] = pd.DataFrame(
+                    logs_df["message_norm"].map(template_miner.extract_template).tolist(),
+                    index=logs_df.index
                 )
-                logs_df["template_id"] = logs_df["message_norm"].apply(
-                    template_miner.extract_template_id
-                )
-
                 # Save as logts_1.csv
                 logs_df.to_csv(out_dir / "logts_1.csv")
             except Exception as e:
