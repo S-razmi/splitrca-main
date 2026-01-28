@@ -30,7 +30,6 @@ def process_run(task, processed_dir):
             metrics_path=run,
             traces_path=run,
             save=True,
-            allowed_features=feature_union  # Pass common features
         )
     except Exception as e:
         print(f"\n❌ Error processing {run}: {e}")
