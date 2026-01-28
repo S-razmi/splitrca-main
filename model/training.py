@@ -32,7 +32,7 @@ def run_env(
     eval_csv = f"{out_dir}/evaluation_details.csv"
     fingerprints_file = f"{out_dir}/fault_fingerprints.pkl"
     csv_file = f"{out_dir}/results.csv"
-
+    
     with open(log_file, "w") as f:
         f.write(f"Starting FedRCA Training - {args.data_group}\n")
         f.write(f"Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch}\n\n")
@@ -133,7 +133,8 @@ def run_env(
                     tau=args.tau, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     log_file=log_file, 
-                    csv_file=eval_csv
+                    csv_file=eval_csv,
+                    save_dir = out_dir
                 )
 
                 # NEW: Collect fingerprints
