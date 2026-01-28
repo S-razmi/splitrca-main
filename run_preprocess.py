@@ -143,9 +143,9 @@ if __name__ == "__main__":
     )
     parser.add_argument( # Add --drain flag
         "--drain",
-        action="store_true",
+        type=bool,
         help="Run Drain log parsing on datasets before feature extraction.",
-        default=False,
+        default=True,
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=7
