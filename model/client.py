@@ -335,6 +335,7 @@ class RCAClient:
                 sample_loss_maps = []
                 sample_pred_rc = []
                 sample_anomaly_state = []
+                anomaly_scores = []
 
                 # --- Online Robust Z-Score State ---
                 baseline_losses = []  # Stores first B loss vectors (size N)
@@ -451,6 +452,7 @@ class RCAClient:
                     is_alarm_confirmed = consecutive_alarms >= consecutive_anomaly_steps
                     
                     sample_anomaly_state.append(is_alarm_confirmed)
+                    anomaly_scores.append(system_score)
                     
                     # RCA: Cumulative Score
                     # "use the cummulative anomaly score of each node for each window"
@@ -564,7 +566,8 @@ class RCAClient:
                             "labels": processed_labels,
                             "predicted_rc": sample_pred_rc,
                             "anomaly_state": sample_anomaly_state,
-                            "node_mask": node_mask.cpu().tolist() if node_mask is not None else None
+                            "system_anomaly_score": anomaly_scores,
+                            "node_mask": node_mask.cpu().tolist() if node_mask is not None else None,
                         }
                         node_loss_sequences[fault_type].append(sample_data)
                     except Exception as e:
