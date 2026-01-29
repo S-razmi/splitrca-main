@@ -91,7 +91,7 @@ def extract_graph_samples(
     """
     Extract per-minute graph samples for RCAEval datasets and
     aggregate all normal/abnormal samples into pickle files per run.
-
+2
     Each run_folder is isolated: if one fails, processing continues.
     """
 
@@ -169,7 +169,7 @@ def extract_graph_samples(
             service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] in OB_BUSINESS_SERVICES])
             non_service_nodes = set([col.split("_")[0] for col in minute_metrics.columns if col.split("_")[0] not in OB_BUSINESS_SERVICES])
 
-        features = trace_features | metrics_features
+        features = list(trace_features) + list(metrics_features)
 
 
         # ------------------- Build edges -------------------
@@ -243,9 +243,10 @@ def extract_graph_samples(
         # We need to align it with nodes_list.
         
         # Re-Generate Logs features for ALL nodes (Infra will have 0 logs)
-        minute_logs = prep_drain_features(logs_df=logs_df,nodes=set(nodes_list),minutes=fused.index)
+        minute_logs, log_features = prep_drain_features(logs_df=logs_df,nodes=set(nodes_list),minutes=fused.index)
         minute_logs = minute_logs.permute(1, 0, 2) # [T, N, Log_Dim]
 
+        features = features + log_features + ["node_type"]
         total_features = torch.cat([all_metric_features_tensor, minute_logs, type_feat], dim=2)
         graph_samples = []
         for min_idx, minute in enumerate(fused.index):
@@ -284,6 +285,7 @@ def extract_graph_samples(
                     "run": fault_folder.name,
                     "node_names": list(nodes_list),
                     "node_masks": node_type_mask, # 1=Business, 0=Infra
+                    "feature_names": features,
                 }
                 graph_samples.append(sample)
             except Exception as e:

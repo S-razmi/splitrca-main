@@ -90,7 +90,7 @@ def prep_drain_features(
     # Reindex to align features with all nodes and minutes, filling missing values with 0
     # This automatically handles filtering, alignment, and missing value imputation.
     aligned_features = features_df.reindex(full_index, fill_value=0)
-
+    feature_names = aligned_features.columns.tolist()
     # Reshape from (N*T, F) to (N, T, F)
     num_nodes = len(nodes)
     num_minutes = len(minutes)
@@ -100,7 +100,7 @@ def prep_drain_features(
         num_nodes, num_minutes, num_features
     ).astype(np.float32)
 
-    return torch.from_numpy(final).float()
+    return torch.from_numpy(final).float(), feature_names
 
 
 def compute_baseline(df):
