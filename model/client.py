@@ -291,6 +291,7 @@ class RCAClient:
                 # Move to device
                 seq = [g.to(device) for g in sample]
                 node_mask = seq[0].get("node_masks", None)
+                feature_names = seq[0].get("feature_names", None)
                 if node_mask is not None:
                     node_mask = node_mask.to(device)
                 
@@ -568,6 +569,7 @@ class RCAClient:
                             "anomaly_state": sample_anomaly_state,
                             "system_anomaly_score": anomaly_scores,
                             "node_mask": node_mask.cpu().tolist() if node_mask is not None else None,
+                            "feature_names": feature_names,
                         }
                         node_loss_sequences[fault_type].append(sample_data)
                     except Exception as e:
