@@ -561,6 +561,7 @@ class RCAClient:
                         
                         sample_data = {
                             "loss_map": seq_arr,
+                            "run": sample[0]['run'],
                             "root_cause": root_cause,
                             "node_names": node_names,
                             "fault_type": fault_type,
@@ -630,7 +631,7 @@ class RCAClient:
                 
                 if is_fault_seq:
                     detailed_rows.append([
-                        sample_idx, fault_type, len(seq), current_sample_fault_steps_gt, det_status, d_val, 
+                        sample_idx, fault_type, sample[0]['run'], sample[0]['root_cause'],len(seq), current_sample_fault_steps_gt, det_status, d_val, 
                         f"{avg_sample_loss:.4f}", f"{s_ac1:.2f}", f"{s_ac3:.2f}", f"{s_ac5:.2f}"
                     ])
 
@@ -699,7 +700,7 @@ class RCAClient:
                 f.write(f"\n[{self.name} - {loader_name.upper()}] Evaluation Results\n")
                 if 'detailed_rows' in locals() and detailed_rows:
                     t_det = PrettyTable()
-                    t_det.field_names = ["ID", "Fault", "Len", "F-Steps", "Status", "Delay", "Recon", "AC@1", "AC@3", "AC@5"]
+                    t_det.field_names = ["ID", "Fault", "Run", "Root Cause", "Len", "F-Steps", "Status", "Delay", "Recon", "AC@1", "AC@3", "AC@5"]
                     for r in detailed_rows: t_det.add_row(r)
                     f.write(f"\n[Detailed Sample Results]\n{t_det}\n")
 
