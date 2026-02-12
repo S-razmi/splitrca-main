@@ -160,6 +160,31 @@ def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
 
 def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
     features = []
+    def func(ds):
+        norm_ds = []
+        for item in ds:
+            normal_samples = [
+            g.x for g in item if g.y.item() == 0
+        ]
+            features.extend(normal_samples)
+            mean = torch.cat(features, dim=0).mean(dim=0)
+            std = torch.cat(features, dim=0).std(dim=0)
+            std[std == 0] = 1.0e-5
+            normalized_item = []
+            for graph in item:
+                new_graph = graph.clone()
+                new_graph.x = (new_graph.x - mean) / std
+                new_graph.x = new_graph.x.clip(-10, 10)
+                normalized_item.append(new_graph)
+            norm_ds.append(normalized_item)
+        return norm_ds
+    norm_train_ds = func(train_ds)
+    norm_val_ds = func(val_ds)
+    norm_test_ds = func(test_ds)
+    return norm_train_ds, norm_val_ds, norm_test_ds
+
+def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
+    features = []
     start_index = 0 if use_traces else 4
     end_index = -1 if use_logs else -3
     indices = (start_index, end_index)
