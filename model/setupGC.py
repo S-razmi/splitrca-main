@@ -22,8 +22,8 @@ def prepare_datasets(
     data_dir,
     data_groups,
     batch_size=4,
-    seed=42,
-    test_ratio=0.2,
+    seed=None,
+    train_ratio=0.3,
     val_ratio=0.2,
     use_logs=True,
     use_traces=True,
@@ -55,7 +55,7 @@ def prepare_datasets(
         dataset = GraphMinuteDataset(experiment_name, from_cache=from_cache)
         # Split AFTER loading
         train_ds, val_ds, test_ds = get_fault_grouped_splits(
-            dataset, seed=seed, test_fault_ratio=test_ratio, val_ratio=val_ratio
+            dataset, seed=seed, train_ratio=train_ratio
         )
         train_ds, val_ds, test_ds = normalize_dataset(
             train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics

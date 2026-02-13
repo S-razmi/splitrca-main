@@ -16,8 +16,7 @@ def process_fedrca(args):
         data_groups=args.data_group,
         batch_size=args.batch_size,
         seed=args.seed,
-        test_ratio=args.split_ratio,
-        val_ratio=args.split_ratio,
+        train_ratio=args.split_ratio,
         use_logs=args.use_logs,
         use_traces=args.use_traces,
         use_metrics=args.use_metrics,
@@ -56,10 +55,10 @@ if __name__ == "__main__":
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
-        "--hidden", type=int, default=256, help="Number of hidden units."
+        "--hidden", type=int, default=16, help="Number of hidden units."
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
-    parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
+    parser.add_argument("--seed", help="seed for randomness;", type=int, default=None)
 
     parser.add_argument(
         "--datapath",
@@ -91,7 +90,7 @@ if __name__ == "__main__":
         default="all",
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=7
+        "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
         "--temperature",
@@ -100,7 +99,7 @@ if __name__ == "__main__":
         default=0.07,
     )
     parser.add_argument(
-        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
+        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4
     )
     parser.add_argument(
         "--lambda_rec", help="Reconstruction Loss constant", type=float, default=1
@@ -128,7 +127,7 @@ if __name__ == "__main__":
         "--feature_mask_ratio",
         help="Making ratio for node features",
         type=float,
-        default=0.4,
+        default=0.0,
     )
     parser.add_argument(
         "--edge_dropout",
@@ -162,10 +161,11 @@ if __name__ == "__main__":
     except IOError as msg:
         parser.error(str(msg))
 
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.cuda.manual_seed(args.seed)
+    if args.seed is not None:
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+        torch.cuda.manual_seed(args.seed)
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
