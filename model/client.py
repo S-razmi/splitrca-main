@@ -115,7 +115,6 @@ class RCAClient:
 
         for ep in range(local_epoch):
             batch_loss_rec = 0
-            batch_loss_orth = 0
             batch_count = 0
             
             # Sub-Task: Count Training Samples & Track Losses
@@ -175,20 +174,20 @@ class RCAClient:
                             target_graph = normal_seq[start_idx + window_size]
 
                             # --- Denoising: Create Masked Inputs (Safe Copy) ---
-                            masked_window = []
-                            for g in input_window:
-                                g_masked = g.clone()
-                                mask = (torch.rand_like(g.x) > self.args.feature_mask_ratio)
-                                g_masked.x = g.x * mask
-                                if g.edge_index.numel() > 0:
-                                    edge_index, _ = dropout_edge(g.edge_index, p=self.args.edge_dropout, training=True)
-                                    g_masked.edge_index = edge_index
-                                masked_window.append(g_masked)
+                            # masked_window = []
+                            # for g in input_window:
+                            #     g_masked = g.clone()
+                            #     # mask = (torch.rand_like(g.x) > self.args.feature_mask_ratio)
+                            #     # g_masked.x = g.x * mask
+                            #     # if g.edge_index.numel() > 0:
+                            #     #     edge_index, _ = dropout_edge(g.edge_index, p=self.args.edge_dropout, training=True)
+                            #     #     g_masked.edge_index = edge_index
+                            #     masked_window.append(g_masked)
 
                             self.optimizer.zero_grad()
 
                             # --- Forward ---
-                            recon = self.model(masked_window)
+                            recon = self.model(input_window)
 
                             # --- Loss (Recon + Orth) ---
                             loss = F.mse_loss(recon, target_graph.x)
@@ -216,8 +215,7 @@ class RCAClient:
 
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
-            avg_orth = batch_loss_orth / max(1, batch_count)
-            self.train_stats["trainLosses"].append(avg_rec + avg_orth)
+            self.train_stats["trainLosses"].append(avg_rec)
             
             # Store Training Composition & Loss for use in Evaluate
             # (We overwrite this every epoch, so the last epoch's values persist)
@@ -363,7 +361,7 @@ class RCAClient:
                     
                     # Flatten features to get node-level loss: [N]
                     # Summing over features as per Step 1 description: "summing the recon error of all its features"
-                    node_loss_raw = node_loss_map.sum(dim=1) 
+                    node_loss_raw = node_loss_map
                     
                     # Apply Mask if exists (Zero out Infra nodes for loss tracking if needed, 
                     # but typically we compute stats on all then mask RCA. 
@@ -400,13 +398,7 @@ class RCAClient:
                         
                         # Record metrics for "pre-detection" steps
                         # Just log recon loss for now
-                        if node_mask is not None:
-                             # avg loss of service nodes
-                             lm = (node_loss_raw * node_mask).sum() / (node_mask.sum() + 1e-9)
-                             sample_losses.append(lm.item())
-                        else:
-                             sample_losses.append(node_loss_raw.mean().item())
-                             
+                        sample_losses.append(node_loss_raw.mean().item())
                         sample_anomaly_state.append(False)
                         # Predict RC: placeholder or local max? Let's skip or use local max
                         sample_pred_rc.append("init")
@@ -425,21 +417,21 @@ class RCAClient:
                         continue
 
                     # --- 2. Compute Statistics (One-time at t == B) ---
-                    if start_idx == baseline_samples:
-                        # shape [B, N]
-                        baseline_arr = np.array(baseline_losses)
-                        median = np.median(baseline_arr, axis=0) # [N]
-                        mad = np.median(np.abs(baseline_arr - median), axis=0) # [N]
-                        robust_std = 1.4826 * np.maximum(mad, eps) # [N]
+                    # if start_idx == baseline_samples:
+                    #     # shape [B, N]
+                    #     baseline_arr = np.array(baseline_losses)
+                    #     median = np.median(baseline_arr, axis=0) # [N]
+                    #     mad = np.median(np.abs(baseline_arr - median), axis=0) # [N]
+                    #     robust_std = 1.4826 * np.maximum(mad, eps) # [N]
                         
                     # --- 3. Compute Score (t >= B) ---
                     # delta: [N]
-                    delta = loss_vector_np - median
-                    scores = delta / robust_std # [N] Anomaly Score per node
-                    
+                    # delta = loss_vector_np - median
+                    # scores = delta / robust_std # [N] Anomaly Score per node
+                    scores = loss_vector_np
                     # System Score
                     # Top-k scores
-                    topk_scores = np.sort(scores)[-top_k:]
+                    topk_scores = np.sort(scores.mean(axis=1))[-top_k:]
                     system_score = np.mean(topk_scores)
                     
                     is_alarm_raw = system_score > tau
@@ -483,7 +475,7 @@ class RCAClient:
                          masked_rc_scores = running_cum_scores
 
                     # Predicted Root Causes (Sort Descending)
-                    rc_indices = np.argsort(masked_rc_scores)[::-1] # High score = anomaly
+                    rc_indices = np.argsort(masked_rc_scores.sum(axis=1))[::-1] # High score = anomaly
                     
                     # Check RCA Accuracy
                     true_rc_list = target_graph.get("root_cause", [None])
@@ -497,19 +489,16 @@ class RCAClient:
                         pred_rc_name = str(rc_indices[0])
                     sample_pred_rc.append(pred_rc_name)
                     
-                    # Record Loss Value for reporting
-                    # Using mean of node_loss_map for consistency with previous logs, 
-                    # (masked if needed)
-                    if node_mask is not None:
-                        loss_val = (node_loss_map.sum(dim=1) * node_mask).mean().item() # Approx
-                    else:
-                        loss_val = node_loss_raw.mean().item()
+
+                    loss_val = node_loss_raw.mean().item()
                     
                     if not is_fault_seq or (t_fault is not None and current_step < t_fault):
                         recon_losses_norm.append(loss_val)
                     sample_losses.append(loss_val)
 
-                    # --- Detection Logic Handling ---
+                    # Update final RC indices for this step (will keep the last one after loop)
+                    final_rc_indices = rc_indices
+                    
                     if is_fault_seq and current_step >= t_fault:
                          current_sample_fault_steps_gt += 1
                          
@@ -578,13 +567,25 @@ class RCAClient:
 
                 if is_fault_seq:
                     y_det_true.append(1)
-                    # RCA Recall
-                    if current_sample_fault_steps_gt > 0:
-                        s_ac1 = current_sample_hits_1 / current_sample_fault_steps_gt
-                        s_ac3 = current_sample_hits_3 / current_sample_fault_steps_gt
-                        s_ac5 = current_sample_hits_5 / current_sample_fault_steps_gt
-                    else:
-                        s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
+                    # RCA Recall - BASED ON LAST STEP ONLY
+                    # We check if the LAST STEP was a faulty step. If so, we evaluate RCA on the final_rc_indices.
+                    # If the sequence ended before fault (shouldn't happen if is_fault_seq is True usually), or 
+                    # if the loop finished, final_rc_indices holds the last prediction.
+                    
+                    s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
+
+                    # Check if we have a valid last prediction and if the last step was indeed part of the fault window
+                    # (Strictly speaking, if it's a fault sequence, we want to know if we diagnosed it by the end)
+                    
+                    if final_rc_indices is not None and true_rc and node_names:
+                        try:
+                             true_idx = node_names.index(true_rc)
+                             # Check rank in LAST step's prediction
+                             if true_idx in final_rc_indices[:1]: s_ac1 = 1.0
+                             if true_idx in final_rc_indices[:3]: s_ac3 = 1.0
+                             if true_idx in final_rc_indices[:5]: s_ac5 = 1.0
+                        except ValueError:
+                             pass
                     
                     per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
                     per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
@@ -749,7 +750,6 @@ class RCAClient:
 
         return {
             "val_rec_loss": avg_rec_val,
-            "val_orth_loss": 0.0,
             "ad_f1_score": ad_f1,
             "ad_prec_score": ad_prec,
             "ad_rec_score": ad_rec,
