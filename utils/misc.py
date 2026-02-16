@@ -123,22 +123,25 @@ def convert_timestamp_column(
     return df
 
 
-def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
+def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
     # Group sample indices by fault type
     groups = defaultdict(list)
     for i, fault in enumerate(ds.fault_ids):
         groups[fault].append(i)
 
     fault_types = list(groups.keys())
-
+    
+    train_len = max(min_train_size,int(len(fault_types) * train_ratio))
+    val_len = (len(fault_types) - train_len) // 2
+    test_len = len(fault_types) - train_len - val_len
     # Split fault types (not samples!)
-    train_faults, test_faults = train_test_split(
-        fault_types, test_size=test_fault_ratio, random_state=seed
+    train_faults, test_faults = train_test_split(   
+        fault_types, test_size=test_len, random_state=seed
     )
 
     # From train faults get val faults
     train_faults, val_faults = train_test_split(
-        train_faults, test_size=val_ratio, random_state=seed
+        train_faults, test_size=val_len, random_state=seed
     )
 
     def collect_indices(fault_list):
