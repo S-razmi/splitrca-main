@@ -56,12 +56,11 @@ def run_env(
         else:
             selected_clients = server.randomSample_clients(clients, frac)
         # -------------------------------
-        # 2. Local Training & Prototype Extraction
+        # 2. Local Training
         # -------------------------------
-        client_prototypes_list = []
 
         for client in selected_clients:
-            # Train and get the updated local codebook (1 prototype per fault)
+            # Train
 
             client.local_train(local_epoch)
 
