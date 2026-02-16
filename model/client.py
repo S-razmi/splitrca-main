@@ -299,11 +299,9 @@ class RCAClient:
                     t_fault = seq_labels.index(1)
                     ft_raw = seq[t_fault].get("fault_type", ["unknown"])
                     fault_type = ft_raw[0] if isinstance(ft_raw, list) else ft_raw
-                    is_fault_seq = True
                 except ValueError:
                     t_fault = None
                     fault_type = "Normal"
-                    is_fault_seq = False
                 
                 # Setup Stats Entry
                 if fault_type not in per_fault_stats:
@@ -404,7 +402,7 @@ class RCAClient:
                         sample_pred_rc.append("init")
                         
                         # Fingerprint
-                        if is_fault_seq and current_step >= t_fault:
+                        if current_step >= t_fault:
                              current_sample_fault_steps_gt += 1 # It is a faulty step, even if we are calibrating
                              if node_mask is not None:
                                  m_expanded = node_mask.view(-1, 1).to(device)
@@ -492,14 +490,14 @@ class RCAClient:
 
                     loss_val = node_loss_raw.mean().item()
                     
-                    if not is_fault_seq or (t_fault is not None and current_step < t_fault):
+                    if (t_fault is not None and current_step < t_fault):
                         recon_losses_norm.append(loss_val)
                     sample_losses.append(loss_val)
 
                     # Update final RC indices for this step (will keep the last one after loop)
                     final_rc_indices = rc_indices
                     
-                    if is_fault_seq and current_step >= t_fault:
+                    if current_step >= t_fault:
                          current_sample_fault_steps_gt += 1
                          
                          if is_alarm_confirmed:
@@ -522,7 +520,7 @@ class RCAClient:
                     
                     
                     # Fingerprint Accumulation
-                    if is_fault_seq and current_step >= t_fault:
+                    if current_step >= t_fault:
                         if node_mask is not None:
                              m_expanded = node_mask.view(-1, 1).to(device)
                              step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
@@ -536,7 +534,7 @@ class RCAClient:
                 per_fault_stats[fault_type]['sample_recon'].append(avg_sample_loss)
                 
                 # Save loss maps
-                if is_fault_seq and save_dir:
+                if save_dir:
                     if fault_type not in node_loss_sequences: node_loss_sequences[fault_type] = []
                     try:
                         ref_graph = seq[t_fault] if t_fault is not None and t_fault < len(seq) else seq[-1]
@@ -565,76 +563,66 @@ class RCAClient:
                     except Exception as e:
                         print(f"Error stacking for {fault_type}: {e}")
 
-                if is_fault_seq:
-                    y_det_true.append(1)
-                    # RCA Recall - BASED ON LAST STEP ONLY
-                    # We check if the LAST STEP was a faulty step. If so, we evaluate RCA on the final_rc_indices.
-                    # If the sequence ended before fault (shouldn't happen if is_fault_seq is True usually), or 
-                    # if the loop finished, final_rc_indices holds the last prediction.
-                    
-                    s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
 
-                    # Check if we have a valid last prediction and if the last step was indeed part of the fault window
-                    # (Strictly speaking, if it's a fault sequence, we want to know if we diagnosed it by the end)
-                    
-                    if final_rc_indices is not None and true_rc and node_names:
-                        try:
-                             true_idx = node_names.index(true_rc)
-                             # Check rank in LAST step's prediction
-                             if true_idx in final_rc_indices[:1]: s_ac1 = 1.0
-                             if true_idx in final_rc_indices[:3]: s_ac3 = 1.0
-                             if true_idx in final_rc_indices[:5]: s_ac5 = 1.0
-                        except ValueError:
-                             pass
-                    
-                    per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
-                    per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
-                    per_fault_stats[fault_type]['sample_ac5'].append(s_ac5)
+                y_det_true.append(1)
+                # RCA Recall - BASED ON LAST STEP ONLY
+                # We check if the LAST STEP was a faulty step. If so, we evaluate RCA on the final_rc_indices.
+                # If the sequence ended before fault, or 
+                # if the loop finished, final_rc_indices holds the last prediction.
+                
+                s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
 
-                    if detected:
-                        y_det_pred.append(1)
-                        per_fault_stats[fault_type]['tp'] += 1
-                        if detection_time is not None and t_fault is not None:
-                            delay = detection_time - t_fault
-                            per_fault_stats[fault_type]['delays'].append(delay)
-                    else:
-                        y_det_pred.append(0)
-                        per_fault_stats[fault_type]['fn'] += 1
+                # Check if we have a valid last prediction and if the last step was indeed part of the fault window
+                # (Strictly speaking, if it's a fault sequence, we want to know if we diagnosed it by the end)
+                
+                if final_rc_indices is not None and true_rc and node_names:
+                    try:
+                            true_idx = node_names.index(true_rc)
+                            # Check rank in LAST step's prediction
+                            if true_idx in final_rc_indices[:1]: s_ac1 = 1.0
+                            if true_idx in final_rc_indices[:3]: s_ac3 = 1.0
+                            if true_idx in final_rc_indices[:5]: s_ac5 = 1.0
+                    except ValueError:
+                            pass
+                
+                per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
+                per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
+                per_fault_stats[fault_type]['sample_ac5'].append(s_ac5)
+
+                if detected:
+                    y_det_pred.append(1)
+                    per_fault_stats[fault_type]['tp'] += 1
+                    if detection_time is not None and t_fault is not None:
+                        delay = detection_time - t_fault
+                        per_fault_stats[fault_type]['delays'].append(delay)
+                else:
+                    y_det_pred.append(0)
+                    per_fault_stats[fault_type]['fn'] += 1
+                    
+                # Classification (Diagnosis) - Diagnosis of the FAULT TYPE (not Root Cause)
+                if self.training_mode == "contrastive" and detected and prototypes is not None:
+                        fp = self.model.get_fingerprint(seq)
+                        if fp.dim() == 1: fp = fp.unsqueeze(0)
+                        dists = torch.cdist(fp, prototypes)
+                        min_dist, idx = torch.min(dists, dim=1)
                         
-                    # Classification (Diagnosis) - Diagnosis of the FAULT TYPE (not Root Cause)
-                    if self.training_mode == "contrastive" and detected and prototypes is not None:
-                         fp = self.model.get_fingerprint(seq)
-                         if fp.dim() == 1: fp = fp.unsqueeze(0)
-                         dists = torch.cdist(fp, prototypes)
-                         min_dist, idx = torch.min(dists, dim=1)
-                         
-                         if min_dist.item() > fault_detection_threshold:
-                             pred_cls = "unknown"
-                         else:
-                             pred_cls = keys[idx.item()]
-                        
-                         y_cls_true.append(fault_type)
-                         y_cls_pred.append(pred_cls)
-
-                else: # Normal
-                    y_det_true.append(0)
-                    if detected:
-                        y_det_pred.append(1)
-                        per_fault_stats[fault_type]['fp'] += 1
-                    else:
-                        y_det_pred.append(0)
-                        per_fault_stats[fault_type]['tn'] += 1
+                        if min_dist.item() > fault_detection_threshold:
+                            pred_cls = "unknown"
+                        else:
+                            pred_cls = keys[idx.item()]
+                    
+                        y_cls_true.append(fault_type)
+                        y_cls_pred.append(pred_cls)
                 
                 # Store Detailed Resutls
                 if 'detailed_rows' not in locals(): detailed_rows = []
-                det_status = "TP" if (is_fault_seq and detected) else "FN" if is_fault_seq else "FP" if detected else "TN"
-                d_val = detection_time - t_fault if (is_fault_seq and detected and detection_time and t_fault) else "-"
+                det_status = "TP" if (detected) else "FN"
+                d_val = detection_time - t_fault if (detected and detection_time and t_fault) else "-"
                 
-                if is_fault_seq:
-                    detailed_rows.append([
-                        sample_idx, fault_type, sample[0]['run'], sample[0]['root_cause'],len(seq), current_sample_fault_steps_gt, det_status, d_val, 
-                        f"{avg_sample_loss:.4f}", f"{s_ac1:.2f}", f"{s_ac3:.2f}", f"{s_ac5:.2f}"
-                    ])
+                detailed_rows.append([
+                    sample_idx, fault_type, sample[0]['run'], sample[0]['root_cause'],len(seq), current_sample_fault_steps_gt, det_status, d_val, 
+                    f"{avg_sample_loss:.4f}", f"{s_ac1:.2f}", f"{s_ac3:.2f}", f"{s_ac5:.2f}"
+                ])
 
         # --- Reporting ---
         avg_rec_val = np.mean(recon_losses_norm) if recon_losses_norm else 0.0
