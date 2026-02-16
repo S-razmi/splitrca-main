@@ -7,48 +7,6 @@ from torch_geometric.utils import dropout_edge
 from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
 from prettytable import PrettyTable
 
-
-class PrototypicalContrastiveLoss:
-    def __init__(self, temperature=0.07):
-        super().__init__()
-        self.temperature = temperature
-
-    def __call__(self, finger_print, codebook, label_str):
-        """
-        Aligns local_embedding with the global prototype for 'label_str'.
-        """
-        # 1. Validation: We need a codebook and the label must exist in it
-        if not codebook or label_str not in codebook:
-            return torch.tensor(0.0, device=finger_print.device)
-
-        # 2. Prepare Prototypes
-        # We assume global_codebook values are [1, Hidden] or [Hidden]
-        # Stack them into [Num_Classes, Hidden]
-        keys = list(codebook.keys())
-        prototypes = []
-        for k in keys:
-            p = codebook[k].to(finger_print.device)
-            if p.dim() == 2:
-                p = p.squeeze(0)
-            prototypes.append(p)
-        prototypes = torch.stack(prototypes)
-
-        # 3. Target Index
-        target_idx = keys.index(label_str)
-        target = torch.tensor([target_idx], device=finger_print.device)
-
-        # 4. Cosine Similarity
-        # Normalize local embedding and prototypes
-        local_norm = F.normalize(finger_print.unsqueeze(0), p=2, dim=1)  # [1, Hidden]
-        proto_norm = F.normalize(prototypes, p=2, dim=1)  # [Num_Classes, Hidden]
-
-        # Logits: [1, Num_Classes]
-        logits = torch.mm(local_norm, proto_norm.t()) / self.temperature
-
-        # 5. Cross Entropy
-        return F.cross_entropy(logits, target)
-
-
 class RCAClient:
     def __init__(
         self,
@@ -58,7 +16,6 @@ class RCAClient:
         train_size,
         dataLoader,
         optimizer,
-        contrastive_criterion,
         args,
     ):
         self.model = model.to(args.device)
@@ -75,43 +32,17 @@ class RCAClient:
             "testLosses": [],
         }
         self.logged_train_stats = False  # Track if we have logged dataset info
-        self.training_mode = "representation"
-        self.contrastive_crit = contrastive_criterion
-        # Local Codebook candidates (Fault Label -> List of projected Embeddings)
-        # We accumulate these during Phase B of training
-        self.local_clusters = {}
-        self.server_codebook = {}
 
-    def local_train(self, local_epoch, training_mode="joint", log_file=None):
+    def local_train(self, local_epoch):
         """
         Executes the Dual-Phase training:
         Phase A (Normal Data): Updates weights (Backprop).
         Phase B (Abnormal Data): Freezes weights, extracts Prototypes (Inference).
         """
-        try:
-            from prettytable import PrettyTable
-            HAS_PT = True
-        except ImportError:
-            HAS_PT = False
             
         train_loader = self.dataLoader["train"]
         device = self.args.device
         self.model.train()
-        self.training_mode = training_mode
-        # 2. Freezing Logic (Stability Mechanism)
-        if self.training_mode == "contrastive":
-            # Freeze private decoder branches to keep encoder stable
-            # Assuming standard names 'priv_gnn', 'priv_gru', 'priv_recon_head'
-            for name, param in self.model.named_parameters():
-                if "priv" in name or "decoder" in name:
-                    param.requires_grad = False
-                else:
-                    # Keep shared encoder ('pub') and attention trainable
-                    param.requires_grad = True
-        else:
-            # Unfreeze everything for representation learning
-            for param in self.model.parameters():
-                param.requires_grad = True
 
         for ep in range(local_epoch):
             batch_loss_rec = 0
@@ -162,12 +93,11 @@ class RCAClient:
                 # ============================================================
                 # PHASE A: REPRESENTATION LEARNING (Normal Data)
                 # ============================================================
-                if self.training_mode in ["representation", "joint"]:
-                    if t_i > window_size:
-                        normal_seq = seq_on_device[:t_i]
-                        max_start = len(normal_seq) - window_size - 1
+                if t_i > window_size:
+                    normal_seq = seq_on_device[:t_i]
+                    max_start = len(normal_seq) - window_size - 1
 
-                        for start_idx in range(max_start):
+                    for start_idx in range(max_start):
                             input_window = normal_seq[
                                 start_idx : start_idx + window_size
                             ]
@@ -206,25 +136,15 @@ class RCAClient:
                      avg_s_loss = current_sample_loss_sum / current_sample_steps
                      train_fault_losses[ft].append(avg_s_loss)
 
-                # ============================================================
-                # PHASE B: METRIC LEARNING (Fault Sequences)
-                # ============================================================
-                if self.training_mode in ["contrastive", "joint"]:
-                     # ... (Contrastive logic unchanged for loss tracking purpose as it is not recon loss) ...
-                     pass
-
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
             self.train_stats["trainLosses"].append(avg_rec)
             
-            # Store Training Composition & Loss for use in Evaluate
-            # (We overwrite this every epoch, so the last epoch's values persist)
-            if ep == 0: # Using ep=0 as implemented previously
-                 losses_to_store = {}
-                 for ft, loss_list in train_fault_losses.items():
-                     losses_to_store[ft] = np.mean(loss_list) if loss_list else 0.0
-                 
-                 self.latest_train_metrics = {
+            losses_to_store = {}
+            for ft, loss_list in train_fault_losses.items():
+                losses_to_store[ft] = np.mean(loss_list) if loss_list else 0.0
+            
+            self.latest_train_metrics = {
                      'counts': train_fault_counts,
                      'losses': losses_to_store
                  }
@@ -233,9 +153,7 @@ class RCAClient:
         self,
         loader_name="val",
         top_k=3,
-        eps=1e-6,
         baseline_samples=3,
-        fault_detection_threshold=10,
         tau=6.0,
         consecutive_anomaly_steps=1,
         log_file=None,
@@ -254,22 +172,6 @@ class RCAClient:
         
         # storage for node_loss_map sequences
         node_loss_sequences = {}
-
-        # 1. Prepare Codebook for Classification
-        keys = []
-        prototypes = None
-        if self.training_mode == "contrastive":
-            if self.args.enable_fl:
-                keys = list(self.server_codebook.keys())
-                source_book = self.server_codebook
-            else:
-                keys = list(self.local_clusters.keys())
-                source_book = self.local_clusters
-            
-            if keys:
-                prototypes = torch.stack(
-                    [source_book[k].to(device).view(-1) for k in keys]
-                )
 
         # 2. Stats Containers
         per_fault_stats = {} 
@@ -599,21 +501,6 @@ class RCAClient:
                     y_det_pred.append(0)
                     per_fault_stats[fault_type]['fn'] += 1
                     
-                # Classification (Diagnosis) - Diagnosis of the FAULT TYPE (not Root Cause)
-                if self.training_mode == "contrastive" and detected and prototypes is not None:
-                        fp = self.model.get_fingerprint(seq)
-                        if fp.dim() == 1: fp = fp.unsqueeze(0)
-                        dists = torch.cdist(fp, prototypes)
-                        min_dist, idx = torch.min(dists, dim=1)
-                        
-                        if min_dist.item() > fault_detection_threshold:
-                            pred_cls = "unknown"
-                        else:
-                            pred_cls = keys[idx.item()]
-                    
-                        y_cls_true.append(fault_type)
-                        y_cls_pred.append(pred_cls)
-                
                 # Store Detailed Resutls
                 if 'detailed_rows' not in locals(): detailed_rows = []
                 det_status = "TP" if (detected) else "FN"

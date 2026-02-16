@@ -7,7 +7,7 @@ from torch.utils.data import DataLoader
 
 from model.models import LocalFedRCA, GlobalFedRCA, DummyModel
 from model.server import Server
-from model.client import RCAClient, PrototypicalContrastiveLoss
+from model.client import RCAClient
 from utils.graph_dataset import GraphMinuteDataset
 from utils.misc import (
     get_fault_grouped_splits,
@@ -92,9 +92,6 @@ def setup_devices(splitedData, args):
         first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
         train_size = first_seq[-1].x.size(0)
-        contrastive_criterion = PrototypicalContrastiveLoss(
-            temperature=args.temperature
-        )
         if args.model == "fedrca":
             cmodel_gc = LocalFedRCA(
                 num_node_features,
@@ -111,7 +108,6 @@ def setup_devices(splitedData, args):
                 train_size,
                 dataloaders,
                 optimizer,
-                contrastive_criterion,
                 args,
             )
         )

@@ -58,7 +58,7 @@ if __name__ == "__main__":
         "--hidden", type=int, default=16, help="Number of hidden units."
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
-    parser.add_argument("--seed", help="seed for randomness;", type=int, default=None)
+    parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
     parser.add_argument(
         "--datapath",
@@ -116,9 +116,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--use_traces", help="include traces in input", type=bool, default=True
     )
-    parser.add_argument(
-        "--error_safety_margin", help="error safety margin", type=float, default=1.5
-    )
 
     parser.add_argument(
         "--from_cache", help="use cached data", type=bool, default=True
@@ -137,9 +134,6 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--top_k", help="Top k for evaluation", type=int, default=3
-    )
-    parser.add_argument(
-        "--eps", help="Epsilon for evaluation", type=float, default=1e-6
     )
     parser.add_argument(
         "--baseline_samples", help="Number of baseline samples", type=int, default=3

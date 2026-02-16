@@ -59,32 +59,18 @@ def run_env(
         # 2. Local Training & Prototype Extraction
         # -------------------------------
         client_prototypes_list = []
-        if round_idx > args.recon_round:
-            training_mode = "contrastive"
-        else:
-            training_mode = "representation"
+
         for client in selected_clients:
             # Train and get the updated local codebook (1 prototype per fault)
 
-            client.local_train(local_epoch, training_mode=training_mode)
+            client.local_train(local_epoch)
 
-            local_codebook = client.local_clusters
-            # Collect codebook for server aggregation (only if not empty)
-            if local_codebook:
-                client_prototypes_list.append(local_codebook)
         # -------------------------------
         # 3. Server Aggregation
         # -------------------------------
         # A. Aggregate Weights (Weighted Average)
         if args.enable_fl:
             server.aggregate_weights(selected_clients, weighted=True)
-
-        # B. Aggregate Prototypes (Update Global Codebook)
-            if client_prototypes_list:
-                server.aggregate_prototypes(client_prototypes_list)
-                print(
-                    f"  [Server] Aggregated prototypes from {len(client_prototypes_list)} clients."
-                )
 
         # -------------------------------
         # 4. Broadcast Updates
@@ -126,9 +112,7 @@ def run_env(
                 eval_results = client.evaluate(
                     loader_name="val", 
                     top_k=args.top_k, 
-                    eps=args.eps, 
                     baseline_samples=args.baseline_samples, 
-                    fault_detection_threshold=args.fault_detection_threshold, 
                     tau=args.tau, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     log_file=log_file, 
