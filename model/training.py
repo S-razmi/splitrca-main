@@ -106,7 +106,6 @@ def run_env(
                 "sizes": [],
                 "train_loss": [],
                 "val_rec_loss": [],
-                "val_orth_loss": [],
                 "ad_f1_score": [],
                 "ad_prec_score": [],
                 "ad_rec_score": [],
@@ -147,7 +146,6 @@ def run_env(
                 metrics["sizes"].append(client.train_size)
                 metrics["train_loss"].append(train_loss)
                 metrics["val_rec_loss"].append(eval_results["val_rec_loss"])
-                metrics["val_orth_loss"].append(eval_results["val_orth_loss"])
                 metrics["ad_f1_score"].append(eval_results["ad_f1_score"])
                 metrics["ad_prec_score"].append(eval_results["ad_prec_score"])
                 metrics["ad_rec_score"].append(eval_results["ad_rec_score"])
@@ -174,7 +172,6 @@ def run_env(
 
             w_train_loss = weighted_avg("train_loss")
             w_val_rec_loss = weighted_avg("val_rec_loss")
-            w_val_orth_loss = weighted_avg("val_orth_loss")
             w_ad_f1 = weighted_avg("ad_f1_score")
             w_ad_prec = weighted_avg("ad_prec_score")
             w_ad_rec = weighted_avg("ad_rec_score")
@@ -184,7 +181,7 @@ def run_env(
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
             print(
-                f"Reconstruction Loss: Train={w_train_loss:.4f} | Val={w_val_rec_loss:.4f} | Orth={w_val_orth_loss:.4f}"
+                f"Reconstruction Loss: Train={w_train_loss:.4f} | Val={w_val_rec_loss:.4f}"
             )
             print(
                 f"Anomaly Detection  : F1={w_ad_f1:.4f} (Prec={w_ad_prec:.4f}, Rec={w_ad_rec:.4f})"
@@ -199,7 +196,6 @@ def run_env(
                 f"Round {round_idx}: "
                 f"TrainLoss={w_train_loss:.4f} "
                 f"ValRecLoss={w_val_rec_loss:.4f} "
-                f"ValOrthLoss={w_val_orth_loss:.4f} "
                 f"AD_F1={w_ad_f1:.4f} "
                 f"FD_F1={w_fd_f1:.4f}\n"
             )
@@ -212,7 +208,6 @@ def run_env(
                 "round": [round_idx],
                 "train_loss": [w_train_loss],
                 "val_rec_loss": [w_val_rec_loss],
-                "val_orth_loss": [w_val_orth_loss],
                 "ad_f1": [w_ad_f1],
                 "fd_f1": [w_fd_f1]
             }

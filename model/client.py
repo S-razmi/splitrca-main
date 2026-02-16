@@ -189,7 +189,7 @@ class RCAClient:
                             # --- Forward ---
                             recon = self.model(input_window)
 
-                            # --- Loss (Recon + Orth) ---
+                            # --- Loss (Recon) ---
                             loss = F.mse_loss(recon, target_graph.x)
                             
                             if self.args.model != "dummy":
