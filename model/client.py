@@ -232,6 +232,7 @@ class RCAClient:
                 current_sample_fault_steps_gt = 0
                 
                 sample_loss_maps = []
+                sample_preds = []
                 sample_pred_rc = []
                 sample_anomaly_state = []
                 anomaly_scores = []
@@ -279,6 +280,8 @@ class RCAClient:
 
                     # Store loss map for saving
                     sample_loss_maps.append(node_loss_map.detach().cpu().numpy()) # [N, F]
+                    sample_preds.append(recon.detach().cpu().numpy())
+
 
                     # --- 1. Baseline Collection ---
                     # We use strict relative index for baseline: 0 to B-1
@@ -446,10 +449,14 @@ class RCAClient:
                         node_names = nn_list[0] if isinstance(nn_list, list) else nn_list
                         
                         seq_arr = np.stack(sample_loss_maps, axis=0)
+                        pred_arr = np.stack(sample_preds, axis=0)
+                        input_arr = np.stack([g.x.detach().cpu().numpy() for g in seq], axis=0)
                         processed_labels = seq_labels[window_size:]
                         
                         sample_data = {
                             "loss_map": seq_arr,
+                            "predictions": pred_arr,
+                            "original_input": input_arr,
                             "run": sample[0]['run'],
                             "root_cause": root_cause,
                             "node_names": node_names,
