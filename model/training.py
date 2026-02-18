@@ -56,35 +56,20 @@ def run_env(
         else:
             selected_clients = server.randomSample_clients(clients, frac)
         # -------------------------------
-        # 2. Local Training & Prototype Extraction
+        # 2. Local Training
         # -------------------------------
-        client_prototypes_list = []
-        if round_idx > args.recon_round:
-            training_mode = "contrastive"
-        else:
-            training_mode = "representation"
+
         for client in selected_clients:
-            # Train and get the updated local codebook (1 prototype per fault)
+            # Train
 
-            client.local_train(local_epoch, training_mode=training_mode)
+            client.local_train(local_epoch)
 
-            local_codebook = client.local_clusters
-            # Collect codebook for server aggregation (only if not empty)
-            if local_codebook:
-                client_prototypes_list.append(local_codebook)
         # -------------------------------
         # 3. Server Aggregation
         # -------------------------------
         # A. Aggregate Weights (Weighted Average)
         if args.enable_fl:
             server.aggregate_weights(selected_clients, weighted=True)
-
-        # B. Aggregate Prototypes (Update Global Codebook)
-            if client_prototypes_list:
-                server.aggregate_prototypes(client_prototypes_list)
-                print(
-                    f"  [Server] Aggregated prototypes from {len(client_prototypes_list)} clients."
-                )
 
         # -------------------------------
         # 4. Broadcast Updates
@@ -106,7 +91,6 @@ def run_env(
                 "sizes": [],
                 "train_loss": [],
                 "val_rec_loss": [],
-                "val_orth_loss": [],
                 "ad_f1_score": [],
                 "ad_prec_score": [],
                 "ad_rec_score": [],
@@ -127,9 +111,7 @@ def run_env(
                 eval_results = client.evaluate(
                     loader_name="val", 
                     top_k=args.top_k, 
-                    eps=args.eps, 
                     baseline_samples=args.baseline_samples, 
-                    fault_detection_threshold=args.fault_detection_threshold, 
                     tau=args.tau, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     log_file=log_file, 
@@ -147,7 +129,6 @@ def run_env(
                 metrics["sizes"].append(client.train_size)
                 metrics["train_loss"].append(train_loss)
                 metrics["val_rec_loss"].append(eval_results["val_rec_loss"])
-                metrics["val_orth_loss"].append(eval_results["val_orth_loss"])
                 metrics["ad_f1_score"].append(eval_results["ad_f1_score"])
                 metrics["ad_prec_score"].append(eval_results["ad_prec_score"])
                 metrics["ad_rec_score"].append(eval_results["ad_rec_score"])
@@ -158,7 +139,6 @@ def run_env(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f} | Val Recon: {eval_results['val_rec_loss']:.4f} | "
                     f"AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | "
-                    # f"FD F1: {eval_results['fd_f1_score']:.4f} (Acc: {eval_results['fd_acc_score']:.4f})"
                     f"AC@1 {eval_results['rca_acc'][0]:.2}, AC@3 {eval_results['rca_acc'][1]:.2}, AC@5 {eval_results['rca_acc'][2]:.2}, Avg@5 {eval_results['rca_acc'][3]:.2} |"
                 )
 
@@ -174,7 +154,6 @@ def run_env(
 
             w_train_loss = weighted_avg("train_loss")
             w_val_rec_loss = weighted_avg("val_rec_loss")
-            w_val_orth_loss = weighted_avg("val_orth_loss")
             w_ad_f1 = weighted_avg("ad_f1_score")
             w_ad_prec = weighted_avg("ad_prec_score")
             w_ad_rec = weighted_avg("ad_rec_score")
@@ -184,7 +163,7 @@ def run_env(
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
             print(
-                f"Reconstruction Loss: Train={w_train_loss:.4f} | Val={w_val_rec_loss:.4f} | Orth={w_val_orth_loss:.4f}"
+                f"Reconstruction Loss: Train={w_train_loss:.4f} | Val={w_val_rec_loss:.4f}"
             )
             print(
                 f"Anomaly Detection  : F1={w_ad_f1:.4f} (Prec={w_ad_prec:.4f}, Rec={w_ad_rec:.4f})"
@@ -199,7 +178,6 @@ def run_env(
                 f"Round {round_idx}: "
                 f"TrainLoss={w_train_loss:.4f} "
                 f"ValRecLoss={w_val_rec_loss:.4f} "
-                f"ValOrthLoss={w_val_orth_loss:.4f} "
                 f"AD_F1={w_ad_f1:.4f} "
                 f"FD_F1={w_fd_f1:.4f}\n"
             )
@@ -212,7 +190,6 @@ def run_env(
                 "round": [round_idx],
                 "train_loss": [w_train_loss],
                 "val_rec_loss": [w_val_rec_loss],
-                "val_orth_loss": [w_val_orth_loss],
                 "ad_f1": [w_ad_f1],
                 "fd_f1": [w_fd_f1]
             }

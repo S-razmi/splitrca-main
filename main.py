@@ -16,8 +16,7 @@ def process_fedrca(args):
         data_groups=args.data_group,
         batch_size=args.batch_size,
         seed=args.seed,
-        test_ratio=args.split_ratio,
-        val_ratio=args.split_ratio,
+        train_ratio=args.split_ratio,
         use_logs=args.use_logs,
         use_traces=args.use_traces,
         use_metrics=args.use_metrics,
@@ -56,9 +55,10 @@ if __name__ == "__main__":
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
-        "--hidden", type=int, default=256, help="Number of hidden units."
+        "--hidden", type=int, default=16, help="Number of hidden units."
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
+
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
 
     parser.add_argument(
@@ -91,22 +91,10 @@ if __name__ == "__main__":
         default="all",
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=7
+        "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
-        "--temperature",
-        help="Temperature Variable for calculating prototype contrastive loss",
-        type=int,
-        default=0.07,
-    )
-    parser.add_argument(
-        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
-    )
-    parser.add_argument(
-        "--lambda_rec", help="Reconstruction Loss constant", type=float, default=1
-    )
-    parser.add_argument(
-        "--lambda_con", help="Contrastive Loss constant", type=float, default=1
+        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4
     )
     parser.add_argument(
         "--use_logs", help="include logs in input", type=bool, default=True
@@ -117,9 +105,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--use_traces", help="include traces in input", type=bool, default=True
     )
-    parser.add_argument(
-        "--error_safety_margin", help="error safety margin", type=float, default=1.5
-    )
 
     parser.add_argument(
         "--from_cache", help="use cached data", type=bool, default=True
@@ -128,7 +113,7 @@ if __name__ == "__main__":
         "--feature_mask_ratio",
         help="Making ratio for node features",
         type=float,
-        default=0.4,
+        default=0.0,
     )
     parser.add_argument(
         "--edge_dropout",
@@ -138,9 +123,6 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--top_k", help="Top k for evaluation", type=int, default=3
-    )
-    parser.add_argument(
-        "--eps", help="Epsilon for evaluation", type=float, default=1e-6
     )
     parser.add_argument(
         "--baseline_samples", help="Number of baseline samples", type=int, default=3
@@ -162,10 +144,11 @@ if __name__ == "__main__":
     except IOError as msg:
         parser.error(str(msg))
 
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.cuda.manual_seed(args.seed)
+    if args.seed is not None:
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+        torch.cuda.manual_seed(args.seed)
 
     args.device = "cuda" if torch.cuda.is_available() else "cpu"
 

@@ -7,48 +7,6 @@ from torch_geometric.utils import dropout_edge
 from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
 from prettytable import PrettyTable
 
-
-class PrototypicalContrastiveLoss:
-    def __init__(self, temperature=0.07):
-        super().__init__()
-        self.temperature = temperature
-
-    def __call__(self, finger_print, codebook, label_str):
-        """
-        Aligns local_embedding with the global prototype for 'label_str'.
-        """
-        # 1. Validation: We need a codebook and the label must exist in it
-        if not codebook or label_str not in codebook:
-            return torch.tensor(0.0, device=finger_print.device)
-
-        # 2. Prepare Prototypes
-        # We assume global_codebook values are [1, Hidden] or [Hidden]
-        # Stack them into [Num_Classes, Hidden]
-        keys = list(codebook.keys())
-        prototypes = []
-        for k in keys:
-            p = codebook[k].to(finger_print.device)
-            if p.dim() == 2:
-                p = p.squeeze(0)
-            prototypes.append(p)
-        prototypes = torch.stack(prototypes)
-
-        # 3. Target Index
-        target_idx = keys.index(label_str)
-        target = torch.tensor([target_idx], device=finger_print.device)
-
-        # 4. Cosine Similarity
-        # Normalize local embedding and prototypes
-        local_norm = F.normalize(finger_print.unsqueeze(0), p=2, dim=1)  # [1, Hidden]
-        proto_norm = F.normalize(prototypes, p=2, dim=1)  # [Num_Classes, Hidden]
-
-        # Logits: [1, Num_Classes]
-        logits = torch.mm(local_norm, proto_norm.t()) / self.temperature
-
-        # 5. Cross Entropy
-        return F.cross_entropy(logits, target)
-
-
 class RCAClient:
     def __init__(
         self,
@@ -58,7 +16,6 @@ class RCAClient:
         train_size,
         dataLoader,
         optimizer,
-        contrastive_criterion,
         args,
     ):
         self.model = model.to(args.device)
@@ -75,47 +32,20 @@ class RCAClient:
             "testLosses": [],
         }
         self.logged_train_stats = False  # Track if we have logged dataset info
-        self.training_mode = "representation"
-        self.contrastive_crit = contrastive_criterion
-        # Local Codebook candidates (Fault Label -> List of projected Embeddings)
-        # We accumulate these during Phase B of training
-        self.local_clusters = {}
-        self.server_codebook = {}
 
-    def local_train(self, local_epoch, training_mode="joint", log_file=None):
+    def local_train(self, local_epoch):
         """
         Executes the Dual-Phase training:
         Phase A (Normal Data): Updates weights (Backprop).
         Phase B (Abnormal Data): Freezes weights, extracts Prototypes (Inference).
         """
-        try:
-            from prettytable import PrettyTable
-            HAS_PT = True
-        except ImportError:
-            HAS_PT = False
             
         train_loader = self.dataLoader["train"]
         device = self.args.device
         self.model.train()
-        self.training_mode = training_mode
-        # 2. Freezing Logic (Stability Mechanism)
-        if self.training_mode == "contrastive":
-            # Freeze private decoder branches to keep encoder stable
-            # Assuming standard names 'priv_gnn', 'priv_gru', 'priv_recon_head'
-            for name, param in self.model.named_parameters():
-                if "priv" in name or "decoder" in name:
-                    param.requires_grad = False
-                else:
-                    # Keep shared encoder ('pub') and attention trainable
-                    param.requires_grad = True
-        else:
-            # Unfreeze everything for representation learning
-            for param in self.model.parameters():
-                param.requires_grad = True
 
         for ep in range(local_epoch):
             batch_loss_rec = 0
-            batch_loss_orth = 0
             batch_count = 0
             
             # Sub-Task: Count Training Samples & Track Losses
@@ -163,34 +93,33 @@ class RCAClient:
                 # ============================================================
                 # PHASE A: REPRESENTATION LEARNING (Normal Data)
                 # ============================================================
-                if self.training_mode in ["representation", "joint"]:
-                    if t_i > window_size:
-                        normal_seq = seq_on_device[:t_i]
-                        max_start = len(normal_seq) - window_size - 1
+                if t_i > window_size:
+                    normal_seq = seq_on_device[:t_i]
+                    max_start = len(normal_seq) - window_size - 1
 
-                        for start_idx in range(max_start):
+                    for start_idx in range(max_start):
                             input_window = normal_seq[
                                 start_idx : start_idx + window_size
                             ]
                             target_graph = normal_seq[start_idx + window_size]
 
                             # --- Denoising: Create Masked Inputs (Safe Copy) ---
-                            masked_window = []
-                            for g in input_window:
-                                g_masked = g.clone()
-                                mask = (torch.rand_like(g.x) > self.args.feature_mask_ratio)
-                                g_masked.x = g.x * mask
-                                if g.edge_index.numel() > 0:
-                                    edge_index, _ = dropout_edge(g.edge_index, p=self.args.edge_dropout, training=True)
-                                    g_masked.edge_index = edge_index
-                                masked_window.append(g_masked)
+                            # masked_window = []
+                            # for g in input_window:
+                            #     g_masked = g.clone()
+                            #     # mask = (torch.rand_like(g.x) > self.args.feature_mask_ratio)
+                            #     # g_masked.x = g.x * mask
+                            #     # if g.edge_index.numel() > 0:
+                            #     #     edge_index, _ = dropout_edge(g.edge_index, p=self.args.edge_dropout, training=True)
+                            #     #     g_masked.edge_index = edge_index
+                            #     masked_window.append(g_masked)
 
                             self.optimizer.zero_grad()
 
                             # --- Forward ---
-                            recon = self.model(masked_window)
+                            recon = self.model(input_window)
 
-                            # --- Loss (Recon + Orth) ---
+                            # --- Loss (Recon) ---
                             loss = F.mse_loss(recon, target_graph.x)
                             
                             if self.args.model != "dummy":
@@ -207,26 +136,15 @@ class RCAClient:
                      avg_s_loss = current_sample_loss_sum / current_sample_steps
                      train_fault_losses[ft].append(avg_s_loss)
 
-                # ============================================================
-                # PHASE B: METRIC LEARNING (Fault Sequences)
-                # ============================================================
-                if self.training_mode in ["contrastive", "joint"]:
-                     # ... (Contrastive logic unchanged for loss tracking purpose as it is not recon loss) ...
-                     pass
-
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
-            avg_orth = batch_loss_orth / max(1, batch_count)
-            self.train_stats["trainLosses"].append(avg_rec + avg_orth)
+            self.train_stats["trainLosses"].append(avg_rec)
             
-            # Store Training Composition & Loss for use in Evaluate
-            # (We overwrite this every epoch, so the last epoch's values persist)
-            if ep == 0: # Using ep=0 as implemented previously
-                 losses_to_store = {}
-                 for ft, loss_list in train_fault_losses.items():
-                     losses_to_store[ft] = np.mean(loss_list) if loss_list else 0.0
-                 
-                 self.latest_train_metrics = {
+            losses_to_store = {}
+            for ft, loss_list in train_fault_losses.items():
+                losses_to_store[ft] = np.mean(loss_list) if loss_list else 0.0
+            
+            self.latest_train_metrics = {
                      'counts': train_fault_counts,
                      'losses': losses_to_store
                  }
@@ -235,9 +153,7 @@ class RCAClient:
         self,
         loader_name="val",
         top_k=3,
-        eps=1e-6,
         baseline_samples=3,
-        fault_detection_threshold=10,
         tau=6.0,
         consecutive_anomaly_steps=1,
         log_file=None,
@@ -256,22 +172,6 @@ class RCAClient:
         
         # storage for node_loss_map sequences
         node_loss_sequences = {}
-
-        # 1. Prepare Codebook for Classification
-        keys = []
-        prototypes = None
-        if self.training_mode == "contrastive":
-            if self.args.enable_fl:
-                keys = list(self.server_codebook.keys())
-                source_book = self.server_codebook
-            else:
-                keys = list(self.local_clusters.keys())
-                source_book = self.local_clusters
-            
-            if keys:
-                prototypes = torch.stack(
-                    [source_book[k].to(device).view(-1) for k in keys]
-                )
 
         # 2. Stats Containers
         per_fault_stats = {} 
@@ -332,6 +232,7 @@ class RCAClient:
                 current_sample_fault_steps_gt = 0
                 
                 sample_loss_maps = []
+                sample_preds = []
                 sample_pred_rc = []
                 sample_anomaly_state = []
                 anomaly_scores = []
@@ -361,7 +262,7 @@ class RCAClient:
                     
                     # Flatten features to get node-level loss: [N]
                     # Summing over features as per Step 1 description: "summing the recon error of all its features"
-                    node_loss_raw = node_loss_map.sum(dim=1) 
+                    node_loss_raw = node_loss_map
                     
                     # Apply Mask if exists (Zero out Infra nodes for loss tracking if needed, 
                     # but typically we compute stats on all then mask RCA. 
@@ -379,6 +280,8 @@ class RCAClient:
 
                     # Store loss map for saving
                     sample_loss_maps.append(node_loss_map.detach().cpu().numpy()) # [N, F]
+                    sample_preds.append(recon.detach().cpu().numpy())
+
 
                     # --- 1. Baseline Collection ---
                     # We use strict relative index for baseline: 0 to B-1
@@ -398,13 +301,7 @@ class RCAClient:
                         
                         # Record metrics for "pre-detection" steps
                         # Just log recon loss for now
-                        if node_mask is not None:
-                             # avg loss of service nodes
-                             lm = (node_loss_raw * node_mask).sum() / (node_mask.sum() + 1e-9)
-                             sample_losses.append(lm.item())
-                        else:
-                             sample_losses.append(node_loss_raw.mean().item())
-                             
+                        sample_losses.append(node_loss_raw.mean().item())
                         sample_anomaly_state.append(False)
                         # Predict RC: placeholder or local max? Let's skip or use local max
                         sample_pred_rc.append("init")
@@ -420,159 +317,122 @@ class RCAClient:
                              if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
                              fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
 
-                    else:
-                        # --- 2. Compute Statistics (One-time at t == B) ---
-                        if start_idx == baseline_samples:
-                            # shape [B, N]
-                            baseline_arr = np.array(baseline_losses)
-                            median = np.median(baseline_arr, axis=0) # [N]
-                            mad = np.median(np.abs(baseline_arr - median), axis=0) # [N]
-                            robust_std = 1.4826 * np.maximum(mad, eps) # [N]
-                            
-                        # --- 3. Compute Score (t >= B) ---
-                        # delta: [N]
-                        delta = loss_vector_np - median
-                        scores = delta / robust_std # [N] Anomaly Score per node
-                        # System Score
-                        # Top-k scores
-                        topk_scores = np.sort(scores)[-top_k:]
-                        system_score = np.mean(topk_scores)
-                        
-                        is_alarm_raw = system_score > tau
-                        
-                        # Consecutive Anomaly Check
-                        if is_alarm_raw:
-                            consecutive_alarms += 1
-                        else:
-                            consecutive_alarms = 0
-                        
-                        is_alarm_confirmed = consecutive_alarms >= consecutive_anomaly_steps
-                        
-                        sample_anomaly_state.append(is_alarm_confirmed)
-                        anomaly_scores.append(system_score)
-                        
-                        # RCA: Cumulative Score
-                        # "use the cummulative anomaly score of each node for each window"
-                        # "rc = np.argsort(np.cumsum(scores,axis=0)[B:])" -> This implies offline? 
-                        # If we stream, we just accum sum.
-                        # Note: "cumsum(scores, axis=0)" would be sum over time.
-                        # So for current time t, cumulative score is sum(scores[B:t+1]).
-                        
-                        running_cum_scores += scores
-                        
-                        # Apply Mask to RCA? 
-                        # Usually we mask Infra nodes so they don't appear as root cause.
-                        if node_mask is not None:
-                             # Mask used to filter PREDICTION, not calculation of raw scores (as per user instruction flow)
-                             # mask: 1=Service, 0=Infra
-                             mask_np = node_mask.cpu().numpy()
-                             
-                             # We want to pick max score nodes that are Service nodes.
-                             # Set Infra node scores to -infinity
-                             # Copy to avoid corrupting running buffer? 
-                             # User instruction 3: "rc = np.argsort(...)"
-                             # Assuming we want rank among valid nodes.
-                             
-                             masked_rc_scores = running_cum_scores.copy()
-                             masked_rc_scores[mask_np == 0] = -1e9
-                        else:
-                             masked_rc_scores = running_cum_scores
-
-                        # Predicted Root Causes (Sort Descending)
-                        rc_indices = np.argsort(masked_rc_scores)[::-1] # High score = anomaly
-                        
-                        # Check RCA Accuracy
-                        true_rc_list = target_graph.get("root_cause", [None])
-                        true_rc = true_rc_list[0] if isinstance(true_rc_list, list) else true_rc_list
-                        node_names = target_graph.get("node_names", [[]])[0]
-                        
-                        # Record Predicted RC (Top 1)
-                        if node_names and rc_indices[0] < len(node_names):
-                            pred_rc_name = node_names[rc_indices[0]]
-                        else:
-                            pred_rc_name = str(rc_indices[0])
-                        sample_pred_rc.append(pred_rc_name)
-                        
-                        # Record Loss Value for reporting
-                        # Using mean of node_loss_map for consistency with previous logs, 
-                        # (masked if needed)
-                        if node_mask is not None:
-                            loss_val = (node_loss_map.sum(dim=1) * node_mask).mean().item() # Approx
-                        else:
-                            loss_val = node_loss_raw.mean().item()
-                        
-                        sample_losses.append(loss_val)
-                        if (t_fault is not None and current_step < t_fault):
-                            recon_losses_norm.append(loss_val)
-
-                        # --- Detection Logic Handling ---
-                        if current_step >= t_fault:
-                             current_sample_fault_steps_gt += 1
-                             
-                             if is_alarm_confirmed:
-                                 if not detected:
-                                     detected = True
-                                     detection_time = current_step
-                                 
-                                 # Check Top-K RCA
-                                 # top_nodes are the indices in rc_indices
-                                 top_nodes = rc_indices
-                                 
-                                 if true_rc and node_names:
-                                     try:
-                                         true_idx = node_names.index(true_rc)
-                                         if true_idx in top_nodes[:1]: current_sample_hits_1 += 1
-                                         if true_idx in top_nodes[:3]: current_sample_hits_3 += 1
-                                         if true_idx in top_nodes[:5]: current_sample_hits_5 += 1
-                                     except ValueError:
-                                         pass
-                        
-                        
-                        # Fingerprint Accumulation
-                        if current_step >= t_fault:
-                            if node_mask is not None:
-                                 m_expanded = node_mask.view(-1, 1).to(device)
-                                 step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
-                            else:
-                                 step_fp = node_loss_map.mean(dim=0)
-                            if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
-                            fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
-                    
-                    
-                    # --- Step-wise Evaluation ---
-                    # Determine Step GT
-                    step_gt = 0
-                    # For a faulty sequence, steps >= t_fault are strictly '1' (Faulty)
-                    # steps < t_fault are '0' (Normal/Pre-fault)
-                    if current_step >= t_fault:
-                        step_gt = 1
-                    else:
-                        step_gt = 0
-
-                    # Determine Step Prediction
-                    # During baseline (start_idx < baseline_samples), we force prediction 0 (handled by loop flow or logic)
-                    # if start_idx < baseline_samples:
-                    #      step_pred = 0
-                    # else:
-                    #      step_pred = 1 if is_alarm_confirmed else 0
-                    if start_idx < baseline_samples:
                         continue
-                    step_pred = 1 if is_alarm_confirmed else 0
-                    y_det_true.append(step_gt)
-                    y_det_pred.append(step_pred)
-                    
-                    # Update Counters
-                    if step_gt == 1:
-                        if step_pred == 1:
-                             per_fault_stats[fault_type]['tp'] += 1
-                        else:
-                             per_fault_stats[fault_type]['fn'] += 1
-                    else: # step_gt == 0
-                        if step_pred == 1:
-                             per_fault_stats[fault_type]['fp'] += 1
-                        else:
-                             per_fault_stats[fault_type]['tn'] += 1
 
+                    # --- 2. Compute Statistics (One-time at t == B) ---
+                    # if start_idx == baseline_samples:
+                    #     # shape [B, N]
+                    #     baseline_arr = np.array(baseline_losses)
+                    #     median = np.median(baseline_arr, axis=0) # [N]
+                    #     mad = np.median(np.abs(baseline_arr - median), axis=0) # [N]
+                    #     robust_std = 1.4826 * np.maximum(mad, eps) # [N]
+                        
+                    # --- 3. Compute Score (t >= B) ---
+                    # delta: [N]
+                    # delta = loss_vector_np - median
+                    # scores = delta / robust_std # [N] Anomaly Score per node
+                    scores = loss_vector_np
+                    # System Score
+                    # Top-k scores
+                    topk_scores = np.sort(scores.mean(axis=1))[-top_k:]
+                    system_score = np.mean(topk_scores)
+                    
+                    is_alarm_raw = system_score > tau
+                    
+                    # Consecutive Anomaly Check
+                    if is_alarm_raw:
+                        consecutive_alarms += 1
+                    else:
+                        consecutive_alarms = 0
+                    
+                    is_alarm_confirmed = consecutive_alarms >= consecutive_anomaly_steps
+                    
+                    sample_anomaly_state.append(is_alarm_confirmed)
+                    anomaly_scores.append(system_score)
+                    
+                    # RCA: Cumulative Score
+                    # "use the cummulative anomaly score of each node for each window"
+                    # "rc = np.argsort(np.cumsum(scores,axis=0)[B:])" -> This implies offline? 
+                    # If we stream, we just accum sum.
+                    # Note: "cumsum(scores, axis=0)" would be sum over time.
+                    # So for current time t, cumulative score is sum(scores[B:t+1]).
+                    
+                    running_cum_scores += scores
+                    
+                    # Apply Mask to RCA? 
+                    # Usually we mask Infra nodes so they don't appear as root cause.
+                    if node_mask is not None:
+                         # Mask used to filter PREDICTION, not calculation of raw scores (as per user instruction flow)
+                         # mask: 1=Service, 0=Infra
+                         mask_np = node_mask.cpu().numpy()
+                         
+                         # We want to pick max score nodes that are Service nodes.
+                         # Set Infra node scores to -infinity
+                         # Copy to avoid corrupting running buffer? 
+                         # User instruction 3: "rc = np.argsort(...)"
+                         # Assuming we want rank among valid nodes.
+                         
+                         masked_rc_scores = running_cum_scores.copy()
+                         masked_rc_scores[mask_np == 0] = -1e9
+                    else:
+                         masked_rc_scores = running_cum_scores
+
+                    # Predicted Root Causes (Sort Descending)
+                    rc_indices = np.argsort(masked_rc_scores.sum(axis=1))[::-1] # High score = anomaly
+                    
+                    # Check RCA Accuracy
+                    true_rc_list = target_graph.get("root_cause", [None])
+                    true_rc = true_rc_list[0] if isinstance(true_rc_list, list) else true_rc_list
+                    node_names = target_graph.get("node_names", [[]])[0]
+                    
+                    # Record Predicted RC (Top 1)
+                    if node_names and rc_indices[0] < len(node_names):
+                        pred_rc_name = node_names[rc_indices[0]]
+                    else:
+                        pred_rc_name = str(rc_indices[0])
+                    sample_pred_rc.append(pred_rc_name)
+                    
+
+                    loss_val = node_loss_raw.mean().item()
+                    
+                    if (t_fault is not None and current_step < t_fault):
+                        recon_losses_norm.append(loss_val)
+                    sample_losses.append(loss_val)
+
+                    # Update final RC indices for this step (will keep the last one after loop)
+                    final_rc_indices = rc_indices
+                    
+                    if current_step >= t_fault:
+                         current_sample_fault_steps_gt += 1
+                         
+                         if is_alarm_confirmed:
+                             if not detected:
+                                 detected = True
+                                 detection_time = current_step
+                             
+                             # Check Top-K RCA
+                             # top_nodes are the indices in rc_indices
+                             top_nodes = rc_indices
+                             
+                             if true_rc and node_names:
+                                 try:
+                                     true_idx = node_names.index(true_rc)
+                                     if true_idx in top_nodes[:1]: current_sample_hits_1 += 1
+                                     if true_idx in top_nodes[:3]: current_sample_hits_3 += 1
+                                     if true_idx in top_nodes[:5]: current_sample_hits_5 += 1
+                                 except ValueError:
+                                     pass
+                    
+                    
+                    # Fingerprint Accumulation
+                    if current_step >= t_fault:
+                        if node_mask is not None:
+                             m_expanded = node_mask.view(-1, 1).to(device)
+                             step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
+                        else:
+                             step_fp = node_loss_map.mean(dim=0)
+                        if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
+                        fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
 
                 # End of Sequence Processing
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
@@ -589,10 +449,15 @@ class RCAClient:
                         node_names = nn_list[0] if isinstance(nn_list, list) else nn_list
                         
                         seq_arr = np.stack(sample_loss_maps, axis=0)
+                        pred_arr = np.stack(sample_preds, axis=0)
+                        input_arr = np.stack([g.x.detach().cpu().numpy() for g in seq], axis=0)
                         processed_labels = seq_labels[window_size:]
                         
                         sample_data = {
                             "loss_map": seq_arr,
+                            "predictions": pred_arr,
+                            "original_input": input_arr,
+                            "run": sample[0]['run'],
                             "root_cause": root_cause,
                             "node_names": node_names,
                             "fault_type": fault_type,
@@ -607,46 +472,49 @@ class RCAClient:
                     except Exception as e:
                         print(f"Error stacking for {fault_type}: {e}")
 
-                if t_fault is not None:
-                    # RCA Recall
-                    if current_sample_fault_steps_gt > 0:
-                        s_ac1 = current_sample_hits_1 / current_sample_fault_steps_gt
-                        s_ac3 = current_sample_hits_3 / current_sample_fault_steps_gt
-                        s_ac5 = current_sample_hits_5 / current_sample_fault_steps_gt
-                    else:
-                        s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
+
+                y_det_true.append(1)
+                # RCA Recall - BASED ON LAST STEP ONLY
+                # We check if the LAST STEP was a faulty step. If so, we evaluate RCA on the final_rc_indices.
+                # If the sequence ended before fault, or 
+                # if the loop finished, final_rc_indices holds the last prediction.
+                
+                s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
+
+                # Check if we have a valid last prediction and if the last step was indeed part of the fault window
+                # (Strictly speaking, if it's a fault sequence, we want to know if we diagnosed it by the end)
+                
+                if final_rc_indices is not None and true_rc and node_names:
+                    try:
+                            true_idx = node_names.index(true_rc)
+                            # Check rank in LAST step's prediction
+                            if true_idx in final_rc_indices[:1]: s_ac1 = 1.0
+                            if true_idx in final_rc_indices[:3]: s_ac3 = 1.0
+                            if true_idx in final_rc_indices[:5]: s_ac5 = 1.0
+                    except ValueError:
+                            pass
+                
+                per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
+                per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
+                per_fault_stats[fault_type]['sample_ac5'].append(s_ac5)
+
+                if detected:
+                    y_det_pred.append(1)
+                    per_fault_stats[fault_type]['tp'] += 1
+                    if detection_time is not None and t_fault is not None:
+                        delay = detection_time - t_fault
+                        per_fault_stats[fault_type]['delays'].append(delay)
+                else:
+                    y_det_pred.append(0)
+                    per_fault_stats[fault_type]['fn'] += 1
                     
-                    per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
-                    per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
-                    per_fault_stats[fault_type]['sample_ac5'].append(s_ac5)
-
-                    if detected and t_fault is not None and detection_time is not None:
-                         delay = detection_time - t_fault
-                         per_fault_stats[fault_type]['delays'].append(delay)
-                        
-                    # Classification (Diagnosis) - Diagnosis of the FAULT TYPE (not Root Cause)
-                    # Note: Original code did diagnosis only if detected. 
-                    if self.training_mode == "contrastive" and detected and prototypes is not None:
-                         fp = self.model.get_fingerprint(seq)
-                         if fp.dim() == 1: fp = fp.unsqueeze(0)
-                         dists = torch.cdist(fp, prototypes)
-                         min_dist, idx = torch.min(dists, dim=1)
-                         
-                         if min_dist.item() > fault_detection_threshold:
-                             pred_cls = "unknown"
-                         else:
-                             pred_cls = keys[idx.item()]
-                        
-                         y_cls_true.append(fault_type)
-                         y_cls_pred.append(pred_cls)
-
                 # Store Detailed Resutls
                 if 'detailed_rows' not in locals(): detailed_rows = []
                 det_status = "TP" if (detected) else "FN"
                 d_val = detection_time - t_fault if (detected and detection_time and t_fault) else "-"
                 
                 detailed_rows.append([
-                    sample_idx, fault_type, len(seq), current_sample_fault_steps_gt, det_status, d_val, 
+                    sample_idx, fault_type, sample[0]['run'], sample[0]['root_cause'],len(seq), current_sample_fault_steps_gt, det_status, d_val, 
                     f"{avg_sample_loss:.4f}", f"{s_ac1:.2f}", f"{s_ac3:.2f}", f"{s_ac5:.2f}"
                 ])
 
@@ -717,7 +585,7 @@ class RCAClient:
                 f.write(f"\n[{self.name} - {loader_name.upper()}] Evaluation Results\n")
                 if 'detailed_rows' in locals() and detailed_rows:
                     t_det = PrettyTable()
-                    t_det.field_names = ["ID", "Fault", "Len", "F-Steps", "Status", "Delay", "Recon", "AC@1", "AC@3", "AC@5"]
+                    t_det.field_names = ["ID", "Fault", "Run", "Root Cause", "Len", "F-Steps", "Status", "Delay", "Recon", "AC@1", "AC@3", "AC@5"]
                     for r in detailed_rows: t_det.add_row(r)
                     f.write(f"\n[Detailed Sample Results]\n{t_det}\n")
 
@@ -766,7 +634,6 @@ class RCAClient:
 
         return {
             "val_rec_loss": avg_rec_val,
-            "val_orth_loss": 0.0,
             "ad_f1_score": ad_f1,
             "ad_prec_score": ad_prec,
             "ad_rec_score": ad_rec,

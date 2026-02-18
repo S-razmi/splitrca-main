@@ -123,22 +123,25 @@ def convert_timestamp_column(
     return df
 
 
-def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
+def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
     # Group sample indices by fault type
     groups = defaultdict(list)
     for i, fault in enumerate(ds.fault_ids):
         groups[fault].append(i)
 
     fault_types = list(groups.keys())
-
+    
+    train_len = max(min_train_size,int(len(fault_types) * train_ratio))
+    val_len = (len(fault_types) - train_len) // 2
+    test_len = len(fault_types) - train_len - val_len
     # Split fault types (not samples!)
-    train_faults, test_faults = train_test_split(
-        fault_types, test_size=test_fault_ratio, random_state=seed
+    train_faults, test_faults = train_test_split(   
+        fault_types, test_size=test_len, random_state=seed
     )
 
     # From train faults get val faults
     train_faults, val_faults = train_test_split(
-        train_faults, test_size=val_ratio, random_state=seed
+        train_faults, test_size=val_len, random_state=seed
     )
 
     def collect_indices(fault_list):
@@ -159,6 +162,31 @@ def get_fault_grouped_splits(ds, seed=42, test_fault_ratio=0.3, val_ratio=0.1):
 
 
 def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
+    features = []
+    def func(ds):
+        norm_ds = []
+        for item in ds:
+            normal_samples = [
+            g.x for g in item if g.y.item() == 0
+        ]
+            features.extend(normal_samples)
+            mean = torch.cat(features, dim=0).mean(dim=0)
+            std = torch.cat(features, dim=0).std(dim=0)
+            std[std == 0] = 1.0e-5
+            normalized_item = []
+            for graph in item:
+                new_graph = graph.clone()
+                new_graph.x = (new_graph.x - mean) / std
+                new_graph.x = new_graph.x.clip(-10, 10)
+                normalized_item.append(new_graph)
+            norm_ds.append(normalized_item)
+        return norm_ds
+    norm_train_ds = func(train_ds)
+    norm_val_ds = func(val_ds)
+    norm_test_ds = func(test_ds)
+    return norm_train_ds, norm_val_ds, norm_test_ds
+
+def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
     features = []
     start_index = 0 if use_traces else 4
     end_index = -1 if use_logs else -3
