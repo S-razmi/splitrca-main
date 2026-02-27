@@ -5,7 +5,7 @@ import torch
 from torch_geometric.data import DataLoader
 from torch.utils.data import DataLoader
 
-from model.models import LocalFedRCA, GlobalFedRCA, DummyModel
+from model.models import NodeLocalModel, NodeDummyModel, GlobalFedRCA
 from model.server import Server
 from model.client import RCAClient
 from utils.graph_dataset import GraphMinuteDataset
@@ -91,27 +91,38 @@ def setup_devices(splitedData, args):
         dataloaders = dict(splitedData[ds])
         first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
-        train_size = first_seq[-1].x.size(0)
-        if args.model == "fedrca":
-            cmodel_gc = LocalFedRCA(
-                num_node_features,
-                args.hidden,
-            )
-        elif args.model == "dummy":
-            cmodel_gc = DummyModel(num_node_features, args.hidden)
-        optimizer = torch.optim.Adam(cmodel_gc.parameters(), lr=args.lr)
+        node_info = first_seq[0]['node_info']
+        num_nodes = len([c for c in node_info.values() if c[0][1] == 1])   # N: number of nodes in this graph
+        train_size = num_nodes
+
+        # --- Build one model + optimizer per node ---
+        node_models = {}
+        node_optimizers = {}
+        for name, info in node_info.items():
+            if info[0][1] == 0:
+                continue
+            if args.model in ("fedrca", "per_node_local"):
+                m = NodeLocalModel(num_node_features, args.hidden)
+            elif args.model in ("dummy", "per_node_dummy"):
+                m = NodeDummyModel(num_node_features, args.hidden)
+            else:
+                m = NodeLocalModel(num_node_features, args.hidden)
+            node_models[name] = m
+            node_optimizers[name] = torch.optim.Adam(m.parameters(), lr=args.lr)
+
         clients.append(
             RCAClient(
-                cmodel_gc,
+                node_models,
                 idx,
                 ds,
                 train_size,
                 dataloaders,
-                optimizer,
+                node_optimizers,
                 args,
             )
         )
 
+    # Server still holds a global model shell (used only when enable_fl=True)
     smodel = GlobalFedRCA(num_node_features, args.hidden)
     server = Server(smodel, args.device)
     return clients, server, idx_clients

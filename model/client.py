@@ -3,6 +3,7 @@ import numpy as np
 import torch.nn.functional as F
 import os
 import pandas as pd
+from typing import List
 from torch_geometric.utils import dropout_edge
 from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
 from prettytable import PrettyTable
@@ -10,20 +11,20 @@ from prettytable import PrettyTable
 class RCAClient:
     def __init__(
         self,
-        model,
+        node_models: List,      # List[NodeLocalModel | NodeDummyModel], one per node
         client_id,
         client_name,
         train_size,
         dataLoader,
-        optimizer,
+        node_optimizers: List,  # List[Optimizer], one per node
         args,
     ):
-        self.model = model.to(args.device)
+        self.node_models = {name:m.to(args.device) for name, m in node_models.items()}
+        self.node_optimizers = node_optimizers
         self.id = client_id
         self.name = client_name
         self.train_size = train_size
         self.dataLoader = dataLoader
-        self.optimizer = optimizer
         self.args = args
 
         self.train_stats = {
@@ -35,119 +36,115 @@ class RCAClient:
 
     def local_train(self, local_epoch):
         """
-        Executes the Dual-Phase training:
-        Phase A (Normal Data): Updates weights (Backprop).
-        Phase B (Abnormal Data): Freezes weights, extracts Prototypes (Inference).
+        Per-node training:
+        For each sliding window step, each NodeLocalModel is trained independently
+        on only its own node's feature slice.
+        Phase A (Normal Data): Backprop updates.
         """
-            
         train_loader = self.dataLoader["train"]
         device = self.args.device
-        self.model.train()
+        num_nodes = len(self.node_models)
+
+        for m in self.node_models.values():
+            m.train()
 
         for ep in range(local_epoch):
             batch_loss_rec = 0
             batch_count = 0
-            
-            # Sub-Task: Count Training Samples & Track Losses
+
             train_fault_counts = {}
             train_fault_losses = {}
-            
-            # 'sample' is a list of PyG Data objects representing ONE full time-series experiment
+
             for sample in train_loader:
-                # 1. Move entire sequence to device (careful with VRAM)
                 seq_on_device = [g.to(device) for g in sample]
-                
+
                 # --- Identify Fault Type ---
                 try:
                     seq_labels = [g.y[0].item() for g in seq_on_device]
                     if 1 in seq_labels:
-                            t_f = seq_labels.index(1)
-                            ft_raw = seq_on_device[t_f].get("fault_type", ["unknown"])
-                            ft = ft_raw[0] if isinstance(ft_raw, list) else ft_raw
+                        t_f = seq_labels.index(1)
+                        ft_raw = seq_on_device[t_f].get("fault_type", ["unknown"])
+                        ft = ft_raw[0] if isinstance(ft_raw, list) else ft_raw
                     else:
-                            ft = "Normal"
-                except:
+                        ft = "Normal"
+                except Exception:
                     ft = "Unknown"
-                
+
                 if ep == 0:
                     train_fault_counts[ft] = train_fault_counts.get(ft, 0) + 1
-                    if ft not in train_fault_losses: train_fault_losses[ft] = []
+                    if ft not in train_fault_losses:
+                        train_fault_losses[ft] = []
 
-                # 2. Identify the Transition Point (t_i)
-                # Find the first index where y=1 (Abnormal)
+                # Identify the Transition Point (t_i)
                 labels = [g.y[0].item() for g in seq_on_device]
                 try:
-                    t_i = labels.index(1)  # Start of fault
-                    # Assuming fault_type is a string attribute on the graph object
-                    fault_type = seq_on_device[t_i]["fault_type"][0]
+                    t_i = labels.index(1)
                 except ValueError:
                     t_i = len(seq_on_device)  # All normal
-                    fault_type = None
 
-                # 3. Setup Sliding Window
-                window_size = self.args.window_size  # e.g., 20
-                
+                window_size = self.args.window_size
                 current_sample_loss_sum = 0
                 current_sample_steps = 0
 
                 # ============================================================
-                # PHASE A: REPRESENTATION LEARNING (Normal Data)
+                # PHASE A: REPRESENTATION LEARNING on Normal Data
                 # ============================================================
                 if t_i > window_size:
                     normal_seq = seq_on_device[:t_i]
                     max_start = len(normal_seq) - window_size - 1
 
                     for start_idx in range(max_start):
-                            input_window = normal_seq[
-                                start_idx : start_idx + window_size
-                            ]
-                            target_graph = normal_seq[start_idx + window_size]
+                        input_window = normal_seq[start_idx : start_idx + window_size]
+                        target_graph = normal_seq[start_idx + window_size]
 
-                            # --- Denoising: Create Masked Inputs (Safe Copy) ---
-                            # masked_window = []
-                            # for g in input_window:
-                            #     g_masked = g.clone()
-                            #     # mask = (torch.rand_like(g.x) > self.args.feature_mask_ratio)
-                            #     # g_masked.x = g.x * mask
-                            #     # if g.edge_index.numel() > 0:
-                            #     #     edge_index, _ = dropout_edge(g.edge_index, p=self.args.edge_dropout, training=True)
-                            #     #     g_masked.edge_index = edge_index
-                            #     masked_window.append(g_masked)
+                        step_loss = 0.0
+                        trained_nodes = 0
 
-                            self.optimizer.zero_grad()
+                        # Read node masks (1=service, 0=infra) from first graph in sequence
+                        node_info = input_window[0].get("node_info", None)
 
-                            # --- Forward ---
-                            recon = self.model(input_window)
+                        # --- Train each SERVICE node model independently ---
+                        for node_name in self.node_models:
+                            node_model = self.node_models[node_name]
+                            node_opt = self.node_optimizers[node_name]
+                            node_idx = node_info[node_name][0][0] 
+                            # Slice this node's features across the window
+                            node_window = [g.x[node_idx] for g in input_window]  # list of [F]
+                            node_target = target_graph.x[node_idx]               # [F]
 
-                            # --- Loss (Recon) ---
-                            loss = F.mse_loss(recon, target_graph.x)
-                            
-                            if self.args.model != "dummy":
+                            node_opt.zero_grad()
+                            pred = node_model(node_window)                        # [F]
+                            loss = F.mse_loss(pred, node_target)
+
+                            if self.args.model != "per_node_dummy":
                                 loss.backward()
-                                self.optimizer.step()
+                                node_opt.step()
 
-                            batch_loss_rec += loss.item()
-                            batch_count += 1
-                            current_sample_loss_sum += loss.item()
-                            current_sample_steps += 1
-                
-                # Record sample loss for this sequence
+                            step_loss += loss.item()
+                            trained_nodes += 1
+
+                        avg_node_loss = step_loss / max(1, trained_nodes)
+                        batch_loss_rec += avg_node_loss
+                        batch_count += 1
+                        current_sample_loss_sum += avg_node_loss
+                        current_sample_steps += 1
+
                 if ep == 0 and current_sample_steps > 0:
-                     avg_s_loss = current_sample_loss_sum / current_sample_steps
-                     train_fault_losses[ft].append(avg_s_loss)
+                    avg_s_loss = current_sample_loss_sum / current_sample_steps
+                    train_fault_losses[ft].append(avg_s_loss)
 
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
             self.train_stats["trainLosses"].append(avg_rec)
-            
+
             losses_to_store = {}
             for ft, loss_list in train_fault_losses.items():
                 losses_to_store[ft] = np.mean(loss_list) if loss_list else 0.0
-            
+
             self.latest_train_metrics = {
-                     'counts': train_fault_counts,
-                     'losses': losses_to_store
-                 }
+                "counts": train_fault_counts,
+                "losses": losses_to_store,
+            }
 
     def evaluate(
         self,
@@ -164,7 +161,8 @@ class RCAClient:
         Unified Evaluation Method (Per-Sample).
         Updated to use Robust Z-Score Anomaly Detection and Cumulative RCA.
         """
-        self.model.eval()
+        for m in self.node_models.values():
+            m.eval()
         device = self.args.device
         loader = self.dataLoader[loader_name]
 
@@ -193,7 +191,7 @@ class RCAClient:
                 node_mask = seq[0].get("node_masks", None)
                 feature_names = seq[0].get("feature_names", None)
                 if node_mask is not None:
-                    node_mask = node_mask.to(device)
+                    node_mask = torch.tensor(node_mask[0]).to(device)
                 
                 # Determine Ground Truth
                 seq_labels = [g.y[0].item() for g in seq]
@@ -250,19 +248,38 @@ class RCAClient:
                 # State for consecutive anomaly check
                 consecutive_alarms = 0
                 
+                num_nodes = len(self.node_models)
+
                 for start_idx in range(max_start):
-                    input_window = seq[start_idx : start_idx + window_size]
                     current_step = start_idx + window_size
+
+                    input_window = seq[start_idx : current_step]
                     target_graph = seq[current_step]
-                    
-                    recon = self.model(input_window)
-                    
-                    # shape: [N, F]
-                    node_loss_map = F.mse_loss(recon, target_graph.x, reduction="none")
-                    
-                    # Flatten features to get node-level loss: [N]
-                    # Summing over features as per Step 1 description: "summing the recon error of all its features"
-                    node_loss_raw = node_loss_map
+                    node_info = input_window[0].get("node_info", None)
+
+                    # --- Per-node inference; stack back to [N, F] ---
+                    # Infra nodes (mask=0) get identity prediction → zero loss,
+                    # so they don't pollute anomaly scores or RCA ranking.
+                    # _masks_attr = seq[start_idx].get("node_masks", None)
+                    # if _masks_attr is not None:
+                        # _inf_mask =_masks_attr[0]
+                    # else:
+                        # _inf_mask = [1] * len(self.node_models)
+
+                    node_loss_raw = []
+                    node_recons = []
+                    for node_name, node_model in self.node_models.items():
+                        node_idx = node_info[node_name][0][0]
+                        node_window = [g.x[node_idx] for g in input_window]  # list of [F]
+                        recon = node_model(node_window)
+                        node_recons.append(recon)
+                        node_loss_raw.append(F.mse_loss(recon, target_graph.x[node_idx], reduction="none"))
+                                  # [F]
+                    node_loss_raw = torch.stack(node_loss_raw, dim=0)                    # [N, F]
+                    node_recons = torch.stack(node_recons, dim=0)                    # [N, F]
+
+                    # shape: [N, F]  — identical to the original centralized output
+
                     
                     # Apply Mask if exists (Zero out Infra nodes for loss tracking if needed, 
                     # but typically we compute stats on all then mask RCA. 
@@ -279,8 +296,8 @@ class RCAClient:
                         running_cum_scores = np.zeros_like(loss_vector_np)
 
                     # Store loss map for saving
-                    sample_loss_maps.append(node_loss_map.detach().cpu().numpy()) # [N, F]
-                    sample_preds.append(recon.detach().cpu().numpy())
+                    sample_loss_maps.append(loss_vector_np) # [N, F]
+                    sample_preds.append(node_recons.detach().cpu().numpy())
 
 
                     # --- 1. Baseline Collection ---
@@ -383,7 +400,7 @@ class RCAClient:
                     # Check RCA Accuracy
                     true_rc_list = target_graph.get("root_cause", [None])
                     true_rc = true_rc_list[0] if isinstance(true_rc_list, list) else true_rc_list
-                    node_names = target_graph.get("node_names", [[]])[0]
+                    node_names = [name for name,value in target_graph['node_info'].items() if value[0][1] == 1]
                     
                     # Record Predicted RC (Top 1)
                     if node_names and rc_indices[0] < len(node_names):
@@ -424,15 +441,15 @@ class RCAClient:
                                      pass
                     
                     
-                    # Fingerprint Accumulation
-                    if current_step >= t_fault:
-                        if node_mask is not None:
-                             m_expanded = node_mask.view(-1, 1).to(device)
-                             step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
-                        else:
-                             step_fp = node_loss_map.mean(dim=0)
-                        if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
-                        fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
+                    # # Fingerprint Accumulation
+                    # if current_step >= t_fault:
+                    #     if node_mask is not None:
+                    #          m_expanded = node_mask.view(-1, 1).to(device)
+                    #          step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
+                    #     else:
+                    #          step_fp = node_loss_map.mean(dim=0)
+                    #     if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
+                    #     fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
 
                 # End of Sequence Processing
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
@@ -444,10 +461,7 @@ class RCAClient:
                     try:
                         ref_graph = seq[t_fault] if t_fault is not None and t_fault < len(seq) else seq[-1]
                         rc_list = ref_graph.get("root_cause", [None])
-                        root_cause = rc_list[0] if isinstance(rc_list, list) else rc_list
-                        nn_list = ref_graph.get("node_names", [[]])
-                        node_names = nn_list[0] if isinstance(nn_list, list) else nn_list
-                        
+                        root_cause = rc_list[0] if isinstance(rc_list, list) else rc_list                        
                         seq_arr = np.stack(sample_loss_maps, axis=0)
                         pred_arr = np.stack(sample_preds, axis=0)
                         input_arr = np.stack([g.x.detach().cpu().numpy() for g in seq], axis=0)
@@ -712,19 +726,16 @@ class RCAClient:
         # print(f"Client {self.id} received codebook with {len(global_codebook)} prototypes.")
 
     def get_public_weights(self):
-        """Extract ONLY public branch weights to send to server"""
-        state_dict = self.model.state_dict()
-        # Filter: Only keys containing 'pub' (Public Encoder) or 'decoder'
-        # We explicitly exclude 'priv' (Private Encoder)
-        public_keys = [k for k in state_dict.keys() if "pub" in k]
-        return {k: state_dict[k] for k in public_keys}
+        """
+        Return a list of per-node state dicts (all weights — per-node models
+        have no private/public split, so we share everything if FL is enabled).
+        """
+        return [m.state_dict() for m in self.node_models]
 
-    def set_public_weights(self, global_model):
+    def set_public_weights(self, global_state_dicts):
         """
-        Load global weights into local model.
-        Crucial: uses strictly=False because global_weights is partial
-        (missing private keys).
+        Load per-node state dicts received from the server.
+        global_state_dicts: list of state_dicts, one per node.
         """
-        current_dict = self.model.state_dict()
-        current_dict.update(global_model.state_dict())
-        self.model.load_state_dict(current_dict)
+        for m, sd in zip(self.node_models, global_state_dicts):
+            m.load_state_dict(sd)

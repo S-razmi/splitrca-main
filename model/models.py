@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch_geometric.nn import GATv2Conv
+from typing import List
 
 
 class AttentionPooling(nn.Module):
@@ -24,6 +25,64 @@ class AttentionPooling(nn.Module):
         weights = F.softmax(scores, dim=self.attn_dim)
         out = torch.sum(x * weights, dim=self.attn_dim)
         return out, weights
+
+
+
+# =============================================================================
+# PER-NODE MODELS
+# =============================================================================
+
+class NodeLocalModel(nn.Module):
+    """
+    Lightweight per-node temporal autoencoder.
+    Trained independently on a single node's feature time-series.
+    Input / output dimension == num_node_features.
+    """
+
+    def __init__(self, num_features: int, hidden_dim: int = 64):
+        super().__init__()
+        self.num_features = num_features
+        self.hidden_dim = hidden_dim
+
+        self.encoder = nn.Linear(num_features, hidden_dim)
+        self.gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
+        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.recon_head = nn.Linear(hidden_dim, num_features)
+
+    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+        """
+        Args:
+            node_seq: list of T tensors each of shape [F] — one node's
+                      features at every timestep in the input window.
+        Returns:
+            Tensor of shape [F] — predicted features for the next timestep.
+        """
+        # [1, T, F]
+        x = torch.stack(node_seq, dim=0).unsqueeze(0)
+        h = F.elu(self.encoder(x))           # [1, T, H]
+        gru_out, _ = self.gru(h)             # [1, T, H]
+        z, _ = self.temp_pool(gru_out)       # [1, H]
+        z = self.adapter(z)
+        return self.recon_head(z).squeeze(0)  # [F]
+
+
+class NodeDummyModel(nn.Module):
+    """Baseline per-node model that predicts the last observed value."""
+
+    def __init__(self, num_features: int, hidden_dim: int = 64):
+        super().__init__()
+        self.num_features = num_features
+        # Dummy parameter so optimizers don't complain
+        self._dummy = nn.Parameter(torch.zeros(1), requires_grad=False)
+
+    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+        """Returns the last observed feature vector unchanged."""
+        return node_seq[-1].detach()
 
 
 class GlobalFedRCA(nn.Module):
@@ -67,7 +126,7 @@ class LocalFedRCA(nn.Module):
 
         # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
-    def get_sequence_embeddings(self, snapshot_sequence):
+    def get_sequence_embeddings_gnn(self, snapshot_sequence):
         """
         Extracts spatial embeddings for every graph in the sequence.
         Returns: [Nodes, T, Hidden]
@@ -93,19 +152,19 @@ class LocalFedRCA(nn.Module):
         # Stack time dimension: [Nodes, T, Hidden]
         return node_embeds
 
-    # def get_sequence_embeddings(self, snapshot_sequence):
-    #     """
-    #     Extracts embeddings without using graph edges.
-    #     Returns: [Nodes, T, Hidden]
-    #     """
-    #     node_embeds = []
-    #     for data in snapshot_sequence:
-    #         # IGNORE EDGES (data.edge_index) completely
-    #         # Just project raw node features x
-    #         h = F.elu(self.pub_encoder(data.x))
-    #         node_embeds.append(h)
+    def get_sequence_embeddings(self, snapshot_sequence):
+        """
+        Extracts embeddings without using graph edges.
+        Returns: [Nodes, T, Hidden]
+        """
+        node_embeds = []
+        for data in snapshot_sequence:
+            # IGNORE EDGES (data.edge_index) completely
+            # Just project raw node features x
+            h = F.elu(self.pub_encoder(data.x))
+            node_embeds.append(h)
 
-    #     return torch.stack(node_embeds, dim=1)
+        return torch.stack(node_embeds, dim=1)
 
     def forward(self, snapshot_sequence):
         """
