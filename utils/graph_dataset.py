@@ -50,8 +50,7 @@ class GraphMinuteDataset(InMemoryDataset):
                         fault_type=obj["fault_type"],
                         root_cause=obj["root_cause"],
                         run=obj["run"],
-                        node_names=obj["node_names"],
-                        node_masks=obj["node_masks"],
+                        node_info=obj["node_info"],
                         feature_names=obj["feature_names"]
                     )
                     graphs.append(data)
