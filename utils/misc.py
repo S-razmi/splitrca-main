@@ -132,8 +132,8 @@ def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
     fault_types = list(groups.keys())
     
     train_len = max(min_train_size,int(len(fault_types) * train_ratio))
-    val_len = (len(fault_types) - train_len) // 2
-    test_len = len(fault_types) - train_len - val_len
+    test_len = (len(fault_types) - train_len) // 2
+    val_len = len(fault_types) - train_len - test_len
     # Split fault types (not samples!)
     train_faults, test_faults = train_test_split(   
         fault_types, test_size=test_len, random_state=seed

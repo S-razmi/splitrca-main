@@ -11,7 +11,7 @@ class GraphMinuteDataset(InMemoryDataset):
         self.samples = []
         self.fault_ids = []
         self.run_ids = []
-        faults_dir = [p for p in root.iterdir()]
+        faults_dir = [p for p in root.iterdir() if not p.name.startswith("_")]
 
         for fault in faults_dir:
             # list of 15 graphs
