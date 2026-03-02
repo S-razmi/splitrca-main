@@ -59,6 +59,7 @@ def extract_log_features(df, window="1min", baseline_stats=None):
 
 def prep_drain_features(
     logs_df,
+    features_df=None,
     nodes=None,
     minutes=None,
 ):
@@ -73,8 +74,10 @@ def prep_drain_features(
     nodes = list(nodes)
     minutes = list(minutes)
 
+    if features_df is None:
     # Extract features using the existing function
-    features_df = extract_log_features(logs_df)
+        features_df = extract_log_features(logs_df)
+
 
     if features_df.empty:
         return torch.zeros((len(nodes), len(minutes), 0), dtype=torch.float32)
@@ -101,6 +104,7 @@ def prep_drain_features(
     ).astype(np.float32)
 
     return torch.from_numpy(final).float(), feature_names
+
 
 
 def compute_baseline(df):
