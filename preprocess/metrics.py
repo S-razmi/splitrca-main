@@ -5,6 +5,22 @@ from pathlib import Path
 from typing import List, Dict, Set
 
 
+def _nan_report(df: pd.DataFrame, label: str) -> dict:
+    """
+    Compute per-column NaN counts for a DataFrame.
+    Returns a dict with summary info suitable for writing to a text file.
+    """
+    nan_counts = df.isna().sum()
+    total_nans = int(nan_counts.sum())
+    cols_with_nans = nan_counts[nan_counts > 0].sort_values(ascending=False)
+    return {
+        "label": label,
+        "shape": df.shape,
+        "total_nans": total_nans,
+        "cols_with_nans": cols_with_nans.to_dict(),   # {col: count}
+    }
+
+
 def prep_metrics(metrics_df: pd.DataFrame):
     """
     Preprocess metrics dataframe:
@@ -15,10 +31,9 @@ def prep_metrics(metrics_df: pd.DataFrame):
 
     Args:
         metrics_df (pd.DataFrame): Raw metrics dataframe (includes 'time' column)
-        all_features (list): List of all expected metric columns (e.g. from union)
 
     Returns:
-        pd.DataFrame: Cleaned and feature-complete dataframe
+        (pd.DataFrame, dict): Cleaned dataframe and NaN report (measured BEFORE fillna).
     """
     # Ensure 'datetime' column exists
     if "datetime" not in metrics_df.columns:
@@ -28,8 +43,10 @@ def prep_metrics(metrics_df: pd.DataFrame):
     # Set datetime as index and resample
     metrics_df = metrics_df[metrics_df["datetime"].notna()]
     metrics_df = metrics_df.sort_values("datetime").drop_duplicates(subset="datetime", keep="first")    
-    metrics_1min = metrics_df.set_index("datetime").resample("1min").ffill()
-    return metrics_1min
+    metrics_1min = metrics_df.set_index("datetime").resample("1min").mean()
+    nan_stats = _nan_report(metrics_1min, "metrics (before ffill/bfill)")
+    metrics_1min = metrics_1min.ffill()
+    return metrics_1min, nan_stats
 
 
 def find_metrics_files(exp_folder: list) -> List[Path]:

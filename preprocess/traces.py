@@ -232,8 +232,12 @@ def prep_trace(trace_df):
         .merge(in_edge, on=["minute", "serviceName"], how="left")
         .merge(out_edge, on=["minute", "serviceName"], how="left")
         .merge(cp, on=["minute", "serviceName"], how="left")
-        .fillna(0)
     )
+    # Capture NaN stats BEFORE fillna
+    from preprocess.metrics import _nan_report
+    nan_stats = _nan_report(features, "traces (before fillna)")
+
+    features = features.fillna(0)
     features["minute"] = pd.to_datetime(features["minute"], utc=True)
     features = features.sort_values("minute")
     features.columns = features.columns.str.replace("_", "-")
@@ -251,5 +255,4 @@ def prep_trace(trace_df):
         for feature, service in wide.columns
     ]
 
-    # optional: reset index if you want minute as a column
-    return wide
+    return wide.fillna(0.0), nan_stats

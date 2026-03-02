@@ -11,6 +11,8 @@ def run_env(
     local_epoch,
     args,
     frac=1.0,
+    out_dir=None,
+    dataset_name=None,
 ):
     """
     Federated learning loop for FedRCA.
@@ -23,19 +25,31 @@ def run_env(
     """
 
     # 1. Setup Logging
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = f"outputs/{args.data_group_name}/{timestamp}_seed{args.seed}"
+    if out_dir is None:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = f"outputs/{args.data_group_name}/{timestamp}_seed{args.seed}"
     os.makedirs(out_dir, exist_ok=True)
 
-    log_file = f"{out_dir}/training_log.txt"
-    log_csv = f"{out_dir}/training_log.csv"
-    eval_csv = f"{out_dir}/evaluation_details.csv"
+    ds_tag = f"[{dataset_name}] " if dataset_name else ""
+    log_file         = f"{out_dir}/training_log.txt"
+    log_csv          = f"{out_dir}/training_log.csv"
+    eval_csv         = f"{out_dir}/evaluation_details.csv"
     fingerprints_file = f"{out_dir}/fault_fingerprints.pkl"
-    csv_file = f"{out_dir}/results.csv"
-    
-    with open(log_file, "w") as f:
-        f.write(f"Starting FedRCA Training - {args.data_group}\n")
-        f.write(f"Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch}\n\n")
+    csv_file         = f"{out_dir}/results.csv"
+
+    # Write args + datetime header (only once, on first open)
+    import json
+    header_written = os.path.exists(log_file)
+    with open(log_file, "a") as f:
+        if not header_written:
+            f.write("=" * 70 + "\n")
+            f.write(f"Experiment started : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write("Arguments:\n")
+            args_dict = vars(args)
+            for k, v in sorted(args_dict.items()):
+                f.write(f"  {k}: {v}\n")
+            f.write("=" * 70 + "\n\n")
+        f.write(f"--- {ds_tag}FedRCA Training — Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch} ---\n\n")
 
     # Initial Sync: Send initialized global weights to all clients
     if args.enable_fl:
@@ -175,7 +189,7 @@ def run_env(
             # Log to File
             # ----------------------------------------------------
             log_msg = (
-                f"Round {round_idx}: "
+                f"{ds_tag}Round {round_idx}: "
                 f"TrainLoss={w_train_loss:.4f} "
                 f"ValRecLoss={w_val_rec_loss:.4f} "
                 f"AD_F1={w_ad_f1:.4f} "
