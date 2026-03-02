@@ -4,36 +4,68 @@ import random
 import numpy as np
 import torch
 from pathlib import Path
+from datetime import datetime
 from model import setupGC
 from model.training import run_env
 
 
 def process_fedrca(args):
-    print("\nDone setting up FedAvg devices.")
+    # --- Discover all candidate dataset directories (2 levels deep under processed_dir) ---
+    processed_root = Path(args.processed_dir)
+    all_dirs = [
+        tb
+        for phase in sorted(processed_root.iterdir()) if phase.is_dir()
+        for tb in sorted(phase.iterdir()) if tb.is_dir()
+    ]
+    if args.data_group != ["all"]:
+        all_dirs = [d for d in all_dirs if d.name in args.data_group]
 
-    splitedData = setupGC.prepare_datasets(
-        data_dir=args.processed_dir,
-        data_groups=args.data_group,
-        batch_size=args.batch_size,
-        seed=args.seed,
-        train_ratio=args.split_ratio,
-        use_logs=args.use_logs,
-        use_traces=args.use_traces,
-        use_metrics=args.use_metrics,
-        from_cache=args.from_cache,
-    )
+    if not all_dirs:
+        print(f"⚠️  No datasets found under '{args.processed_dir}' matching {args.data_group}")
+        return
 
-    init_clients, init_server, init_idx_clients = setupGC.setup_devices(
-        splitedData, args
-    )
-    run_env(init_clients, init_server, args.num_rounds, args.local_epoch, args)
+    print(f"\n📂 Found {len(all_dirs)} dataset(s): {[d.name for d in all_dirs]}\n")
+
+    # Create ONE shared output folder for the whole run
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = os.path.join(args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}")
+    os.makedirs(out_dir, exist_ok=True)
+
+    # --- Process each dataset independently ---
+    for dataset_dir in all_dirs:
+        print(f"\n{'='*60}")
+        print(f"  Dataset: {dataset_dir.name}")
+        print(f"{'='*60}")
+
+        # 1. Load + split + normalise this one dataset
+        splitedData = setupGC.prepare_datasets(
+            dataset_dir=dataset_dir,
+            batch_size=args.batch_size,
+            seed=args.seed,
+            train_ratio=args.split_ratio,
+            use_logs=args.use_logs,
+            use_traces=args.use_traces,
+            use_metrics=args.use_metrics,
+            from_cache=args.from_cache,
+        )
+        if not splitedData:
+            print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
+            continue
+
+        # 2. Build per-node models + server for this dataset
+        clients, server, _ = setupGC.setup_devices(splitedData, args)
+
+        # 3. Train + evaluate (shared output folder, tagged with dataset name)
+        run_env(clients, server, args.num_rounds, args.local_epoch, args,
+                out_dir=out_dir, dataset_name=dataset_dir.name)
+
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model",
-        choices=["dummy", "fedrca"],
+        choices=["dummy", "fedrca", "tcn"],
         default="fedrca",
         help="Which model to use",
     )
@@ -46,7 +78,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=1000, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -88,13 +120,13 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default="all",
+        default=["RE3-TT"],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
-        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4
+        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.3
     )
     parser.add_argument(
         "--use_logs", help="include logs in input", type=bool, default=True
@@ -138,6 +170,25 @@ if __name__ == "__main__":
         help="Number of consecutive steps to flag anomaly",
         type=int,
         default=2,
+    )
+    # ---- TCN-specific hyper-parameters (only used when --model tcn) ----------
+    parser.add_argument(
+        "--tcn_levels",
+        type=int,
+        default=3,
+        help="Number of TCN residual blocks (dilation doubles each level).",
+    )
+    parser.add_argument(
+        "--tcn_kernel",
+        type=int,
+        default=3,
+        help="Kernel size for causal convolutions in TCN blocks.",
+    )
+    parser.add_argument(
+        "--tcn_dropout",
+        type=float,
+        default=0.1,
+        help="Dropout probability inside TCN causal conv layers.",
     )
     try:
         args = parser.parse_args()
