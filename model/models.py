@@ -5,6 +5,48 @@ from torch_geometric.nn import GATv2Conv
 from typing import List
 
 
+# =============================================================================
+# TCN BUILDING BLOCKS
+# =============================================================================
+
+class _CausalConv1d(nn.Module):
+    """
+    Causal convolution: future timesteps are never visible.
+    Pads (kernel_size - 1) * dilation on the LEFT only.
+    """
+
+    def __init__(self, in_ch: int, out_ch: int, kernel_size: int, dilation: int, dropout: float = 0.1):
+        super().__init__()
+        self.pad = (kernel_size - 1) * dilation
+        # Weight-norm Conv1d (standard TCN practice)
+        self.conv = nn.utils.parametrizations.weight_norm(
+            nn.Conv1d(in_ch, out_ch, kernel_size, padding=0, dilation=dilation)
+        )
+        self.dropout = nn.Dropout(dropout)
+        self.norm = nn.GroupNorm(1, out_ch)  # LayerNorm equivalent for 1-D
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: [B, C, T]
+        x = F.pad(x, (self.pad, 0))
+        return self.dropout(F.gelu(self.norm(self.conv(x))))
+
+
+class _TCNBlock(nn.Module):
+    """
+    Two-layer residual TCN block with doubling dilation.
+    If in_ch != out_ch a 1×1 conv aligns the residual.
+    """
+
+    def __init__(self, in_ch: int, out_ch: int, kernel_size: int = 3, dilation: int = 1, dropout: float = 0.1):
+        super().__init__()
+        self.conv1 = _CausalConv1d(in_ch,  out_ch, kernel_size, dilation, dropout)
+        self.conv2 = _CausalConv1d(out_ch, out_ch, kernel_size, dilation, dropout)
+        self.downsample = nn.Conv1d(in_ch, out_ch, 1) if in_ch != out_ch else nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.gelu(self.conv2(self.conv1(x)) + self.downsample(x))
+
+
 class AttentionPooling(nn.Module):
     """
     Weighted sum aggregator: sum( Softmax(Linear(x)) * x )
@@ -71,6 +113,76 @@ class NodeLocalModel(nn.Module):
         return self.recon_head(z).squeeze(0)  # [F]
 
 
+class NodeTCNModel(nn.Module):
+    """
+    Per-node temporal autoencoder using a Temporal Convolutional Network (TCN).
+
+    Drop-in replacement for NodeLocalModel — identical forward signature and
+    output shape, swapping the GRU for a stack of causal dilated residual
+    Conv1d blocks.  Dilation doubles each level, giving a receptive field of
+    ``(kernel_size - 1) * (2^num_levels - 1) + 1`` timesteps without any
+    recurrent state.
+
+    Architecture:
+        Linear(F → H)  →  TCN blocks (causal, dilated residual)
+                       →  AttentionPooling over time
+                       →  Adapter MLP  →  Linear(H → F)
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        hidden_dim: int = 64,
+        num_levels: int = 3,
+        kernel_size: int = 3,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.num_features = num_features
+        self.hidden_dim = hidden_dim
+
+        # Project raw features into the hidden space
+        self.encoder = nn.Linear(num_features, hidden_dim)
+
+        # Stacked causal-dilated TCN blocks (dilation: 1, 2, 4, …)
+        blocks = []
+        for level in range(num_levels):
+            dilation = 2 ** level
+            in_ch = hidden_dim
+            blocks.append(_TCNBlock(in_ch, hidden_dim, kernel_size, dilation, dropout))
+        self.tcn = nn.Sequential(*blocks)
+
+        # Temporal attention pooling (collapse the T dimension)
+        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+
+        # Adapter + reconstruction head — same as NodeLocalModel
+        self.adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.recon_head = nn.Linear(hidden_dim, num_features)
+
+    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+        """
+        Args:
+            node_seq: list of T tensors each of shape [F].
+        Returns:
+            Tensor of shape [F] — predicted features for the next timestep.
+        """
+        # [1, T, F]
+        x = torch.stack(node_seq, dim=0).unsqueeze(0)
+        # Project to hidden: [1, T, H]
+        h = F.elu(self.encoder(x))
+        # TCN expects [B, C, T]
+        h = h.permute(0, 2, 1)           # [1, H, T]
+        h = self.tcn(h)                  # [1, H, T]
+        h = h.permute(0, 2, 1)           # [1, T, H]
+        z, _ = self.temp_pool(h)         # [1, H]
+        z = self.adapter(z)
+        return self.recon_head(z).squeeze(0)  # [F]
+
+
 class NodeDummyModel(nn.Module):
     """Baseline per-node model that predicts the last observed value."""
 
@@ -98,6 +210,53 @@ class GlobalFedRCA(nn.Module):
 
         # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
+
+class GlobalTCNFedRCA(nn.Module):
+    """
+    Server-side global model shell for the TCN variant.
+
+    Mirrors the public layers of ``NodeTCNModel`` using the ``pub_`` prefix
+    so that ``Server.aggregate_weights()`` and ``Server.sync_to_client()``
+    aggregate and broadcast the right parameters without any changes to the
+    server logic.
+
+    Layout (public — federated):
+        pub_encoder   Linear(F → H)
+        pub_tcn       Sequential of _TCNBlock residual layers
+        pub_temp_pool AttentionPooling over time
+        pub_adapter   Adapter MLP
+    Layout (private — not shared):
+        priv_recon_head  Linear(H → F)   reconstruction head
+    """
+
+    def __init__(
+        self,
+        num_node_features: int = 830,
+        hidden_dim: int = 64,
+        num_levels: int = 3,
+        kernel_size: int = 3,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+
+        # ── Public (Shared) ────────────────────────────────────────────────
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+
+        pub_blocks = []
+        for level in range(num_levels):
+            pub_blocks.append(
+                _TCNBlock(hidden_dim, hidden_dim, kernel_size, 2 ** level, dropout)
+            )
+        self.pub_tcn = nn.Sequential(*pub_blocks)
+
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+
+        self.pub_adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
 
 class LocalFedRCA(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
