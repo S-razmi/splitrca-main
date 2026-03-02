@@ -5,7 +5,7 @@ import torch
 from torch_geometric.data import DataLoader
 from torch.utils.data import DataLoader
 
-from model.models import NodeLocalModel, NodeDummyModel, GlobalFedRCA
+from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA
 from model.server import Server
 from model.client import RCAClient
 from utils.graph_dataset import GraphMinuteDataset
@@ -19,92 +19,106 @@ warnings.filterwarnings("ignore")
 
 
 def prepare_datasets(
-    data_dir,
-    data_groups,
+    dataset_dir,
     batch_size=4,
     seed=None,
     train_ratio=0.3,
-    val_ratio=0.2,
     use_logs=True,
     use_traces=True,
     use_metrics=True,
     from_cache=False,
 ):
-    splitedData = {}
-    dataset_names = [
-        tb
-        for phase in Path(data_dir).iterdir()
-        if phase.is_dir()
-        for tb in phase.iterdir()
-        if tb.is_dir()
-    ]
-    if data_groups != "all":
-        dataset_names = [
-            data_dir
-            for data_dir in dataset_names
-            for client in data_groups
-            if data_dir.name == client
-        ]
-    for experiment_name in dataset_names:
-        if not experiment_name.exists():
-            print(f"⚠️ Skipping {experiment_name}, not found")
-            continue
-        # fault_dirs = [p for p in Path(testbed_name).iterdir() if p.is_dir()]
-        # print(f"\n📂 Reading testbed {testbed_name} — found {len(fault_dirs)} faults")
-        
-        dataset = GraphMinuteDataset(experiment_name, from_cache=from_cache)
-        # Split AFTER loading
-        train_ds, val_ds, test_ds = get_fault_grouped_splits(
-            dataset, seed=seed, train_ratio=train_ratio
-        )
-        train_ds, val_ds, test_ds = normalize_dataset(
-            train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics
-        )
-        train_loader = DataLoader(
-            train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
-        )
-        val_loader = DataLoader(
-            val_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
-        )
+    """
+    Load, split, and normalise a single dataset directory.
+    Returns splitedData = {dataset_name: {"train": ..., "val": ..., "test": ...}}
+    """
+    dataset_dir = Path(dataset_dir)
+    if not dataset_dir.exists():
+        print(f"⚠️ Skipping {dataset_dir}, not found")
+        return {}
 
-        test_loader = DataLoader(
-            val_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
-        )
+    dataset = GraphMinuteDataset(dataset_dir, from_cache=from_cache)
+    if len(dataset) == 0:
+        print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
+        return {}
 
-        splitedData[experiment_name.name] = {
+    train_ds, val_ds, test_ds = get_fault_grouped_splits(
+        dataset, seed=seed, train_ratio=train_ratio
+    )
+    train_ds, val_ds, test_ds = normalize_dataset(
+        train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics
+    )
+    train_loader = DataLoader(
+        train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
+    )
+    val_loader = DataLoader(
+        val_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
+    )
+    test_loader = DataLoader(
+        test_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
+    )
+
+    print(
+        f"✅ {dataset_dir.name}: {len(train_ds)} train, {len(val_ds)} val, {len(test_ds)} test samples"
+    )
+    return {
+        dataset_dir.name: {
             "train": train_loader,
             "val": val_loader,
             "test": test_loader,
         }
-        print(
-            f"✅ {experiment_name.name}: {len(train_ds)} train, {len(val_ds)} val samples, {len(test_ds)} test samples"
-        )
+    }
 
-    return splitedData
+
+def collect_all_nodes(train_loader):
+    """
+    Scan ALL training samples to build the full union of service-node names.
+    Returns a sorted list of service node names for a deterministic, stable ordering.
+    """
+    all_nodes = set()
+    for sample in train_loader:
+        if not sample:
+            continue
+        node_info = sample[0].get("node_info", {})
+        for name, info in node_info.items():
+            if info[0][1] == 1:  # is_service_node flag
+                all_nodes.add(name)
+    return sorted(all_nodes)
 
 
 def setup_devices(splitedData, args):
     idx_clients = {}
     clients = []
+    num_node_features = None
     for idx, ds in enumerate(splitedData.keys()):
         idx_clients[idx] = ds
         dataloaders = dict(splitedData[ds])
+
+        # Peek at one sample just to get feature dimension (any sample is fine)
         first_seq = next(iter(splitedData[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
-        node_info = first_seq[0]['node_info']
-        num_nodes = len([c for c in node_info.values() if c[0][1] == 1])   # N: number of nodes in this graph
-        train_size = num_nodes
 
-        # --- Build one model + optimizer per node ---
+        # --- Discover ALL service nodes across the entire training set ---
+        node_registry = collect_all_nodes(splitedData[ds]["train"])
+        train_size = len(node_registry)
+        print(f"  [{ds}] Node registry ({len(node_registry)} service nodes)")
+
+        # --- Build one model + optimizer per registered node ---
         node_models = {}
         node_optimizers = {}
-        for name, info in node_info.items():
-            if info[0][1] == 0:
-                continue
+        for name in node_registry:
             if args.model in ("fedrca", "per_node_local"):
                 m = NodeLocalModel(num_node_features, args.hidden)
             elif args.model in ("dummy", "per_node_dummy"):
                 m = NodeDummyModel(num_node_features, args.hidden)
+            elif args.model == "tcn":
+                m = NodeTCNModel(
+                    num_node_features,
+                    hidden_dim=args.hidden,
+                    num_levels=getattr(args, "tcn_levels", 3),
+                    kernel_size=getattr(args, "tcn_kernel", 3),
+                    dropout=getattr(args, "tcn_dropout", 0.1),
+                )
             else:
                 m = NodeLocalModel(num_node_features, args.hidden)
             node_models[name] = m
@@ -118,11 +132,21 @@ def setup_devices(splitedData, args):
                 train_size,
                 dataloaders,
                 node_optimizers,
+                node_registry,
                 args,
             )
         )
 
-    # Server still holds a global model shell (used only when enable_fl=True)
-    smodel = GlobalFedRCA(num_node_features, args.hidden)
+    # Server holds a global model shell (used only when enable_fl=True)
+    if args.model == "tcn":
+        smodel = GlobalTCNFedRCA(
+            num_node_features,
+            hidden_dim=args.hidden,
+            num_levels=getattr(args, "tcn_levels", 3),
+            kernel_size=getattr(args, "tcn_kernel", 3),
+            dropout=getattr(args, "tcn_dropout", 0.1),
+        )
+    else:
+        smodel = GlobalFedRCA(num_node_features, args.hidden)
     server = Server(smodel, args.device)
     return clients, server, idx_clients

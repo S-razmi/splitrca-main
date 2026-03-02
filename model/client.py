@@ -17,10 +17,12 @@ class RCAClient:
         train_size,
         dataLoader,
         node_optimizers: List,  # List[Optimizer], one per node
+        node_registry: List,    # Ordered list of ALL service node names in the training set
         args,
     ):
         self.node_models = {name:m.to(args.device) for name, m in node_models.items()}
         self.node_optimizers = node_optimizers
+        self.node_registry = node_registry  # stable global ordering; index i == registry[i]
         self.id = client_id
         self.name = client_name
         self.train_size = train_size
@@ -43,7 +45,7 @@ class RCAClient:
         """
         train_loader = self.dataLoader["train"]
         device = self.args.device
-        num_nodes = len(self.node_models)
+        # num_nodes = len(self.node_models)
 
         for m in self.node_models.values():
             m.train()
@@ -91,7 +93,7 @@ class RCAClient:
                 # ============================================================
                 if t_i > window_size:
                     normal_seq = seq_on_device[:t_i]
-                    max_start = len(normal_seq) - window_size - 1
+                    max_start = len(normal_seq) - window_size  # same boundary as evaluate()
 
                     for start_idx in range(max_start):
                         input_window = normal_seq[start_idx : start_idx + window_size]
@@ -104,10 +106,13 @@ class RCAClient:
                         node_info = input_window[0].get("node_info", None)
 
                         # --- Train each SERVICE node model independently ---
+                        # Skip nodes absent from this sample's node_info (don't penalise them)
                         for node_name in self.node_models:
+                            if node_name not in node_info:
+                                continue  # node not present in this sample → skip
                             node_model = self.node_models[node_name]
                             node_opt = self.node_optimizers[node_name]
-                            node_idx = node_info[node_name][0][0] 
+                            node_idx = node_info[node_name][0][0]
                             # Slice this node's features across the window
                             node_window = [g.x[node_idx] for g in input_window]  # list of [F]
                             node_target = target_graph.x[node_idx]               # [F]
@@ -248,7 +253,7 @@ class RCAClient:
                 # State for consecutive anomaly check
                 consecutive_alarms = 0
                 
-                num_nodes = len(self.node_models)
+                # num_nodes = len(self.node_registry)
 
                 for start_idx in range(max_start):
                     current_step = start_idx + window_size
@@ -257,26 +262,28 @@ class RCAClient:
                     target_graph = seq[current_step]
                     node_info = input_window[0].get("node_info", None)
 
-                    # --- Per-node inference; stack back to [N, F] ---
-                    # Infra nodes (mask=0) get identity prediction → zero loss,
-                    # so they don't pollute anomaly scores or RCA ranking.
-                    # _masks_attr = seq[start_idx].get("node_masks", None)
-                    # if _masks_attr is not None:
-                        # _inf_mask =_masks_attr[0]
-                    # else:
-                        # _inf_mask = [1] * len(self.node_models)
-
+                    # --- Per-node inference using the stable global registry ---
+                    # Nodes absent from this sample's node_info get zero loss rows
+                    # so they are neutral for anomaly scoring and RCA ranking.
+                    # Index i in node_loss_raw maps to self.node_registry[i].
+                    num_features = target_graph.x.size(1)
                     node_loss_raw = []
                     node_recons = []
-                    for node_name, node_model in self.node_models.items():
+                    for node_name in self.node_registry:
+                        node_model = self.node_models[node_name]
+                        if node_name not in node_info:
+                            # Node absent from this sample → zero loss, zero recon
+                            zero = torch.zeros(num_features, device=device)
+                            node_recons.append(zero)
+                            node_loss_raw.append(zero)
+                            continue
                         node_idx = node_info[node_name][0][0]
                         node_window = [g.x[node_idx] for g in input_window]  # list of [F]
                         recon = node_model(node_window)
                         node_recons.append(recon)
-                        node_loss_raw.append(F.mse_loss(recon, target_graph.x[node_idx], reduction="none"))
-                                  # [F]
-                    node_loss_raw = torch.stack(node_loss_raw, dim=0)                    # [N, F]
-                    node_recons = torch.stack(node_recons, dim=0)                    # [N, F]
+                        node_loss_raw.append(F.mse_loss(recon, target_graph.x[node_idx], reduction="none"))  # [F]
+                    node_loss_raw = torch.stack(node_loss_raw, dim=0)  # [N_registry, F]
+                    node_recons = torch.stack(node_recons, dim=0)      # [N_registry, F]
 
                     # shape: [N, F]  — identical to the original centralized output
 
@@ -307,33 +314,18 @@ class RCAClient:
                                         
                     is_alarm_raw = False
                     is_alarm_confirmed = False
+                    loss_val = node_loss_raw.mean().item()
                     
+                    if (t_fault is not None and current_step < t_fault):
+                        recon_losses_norm.append(loss_val)
+                    sample_losses.append(loss_val)
                     if start_idx < baseline_samples:
                         baseline_losses.append(loss_vector_np)
                         
-                        # During baseline, we can't detect using this method yet
-                        # Or we treat as normal / initializing.
-                        # We just continue, or maybe use simple threshold if needed?
-                        # The prompt implies: "for t in range(B, T)..." so detection starts at B.
-                        
-                        # Record metrics for "pre-detection" steps
-                        # Just log recon loss for now
-                        sample_losses.append(node_loss_raw.mean().item())
+                        # During baseline, we can't detect using this method yet;
+                        # loss already recorded above — just mark state and continue.
                         sample_anomaly_state.append(False)
-                        # Predict RC: placeholder or local max? Let's skip or use local max
                         sample_pred_rc.append("init")
-                        
-                        # Fingerprint
-                        if current_step >= t_fault:
-                             current_sample_fault_steps_gt += 1 # It is a faulty step, even if we are calibrating
-                             if node_mask is not None:
-                                 m_expanded = node_mask.view(-1, 1).to(device)
-                                 step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
-                             else:
-                                 step_fp = node_loss_map.mean(dim=0)
-                             if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
-                             fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
-
                         continue
 
                     # --- 2. Compute Statistics (One-time at t == B) ---
@@ -395,13 +387,14 @@ class RCAClient:
                          masked_rc_scores = running_cum_scores
 
                     # Predicted Root Causes (Sort Descending)
-                    rc_indices = np.argsort(masked_rc_scores.sum(axis=1))[::-1] # High score = anomaly
-                    
-                    # Check RCA Accuracy
+                    # rc_indices are positions in self.node_registry (the stable global ordering)
+                    rc_indices = np.argsort(masked_rc_scores.sum(axis=1))[::-1]  # high score = anomaly
+
+                    # Check RCA Accuracy — use stable registry for name lookup
                     true_rc_list = target_graph.get("root_cause", [None])
                     true_rc = true_rc_list[0] if isinstance(true_rc_list, list) else true_rc_list
-                    node_names = [name for name,value in target_graph['node_info'].items() if value[0][1] == 1]
-                    
+                    node_names = self.node_registry  # stable list; index i == node_registry[i]
+
                     # Record Predicted RC (Top 1)
                     if node_names and rc_indices[0] < len(node_names):
                         pred_rc_name = node_names[rc_indices[0]]
@@ -410,11 +403,7 @@ class RCAClient:
                     sample_pred_rc.append(pred_rc_name)
                     
 
-                    loss_val = node_loss_raw.mean().item()
-                    
-                    if (t_fault is not None and current_step < t_fault):
-                        recon_losses_norm.append(loss_val)
-                    sample_losses.append(loss_val)
+
 
                     # Update final RC indices for this step (will keep the last one after loop)
                     final_rc_indices = rc_indices
@@ -440,17 +429,6 @@ class RCAClient:
                                  except ValueError:
                                      pass
                     
-                    
-                    # # Fingerprint Accumulation
-                    # if current_step >= t_fault:
-                    #     if node_mask is not None:
-                    #          m_expanded = node_mask.view(-1, 1).to(device)
-                    #          step_fp = (node_loss_map * m_expanded).sum(dim=0) / (m_expanded.sum() + 1e-9)
-                    #     else:
-                    #          step_fp = node_loss_map.mean(dim=0)
-                    #     if fault_type not in fault_fingerprints_acc: fault_fingerprints_acc[fault_type] = []
-                    #     fault_fingerprints_acc[fault_type].append(step_fp.detach().cpu())
-
                 # End of Sequence Processing
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
                 per_fault_stats[fault_type]['sample_recon'].append(avg_sample_loss)
@@ -500,13 +478,13 @@ class RCAClient:
                 
                 if final_rc_indices is not None and true_rc and node_names:
                     try:
-                            true_idx = node_names.index(true_rc)
-                            # Check rank in LAST step's prediction
-                            if true_idx in final_rc_indices[:1]: s_ac1 = 1.0
-                            if true_idx in final_rc_indices[:3]: s_ac3 = 1.0
-                            if true_idx in final_rc_indices[:5]: s_ac5 = 1.0
+                        true_idx = node_names.index(true_rc)
+                        # Check rank in LAST step's prediction
+                        if true_idx in final_rc_indices[:1]: s_ac1 = 1.0
+                        if true_idx in final_rc_indices[:3]: s_ac3 = 1.0
+                        if true_idx in final_rc_indices[:5]: s_ac5 = 1.0
                     except ValueError:
-                            pass
+                        pass
                 
                 per_fault_stats[fault_type]['sample_ac1'].append(s_ac1)
                 per_fault_stats[fault_type]['sample_ac3'].append(s_ac3)
@@ -656,74 +634,6 @@ class RCAClient:
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
             "fingerprints": final_fingerprints,
         }
-
-    def get_prototypes_for_upload(self):
-        """
-        Aggregates the accumulated local embeddings into Centroids.
-        Returns: Dict { 'cpu_overload': Tensor(1, 64), ... }
-        """
-        prototypes = {}
-        for label, embeddings in self.local_clusters.items():
-            if len(embeddings) > 0:
-                # 1. Stack all embeddings for this fault: [N_samples, Batch, Hidden]
-                # Note: embeddings are lists of tensors, likely shape [1, Hidden]
-                stack = torch.cat(embeddings, dim=0)
-
-                # 2. Calculate Mean (Centroid)
-                centroid = torch.mean(stack, dim=0)
-                prototypes[label] = centroid
-
-        # Clear buffer after upload to prevent stale data in next round
-        self.local_clusters = {}
-        return prototypes
-
-    # ------------------------------------------------------------------
-    # NEW: Codebook Similarity Analysis
-    # ------------------------------------------------------------------
-    def analyze_codebook_similarity(self):
-        """
-        Reports how distinguishable the faults are in the Global Codebook.
-        Returns a correlation matrix (DataFrame) or dict.
-        """
-        if not self.server_codebook or len(self.server_codebook) < 2:
-            print(
-                "  [Analysis] Codebook has insufficient prototypes for similarity check."
-            )
-            return
-
-        keys = list(self.server_codebook.keys())
-        print(f"\n  [Client {self.id}] Codebook Similarity Matrix (Cosine):")
-
-        # Print Header
-        header = " " * 15 + "".join([f"{k[:8]:>10}" for k in keys])
-        print(header)
-
-        # Compute Pairwise Cosine Similarity
-        for k1 in keys:
-            row_str = f"{k1[:12]:<15}"
-            vec1 = self.server_codebook[k1].view(1, -1).to(self.args.device)
-
-            for k2 in keys:
-                vec2 = self.server_codebook[k2].view(1, -1).to(self.args.device)
-                sim = F.cosine_similarity(vec1, vec2).item()
-
-                # Visual Indicator: High sim (bad) = Red/Bold, Low sim (good) = Normal
-                row_str += f"{sim:>10.4f}"
-
-            print(row_str)
-        print("-" * 60)
-
-    def load_global_codebook(self, global_codebook):
-        """
-        Receive the updated Fault Codebook from the server.
-        Used for:
-        1. Evaluating classification performance (F1 Score).
-        2. Determining if a new fault is 'Unknown'.
-        """
-        self.server_codebook = global_codebook
-
-        # Optional: Log the update
-        # print(f"Client {self.id} received codebook with {len(global_codebook)} prototypes.")
 
     def get_public_weights(self):
         """
