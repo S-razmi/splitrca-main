@@ -38,6 +38,24 @@ def process_fedrca(args):
         print(f"{'='*60}")
 
         # 1. Load + split + normalise this one dataset
+        exclude_features = None
+#         exclude_features = ["service_istio"] if "TT" in dataset_dir.name else []
+#         exclude_features.extend(['trace-lat-p95',
+#  'trace-in-edge-cv',
+#  'trace-lat-p99',
+#  'trace-out-edge-reqcount',
+#  'trace-in-edge-reqcount',
+#  'trace-lat-mean',
+#  'trace-in-edge-p95',
+#  'trace-cp-ratio',
+#  'trace-reqcount',
+#  'trace-out-edge-cv',
+#  'trace-cp-contribution',
+#  'trace-lat-cv',
+#  'trace-out-edge-p95',])
+        if exclude_features:
+            print(f"  🚫 Excluding features: {exclude_features}")
+
         splitedData = setupGC.prepare_datasets(
             dataset_dir=dataset_dir,
             batch_size=args.batch_size,
@@ -47,6 +65,8 @@ def process_fedrca(args):
             use_traces=args.use_traces,
             use_metrics=args.use_metrics,
             from_cache=args.from_cache,
+            input_freq=args.input_freq,
+            exclude_features=exclude_features,
         )
         if not splitedData:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -66,7 +86,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--model",
         choices=["dummy", "fedrca", "tcn"],
-        default="fedrca",
+        default="tcn",
         help="Which model to use",
     )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
@@ -74,11 +94,11 @@ if __name__ == "__main__":
         "--enable_fl",
         type=bool,
         default=False,
-        help="enable federated learning and codebook sync;",
+        help="enable federated learning;",
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=1, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -108,25 +128,22 @@ if __name__ == "__main__":
         default="processed_data",
         help="The base path for saving preprocessed data.",
     )
-    parser.add_argument(
-        "--recon_round",
-        type=int,
-        default=1000,
-        help="reconstruction rounds",
-    )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
     parser.add_argument(
         "--data_group",
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE3-TT"],
+        default=["all"],
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=5
+        "--window_size", help="Window size for historical graphs", type=int, default=3
     )
     parser.add_argument(
-        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.3
+        "--input_freq", help="Input frequency for preprocessing", type=str, default="1min"
+    )
+    parser.add_argument(
+        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
     )
     parser.add_argument(
         "--use_logs", help="include logs in input", type=bool, default=True
@@ -142,34 +159,19 @@ if __name__ == "__main__":
         "--from_cache", help="use cached data", type=bool, default=True
     )
     parser.add_argument(
-        "--feature_mask_ratio",
-        help="Making ratio for node features",
-        type=float,
-        default=0.0,
-    )
-    parser.add_argument(
-        "--edge_dropout",
-        help="Edge dropout ratio",
-        type=float,
-        default=0.2,
-    )
-    parser.add_argument(
         "--top_k", help="Top k for evaluation", type=int, default=3
     )
     parser.add_argument(
         "--baseline_samples", help="Number of baseline samples", type=int, default=3
     )
     parser.add_argument(
-        "--fault_detection_threshold", help="Fault detection threshold", type=int, default=10
-    )
-    parser.add_argument(
-        "--tau", help="Temperature for evaluation", type=float, default=6.0
+        "--threshold_multiplier", help="Temperature for evaluation", type=float, default=1.2
     )
     parser.add_argument(
         "--consecutive_anomaly_steps",
         help="Number of consecutive steps to flag anomaly",
         type=int,
-        default=2,
+        default=1,
     )
     # ---- TCN-specific hyper-parameters (only used when --model tcn) ----------
     parser.add_argument(
