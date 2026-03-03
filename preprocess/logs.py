@@ -72,6 +72,7 @@ def prep_logs(
     datetime_col: str = "datetime",
     msg_col: str = "message",
     batch_size: int = 32,
+    input_freq: str = "1min",
 ) -> pd.DataFrame:
     """
     Normalize + BERT-encode logs → minute-level vectors.
@@ -81,7 +82,7 @@ def prep_logs(
     """
     df = log_df.copy()
     df[msg_col] = df[msg_col].astype(str)
-    df["minute"] = pd.to_datetime(df[datetime_col]).dt.floor("min")
+    df["minute"] = pd.to_datetime(df[datetime_col]).dt.floor(input_freq)
     NO_LOG_EMB = np.random.normal(0, 1, 768).astype(np.float32)
     # --- normalize ---
     normalizer = StatelessNormalizer(system_id=system_id)
@@ -316,11 +317,11 @@ def drain_logs(log_lines, template_miner):
     return pd.DataFrame(rows)
 
 
-def extract_log_features(df, window="1min", baseline_stats=None):
+def extract_log_features(df, input_freq="1min", baseline_stats=None):
     features = []
 
     for (service, wstart), g in df.groupby(
-        ["service", pd.Grouper(key="timestamp", freq=window)]
+        ["service", pd.Grouper(key="timestamp", freq=input_freq)]
     ):
         if len(g) == 0:
             continue

@@ -27,6 +27,8 @@ def prepare_datasets(
     use_traces=True,
     use_metrics=True,
     from_cache=False,
+    input_freq="1min",
+    exclude_features=None,
 ):
     """
     Load, split, and normalise a single dataset directory.
@@ -37,7 +39,7 @@ def prepare_datasets(
         print(f"⚠️ Skipping {dataset_dir}, not found")
         return {}
 
-    dataset = GraphMinuteDataset(dataset_dir, from_cache=from_cache)
+    dataset = GraphMinuteDataset(dataset_dir, from_cache=from_cache, input_freq=input_freq, exclude_features=exclude_features)
     if len(dataset) == 0:
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}

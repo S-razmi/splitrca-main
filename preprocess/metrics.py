@@ -21,16 +21,17 @@ def _nan_report(df: pd.DataFrame, label: str) -> dict:
     }
 
 
-def prep_metrics(metrics_df: pd.DataFrame):
+def prep_metrics(metrics_df: pd.DataFrame, input_freq="1min"):
     """
     Preprocess metrics dataframe:
       - Ensure all expected feature columns exist (fill missing with 0)
       - Drop duplicates/missing timestamps
-      - Resample to 1-minute frequency
+      - Resample to dynamic frequency
       - Interpolate to fill gaps
 
     Args:
         metrics_df (pd.DataFrame): Raw metrics dataframe (includes 'time' column)
+        input_freq (str): Resampling frequency (e.g., '1min', '30s')
 
     Returns:
         (pd.DataFrame, dict): Cleaned dataframe and NaN report (measured BEFORE fillna).
@@ -43,10 +44,10 @@ def prep_metrics(metrics_df: pd.DataFrame):
     # Set datetime as index and resample
     metrics_df = metrics_df[metrics_df["datetime"].notna()]
     metrics_df = metrics_df.sort_values("datetime").drop_duplicates(subset="datetime", keep="first")    
-    metrics_1min = metrics_df.set_index("datetime").resample("1min").mean()
-    nan_stats = _nan_report(metrics_1min, "metrics (before ffill/bfill)")
-    metrics_1min = metrics_1min.ffill()
-    return metrics_1min, nan_stats
+    metrics_resampled = metrics_df.set_index("datetime").resample(input_freq).mean()
+    nan_stats = _nan_report(metrics_resampled, "metrics (before ffill/bfill)")
+    metrics_resampled = metrics_resampled.ffill()
+    return metrics_resampled, nan_stats
 
 
 def find_metrics_files(exp_folder: list) -> List[Path]:

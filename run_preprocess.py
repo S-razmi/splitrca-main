@@ -18,7 +18,7 @@ def drain_worker(task):
         drain_logs(dataset_path, processed_dir)
     except Exception as e:
         print(f"❌ Error draining {dataset_path}: {e}")
-def process_run(task, processed_dir):
+def process_run(task, processed_dir, input_freq):
     run, feature_union = task
     try:
         path = get_processed_path(run,processed_dir)
@@ -32,6 +32,7 @@ def process_run(task, processed_dir):
             traces_path=run,
             save=True,
             load_from_cache=args.load_from_cache,
+            input_freq=input_freq,
         )
     except Exception as e:
         print(f"\n❌ Error processing {run}: {e}")
@@ -102,7 +103,7 @@ def main(args):
 
     print(f"🚀 Found {len(tasks)} runs to process.")
     
-    worker_fn = partial(process_run, processed_dir=args.processed_dir)
+    worker_fn = partial(process_run, processed_dir=args.processed_dir, input_freq=args.input_freq)
     
     if args.num_workers > 1:
         print(f"Using {args.num_workers} processes.")
@@ -153,10 +154,13 @@ if __name__ == "__main__":
         "--load_from_cache",
         action="store_true",
         help="Load preprocessed data from cache.",
-        default=True,
+        default=False,
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=7
+    )
+    parser.add_argument(
+        "--input_freq", help="Input frequency for preprocessing", type=str, default="30s"
     )
     try:
         args = parser.parse_args()

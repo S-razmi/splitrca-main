@@ -123,6 +123,7 @@ def extract_graph_samples(
     traces_path: Path = None,
     save: bool = False,
     load_from_cache: bool = False,
+    input_freq: str = "1min",
 ):
     """
         Extract per-minute graph samples for RCAEval datasets and
@@ -189,7 +190,7 @@ def extract_graph_samples(
 
             try:
                 minute_metrics, nan_metrics = (
-                    prep_metrics(metrics_df=metrics_df)
+                    prep_metrics(metrics_df=metrics_df, input_freq=input_freq)
                     if not metrics_df.empty
                     else (pd.DataFrame(), {"label": "metrics", "shape": (0, 0), "total_nans": 0, "cols_with_nans": {}})
                 )
@@ -198,14 +199,14 @@ def extract_graph_samples(
         else:
             try:
                 minute_trace, nan_trace = (
-                    prep_trace(trace_df) if not trace_df.empty
+                    prep_trace(trace_df, input_freq=input_freq) if not trace_df.empty
                     else (pd.DataFrame(), {"label": "traces", "shape": (0, 0), "total_nans": 0, "cols_with_nans": {}})
                 )
             except Exception as e:
                 raise Exception(f"Failed to preprocess trace in {fault_folder}: {e}")
             try:
                 minute_metrics, nan_metrics = (
-                    prep_metrics(metrics_df=metrics_df)
+                    prep_metrics(metrics_df=metrics_df, input_freq=input_freq)
                     if not metrics_df.empty
                     else (pd.DataFrame(), {"label": "metrics", "shape": (0, 0), "total_nans": 0, "cols_with_nans": {}})
                 )
@@ -267,7 +268,7 @@ def extract_graph_samples(
         edges_by_minute = {}
         if not trace_df.empty:
             try:
-                _, edges_by_minute = extract_trace_edges(trace_df)
+                _, edges_by_minute = extract_trace_edges(trace_df, input_freq=input_freq)
             except Exception as e:
                 print(f"⚠️ Edge extraction failed in {fault_folder}: {e}")
 
@@ -344,10 +345,11 @@ def extract_graph_samples(
             features_df=log_features,
             nodes=set(nodes_list),
             minutes=fused.index,
+            input_freq=input_freq,
         )
         minute_logs = minute_logs.permute(1, 0, 2)  # [T, N, Log_Dim]
 
-        features = features + log_features + ["node_type"]
+        features = features + log_features
         total_features = torch.cat(
             [all_metric_features_tensor, minute_logs, type_feat], dim=2
         )

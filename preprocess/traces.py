@@ -1,8 +1,8 @@
 import pandas as pd
 
 
-def prep_trace2(trace_df: pd.DataFrame):
-    trace_df["minute"] = trace_df["datetime"].dt.floor("min")
+def prep_trace2(trace_df: pd.DataFrame, input_freq="1min"):
+    trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
 
     agg = (
         trace_df.groupby(["minute", "serviceName"])
@@ -20,7 +20,7 @@ def prep_trace2(trace_df: pd.DataFrame):
     return trace_stats
 
 
-def extract_trace_edges(trace_df: pd.DataFrame):
+def extract_trace_edges(trace_df: pd.DataFrame, input_freq="1min"):
     """
     Build true inter-service edges from RCAEval trace file.
     Uses spanID ↔ parentSpanID matching to connect caller (client)
@@ -36,7 +36,7 @@ def extract_trace_edges(trace_df: pd.DataFrame):
         trace_df["datetime"] = trace_df["datetime"].dt.tz_convert("UTC")
 
     # Ensure datetime format and minute column
-    trace_df["minute"] = trace_df["datetime"].dt.floor("min")
+    trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
 
     # Keep only valid spans
 
@@ -216,8 +216,8 @@ def mark_cp_spans(trace_df):
 
     return trace_df
 
-def prep_trace(trace_df):
-    trace_df['minute'] = trace_df['datetime'].dt.floor("min")
+def prep_trace(trace_df, input_freq="1min"):
+    trace_df['minute'] = trace_df['datetime'].dt.floor(input_freq)
     trace_df = mark_cp_spans(trace_df)
     local = compute_local_trace_features(trace_df)
     edges = build_edge_table(trace_df)

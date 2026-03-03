@@ -7,11 +7,11 @@ import numpy as np
 from scipy.stats import entropy
 
 
-def extract_log_features(df, window="1min", baseline_stats=None):
+def extract_log_features(df, input_freq="1min", baseline_stats=None):
     features = []
 
     for (service, wstart), g in df.groupby(
-        ["container_name", pd.Grouper(key="datetime", freq=window)]
+        ["container_name", pd.Grouper(key="datetime", freq=input_freq)]
     ):
         if len(g) == 0:
             continue
@@ -62,6 +62,7 @@ def prep_drain_features(
     features_df=None,
     nodes=None,
     minutes=None,
+    input_freq="1min",
 ):
     """
     Vectorized version of prep_drain_features.
@@ -69,14 +70,14 @@ def prep_drain_features(
     if nodes is None:
         nodes = logs_df["container"].unique()
     if minutes is None:
-        minutes = logs_df["datetime"].dt.floor("min").unique()
+        minutes = logs_df["datetime"].dt.floor(input_freq).unique()
 
     nodes = list(nodes)
     minutes = list(minutes)
 
     if features_df is None:
     # Extract features using the existing function
-        features_df = extract_log_features(logs_df)
+        features_df = extract_log_features(logs_df, input_freq=input_freq)
 
 
     if features_df.empty:
