@@ -315,7 +315,7 @@ class RCAClient:
                         recon_losses_norm.append(loss_val)
                     sample_losses.append(loss_val)
                     if start_idx < baseline_samples:
-                        baseline_losses.append(loss_vector_np.mean())
+                        baseline_losses.append(np.quantile(loss_vector_np.mean(axis=1),0.95))
                         
                         # During baseline, we can't detect using this method yet;
                         # loss already recorded above — just mark state and continue.
@@ -340,7 +340,7 @@ class RCAClient:
                     # System Score
                     # Top-k scores
                     # topk_scores = np.sort(scores.mean(axis=1))[-top_k:]
-                    system_score = np.mean(loss_vector_np)
+                    system_score = np.quantile(loss_vector_np.mean(axis=1),0.95)
                     
                     is_alarm_raw = system_score > threshold * threshold_multiplier
                     
@@ -416,6 +416,18 @@ class RCAClient:
                                      if true_idx in top_nodes[:5]: current_sample_hits_5 += 1
                                  except ValueError:
                                      pass
+
+                    # --- Per-step TP/FN/FP/TN for the table ---
+                    if ts_gt == 1:
+                        if ts_pred == 1:
+                            per_fault_stats[fault_type]['tp'] += 1
+                        else:
+                            per_fault_stats[fault_type]['fn'] += 1
+                    else:
+                        if ts_pred == 1:
+                            per_fault_stats[fault_type]['fp'] += 1
+                        else:
+                            per_fault_stats[fault_type]['tn'] += 1
                     
                 # End of Sequence Processing
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
@@ -485,12 +497,13 @@ class RCAClient:
 
                 # Per-sample TP/FN for the table (detection = at least one confirmed alarm in fault window)
                 if detected:
-                    per_fault_stats[fault_type]['tp'] += 1
+                    # per_fault_stats[fault_type]['tp'] += 1  # DEPRECATED: now step-based
                     if detection_time is not None and t_fault is not None:
                         delay = detection_time - t_fault  # steps from fault injection to first alarm
                         per_fault_stats[fault_type]['delays'].append(delay)
                 else:
-                    per_fault_stats[fault_type]['fn'] += 1
+                    # per_fault_stats[fault_type]['fn'] += 1  # DEPRECATED: now step-based
+                    pass
                     
                 # Store Detailed Resutls
                 if 'detailed_rows' not in locals(): detailed_rows = []
@@ -558,7 +571,7 @@ class RCAClient:
                 ac5 = np.mean(stats['sample_ac5']) if stats['sample_ac5'] else 0.0
                 avg_at_5 = np.mean([ac1, ac3, ac5])
 
-                fault_rows.append([f_type, tr_count, tr_loss_str, stats['count'], stats['tp'], stats['fn'], f"{recall:.2f}", f"{avg_d:.2f}", f"{avg_l:.4f}", f"{ac1:.2f}", f"{ac3:.2f}", f"{ac5:.2f}", f"{avg_at_5:.2f}"])
+                fault_rows.append([f_type, tr_count, tr_loss_str, stats['count'], stats['tp'], stats['fn'], f"{recall:.4f}", f"{avg_d:.2f}", f"{avg_l:.4f}", f"{ac1:.2f}", f"{ac3:.2f}", f"{ac5:.2f}", f"{avg_at_5:.2f}"])
 
         # --- Writing to File ---
         if log_file:
@@ -572,13 +585,13 @@ class RCAClient:
 
                 if fault_rows:
                     t = PrettyTable()
-                    t.field_names = ["Fault Type", "Train #", "Train Loss", "Samples", "TP", "FN", "Recall", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                    t.field_names = ["Fault Type", "Train #", "Train Loss", "Samples", "TP (Steps)", "FN (Steps)", "Recall (Step)", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
                     for r in fault_rows: t.add_row(r)
                     f.write(f"\n[Validation Results - Faults]\n{t}\n")
                 
                 if normal_rows:
                     t2 = PrettyTable()
-                    t2.field_names = ["Type", "Train #", "Train Loss", "Samples", "FP", "TN", "Specificity", "Recon Loss"]
+                    t2.field_names = ["Type", "Train #", "Train Loss", "Samples", "FP (Steps)", "TN (Steps)", "Spec (Step)", "Recon Loss"]
                     for r in normal_rows: t2.add_row(r)
                     f.write(f"\n[Validation Results - Normal]\n{t2}\n")
 
@@ -593,7 +606,7 @@ class RCAClient:
                 all_eval_rows.append([self.name, loader_name] + r + ["N/A"]*5)
             
             if all_eval_rows:
-                colnames = ["Client", "Phase", "Fault Type", "Train #", "Train Loss", "Samples", "TP/FP", "FN/TN", "Metric", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                colnames = ["Client", "Phase", "Fault Type", "Train #", "Train Loss", "Samples", "TP/FP (Steps)", "FN/TN (Steps)", "Recall/Spec (Step)", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
                 df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
                 df_eval.to_csv(csv_file, mode="a", header=not os.path.exists(csv_file), index=False)
 
