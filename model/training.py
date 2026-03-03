@@ -105,11 +105,13 @@ def run_env(
                 "sizes": [],
                 "train_loss": [],
                 "val_rec_loss": [],
-                "ad_f1_score": [],
-                "ad_prec_score": [],
-                "ad_rec_score": [],
-                "fd_f1_score": [],
-                "fd_acc_score": [],
+                "val_ad_f1_score": [],
+                "val_ad_prec_score": [],
+                "val_ad_rec_score": [],
+                "train_eval_rec_loss": [],
+                "train_ad_f1_score": [],
+                "train_ad_prec_score": [],
+                "train_ad_rec_score": [],
             }
 
             all_round_fingerprints = {}
@@ -126,7 +128,18 @@ def run_env(
                     loader_name="val", 
                     top_k=args.top_k, 
                     baseline_samples=args.baseline_samples, 
-                    tau=args.tau, 
+                    threshold_multiplier=args.threshold_multiplier, 
+                    consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                    log_file=log_file, 
+                    csv_file=eval_csv,
+                    save_dir = out_dir
+                )
+                
+                train_eval_results = client.evaluate(
+                    loader_name="train", 
+                    top_k=args.top_k, 
+                    baseline_samples=args.baseline_samples, 
+                    threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     log_file=log_file, 
                     csv_file=eval_csv,
@@ -143,17 +156,20 @@ def run_env(
                 metrics["sizes"].append(client.train_size)
                 metrics["train_loss"].append(train_loss)
                 metrics["val_rec_loss"].append(eval_results["val_rec_loss"])
-                metrics["ad_f1_score"].append(eval_results["ad_f1_score"])
-                metrics["ad_prec_score"].append(eval_results["ad_prec_score"])
-                metrics["ad_rec_score"].append(eval_results["ad_rec_score"])
-                metrics["fd_f1_score"].append(eval_results["fd_f1_score"])
-                metrics["fd_acc_score"].append(eval_results["fd_acc_score"])
+                metrics["val_ad_f1_score"].append(eval_results["ad_f1_score"])
+                metrics["val_ad_prec_score"].append(eval_results["ad_prec_score"])
+                metrics["val_ad_rec_score"].append(eval_results["ad_rec_score"])
+
+                metrics["train_eval_rec_loss"].append(train_eval_results["val_rec_loss"])
+                metrics["train_ad_f1_score"].append(train_eval_results["ad_f1_score"])
+                metrics["train_ad_prec_score"].append(train_eval_results["ad_prec_score"])
+                metrics["train_ad_rec_score"].append(train_eval_results["ad_rec_score"])
 
                 print(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
-                    f"Train Loss: {train_loss:.4f} | Val Recon: {eval_results['val_rec_loss']:.4f} | "
-                    f"AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | "
-                    f"AC@1 {eval_results['rca_acc'][0]:.2}, AC@3 {eval_results['rca_acc'][1]:.2}, AC@5 {eval_results['rca_acc'][2]:.2}, Avg@5 {eval_results['rca_acc'][3]:.2} |"
+                    f"Train Loss: {train_loss:.4f}\n"
+                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | AC@1 {eval_results['rca_acc'][0]:.2f}, Avg@5 {eval_results['rca_acc'][3]:.2f}\n"
+                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | AC@1 {train_eval_results['rca_acc'][0]:.2f}, Avg@5 {train_eval_results['rca_acc'][3]:.2f}"
                 )
 
             total_samples = sum(metrics["sizes"])
@@ -168,21 +184,26 @@ def run_env(
 
             w_train_loss = weighted_avg("train_loss")
             w_val_rec_loss = weighted_avg("val_rec_loss")
-            w_ad_f1 = weighted_avg("ad_f1_score")
-            w_ad_prec = weighted_avg("ad_prec_score")
-            w_ad_rec = weighted_avg("ad_rec_score")
-            w_fd_f1 = weighted_avg("fd_f1_score")
-            w_fd_acc = weighted_avg("fd_acc_score")
+            w_val_ad_f1 = weighted_avg("val_ad_f1_score")
+            w_val_ad_prec = weighted_avg("val_ad_prec_score")
+            w_val_ad_rec = weighted_avg("val_ad_rec_score")
+            
+            w_train_eval_rec_loss = weighted_avg("train_eval_rec_loss")
+            w_train_ad_f1 = weighted_avg("train_ad_f1_score")
+            w_train_ad_prec = weighted_avg("train_ad_prec_score")
+            w_train_ad_rec = weighted_avg("train_ad_rec_score")
 
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
             print(
-                f"Reconstruction Loss: Train={w_train_loss:.4f} | Val={w_val_rec_loss:.4f}"
+                f"Reconstruction Loss: Train = {w_train_loss:.4f} (Eval {w_train_eval_rec_loss:.4f}) | Val = {w_val_rec_loss:.4f}"
             )
             print(
-                f"Anomaly Detection  : F1={w_ad_f1:.4f} (Prec={w_ad_prec:.4f}, Rec={w_ad_rec:.4f})"
+                f"Anomaly Detection Val  : F1={w_val_ad_f1:.4f} (Prec={w_val_ad_prec:.4f}, Rec={w_val_ad_rec:.4f})"
             )
-            print(f"Fault Diagnosis    : F1={w_fd_f1:.4f} (Acc={w_fd_acc:.4f})")
+            print(
+                f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f})"
+            )
             print("-" * 75)
 
             # ----------------------------------------------------
@@ -191,9 +212,10 @@ def run_env(
             log_msg = (
                 f"{ds_tag}Round {round_idx}: "
                 f"TrainLoss={w_train_loss:.4f} "
+                f"TrainEvalRecLoss={w_train_eval_rec_loss:.4f} "
+                f"TrainAD_F1={w_train_ad_f1:.4f} "
                 f"ValRecLoss={w_val_rec_loss:.4f} "
-                f"AD_F1={w_ad_f1:.4f} "
-                f"FD_F1={w_fd_f1:.4f}\n"
+                f"ValAD_F1={w_val_ad_f1:.4f}\n"
             )
 
             with open(log_file, "a") as f:
@@ -204,8 +226,9 @@ def run_env(
                 "round": [round_idx],
                 "train_loss": [w_train_loss],
                 "val_rec_loss": [w_val_rec_loss],
-                "ad_f1": [w_ad_f1],
-                "fd_f1": [w_fd_f1]
+                "val_ad_f1": [w_val_ad_f1],
+                "train_eval_rec_loss": [w_train_eval_rec_loss],
+                "train_ad_f1": [w_train_ad_f1],
             }
             summary_df = pd.DataFrame(summary_data)
             summary_df.to_csv(

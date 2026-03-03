@@ -44,9 +44,6 @@ class Server:
             if name in self.shared_keys
         }
 
-        # The Global Fault Codebook: {fault_type_string: torch.Tensor(embedding)}
-        self.global_codebook = {}
-
     def get_global_weights(self):
         return self.W
 
@@ -78,108 +75,58 @@ class Server:
     # ------------------------------------------------------------------
     def aggregate_weights(self, selected_clients, weighted=True):
         """
-        Aggregates shared parameters from selected clients.
+        Per-node FedAvg: for every node that appears in at least one client,
+        compute a weighted average of its state dict across all clients that
+        own that node, then store the result in self.aggregated_node_weights.
 
         Args:
-            selected_clients: list[RCAClient]
-            weighted: bool.
-                      If True, weights updates by client.train_size.
-                      If False, uses simple average.
+            selected_clients : list[RCAClient]
+            weighted         : if True, weight by client.train_size; else uniform
         """
         if not selected_clients:
             return
 
-        # Calculate total samples for weighting
-        total_size = sum(client.train_size for client in selected_clients)
-        num_clients = len(selected_clients)
+        total_size = sum(c.train_size for c in selected_clients)
 
-        if total_size == 0 and weighted:
-            return
+        # Collect per-node weights from every client
+        # Structure: {node_name: [(weight_factor, state_dict), ...]}
+        node_contributions = {}
+        for client in selected_clients:
+            factor = (client.train_size / total_size) if (weighted and total_size > 0) else (1.0 / len(selected_clients))
+            for node_name, sd in client.get_public_weights().items():
+                node_contributions.setdefault(node_name, []).append((factor, sd))
 
-        # Iterate only over the keys we intend to share
-        for name in self.shared_keys:
-
-            accumulated_weight = torch.zeros_like(self.W[name].data)
-
-            for client in selected_clients:
-                # Access client's local weight for this parameter
-                # Note: We assume client.W contains all keys or at least the shared ones
-                w_local = client.get_public_weights()[name].data
-
-                if weighted:
-                    # Weight = (Client Samples / Total Samples)
-                    factor = client.train_size / total_size
-                else:
-                    # Weight = (1 / Number of Clients)
-                    factor = 1.0 / num_clients
-
-                accumulated_weight += w_local * factor
-
-            # Update Server Model (In-Place)
-            self.W[name].data.copy_(accumulated_weight)
-
-    # ------------------------------------------------------------------
-    # Prototype (Codebook) Aggregation
-    # ------------------------------------------------------------------
-    def aggregate_prototypes(self, client_prototypes_list):
-        """
-        Merges client prototypes into the Global Codebook.
-
-        Args:
-            client_prototypes_list: List of dicts [{fault: vector}, ...]
-        """
-        temp_registry = {}  # {fault_label: [vec1, vec2, ...]}
-
-        # 1. Collect all vectors for each fault type
-        for c_proto in client_prototypes_list:
-            for label, vec in c_proto.items():
-                if label not in temp_registry:
-                    temp_registry[label] = []
-                if vec.dim() == 2:
-                    vec = vec.squeeze(0)
-                temp_registry[label].append(vec)
-
-        # 2. Update Global Codebook
-        for label, vecs in temp_registry.items():
-            stack = torch.stack(vecs)
-            new_centroid = torch.mean(stack, dim=0)
-
-            if label in self.global_codebook:
-                # Exponential Moving Average (EMA) for stability
-                # 0.7 keeps history, 0.3 adapts to new data
-                old_vec = self.global_codebook[label]
-                self.global_codebook[label] = 0.7 * old_vec + 0.3 * new_centroid
-            else:
-                self.global_codebook[label] = new_centroid
-
-        return self.global_codebook
+        # Weighted average per node
+        self.aggregated_node_weights = {}
+        for node_name, contributions in node_contributions.items():
+            # Normalise factors (some nodes may only appear in a subset of clients)
+            total_factor = sum(f for f, _ in contributions)
+            avg_sd = {}
+            for f, sd in contributions:
+                norm_f = f / total_factor
+                for key, tensor in sd.items():
+                    if key not in avg_sd:
+                        avg_sd[key] = tensor.float() * norm_f
+                    else:
+                        avg_sd[key] = avg_sd[key] + tensor.float() * norm_f
+            self.aggregated_node_weights[node_name] = avg_sd
 
     # ------------------------------------------------------------------
     # Sync Logic
     # ------------------------------------------------------------------
     def sync_to_client(self, client):
         """
-        Updates the client with the global model's shared weights and the Global Codebook.
+        Push the aggregated per-node weights and the Global Codebook to a client.
         """
-        # 1. Sync Weights
-        # We replace the manual loop with the client's built-in helper.
-        # This handles the state_dict merging safely.
-        client.set_public_weights(self.model)
-
-        # 2. Sync Codebook (CRITICAL FIX)
-        # We must use deepcopy so the client gets its own independent version.
-        # Without deepcopy, all clients point to the same dictionary object,
-        # causing race conditions if they try to edit it.
-        client.load_global_codebook(copy.deepcopy(self.global_codebook))
-
+        # 1. Sync per-node model weights
+        if hasattr(self, "aggregated_node_weights") and self.aggregated_node_weights:
+            client.set_public_weights(self.aggregated_node_weights)
     def save_model(self, path):
-        """
-        Save the global model state and the codebook.
-        """
+        """Save the aggregated node weights and the codebook."""
         torch.save(
             {
-                "model_state_dict": self.model.state_dict(),
-                "codebook": self.global_codebook,
+                "aggregated_node_weights": getattr(self, "aggregated_node_weights", {}),
             },
             path,
         )
+
