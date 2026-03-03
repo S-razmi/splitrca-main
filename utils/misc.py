@@ -124,35 +124,48 @@ def convert_timestamp_column(
 
 
 def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
+    """
+    Stratified split: each fault type's samples are individually distributed
+    across train / val / test proportionally, so most fault types appear in
+    all three splits.
+
+    Fault types with exactly 2 samples → 1 train, 1 test (val gets none).
+    Fault types with exactly 1 sample  → train only.
+    """
+    import random
+    rng = random.Random(seed)
+
     # Group sample indices by fault type
     groups = defaultdict(list)
     for i, fault in enumerate(ds.fault_ids):
         groups[fault].append(i)
 
-    fault_types = list(groups.keys())
-    
-    train_len = max(min_train_size,int(len(fault_types) * train_ratio))
-    test_len = (len(fault_types) - train_len) // 2
-    val_len = len(fault_types) - train_len - test_len
-    # Split fault types (not samples!)
-    train_faults, test_faults = train_test_split(   
-        fault_types, test_size=test_len, random_state=seed
-    )
+    train_idx, val_idx, test_idx = [], [], []
 
-    # From train faults get val faults
-    train_faults, val_faults = train_test_split(
-        train_faults, test_size=val_len, random_state=seed
-    )
+    for fault, idxs in groups.items():
+        shuffled = idxs[:]
+        rng.shuffle(shuffled)
+        n = len(shuffled)
 
-    def collect_indices(fault_list):
-        idxs = []
-        for f in fault_list:
-            idxs.extend(groups[f])
-        return idxs
+        if n >= 3:
+            n_train = max(1, round(n * train_ratio))
+            n_test  = max(1, (n - n_train) // 2)
+            n_val   = n - n_train - n_test
 
-    train_idx = collect_indices(train_faults)
-    val_idx = collect_indices(val_faults)
-    test_idx = collect_indices(test_faults)
+            train_idx.extend(shuffled[:n_train])
+            test_idx.extend(shuffled[n_train:n_train + n_test])
+            val_idx.extend(shuffled[n_train + n_test:])
+        elif n == 2:
+            train_idx.append(shuffled[0])
+            test_idx.append(shuffled[1])
+        else:  # n == 1
+            train_idx.append(shuffled[0])
+
+    if len(train_idx) < min_train_size:
+        print(
+            f"[WARNING] get_fault_grouped_splits: train set has only "
+            f"{len(train_idx)} samples, below min_train_size={min_train_size}"
+        )
 
     return (
         Subset(ds, train_idx),
@@ -172,13 +185,14 @@ def normalize_dataset(train_ds, val_ds, test_ds,use_logs, use_traces, use_metric
 
                 window_graphs = item[start_index:start_index + window_size]
 
-                x_window = torch.cat([g.x for g in window_graphs], dim=0)
+                x_window = torch.stack([g.x for g in window_graphs], dim=0)
 
                 mean = x_window.mean(dim=0)
                 std = x_window.std(dim=0).clamp_min(1e-5)
 
                 graph = item[start_index + window_size].clone()
 
+                graph.x_orig = graph.x.clone()   # save original before normalising
                 graph.x = (graph.x - mean) / std
                 graph.x = graph.x.clamp(-10, 10)
 
