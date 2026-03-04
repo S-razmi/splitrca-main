@@ -217,20 +217,33 @@ def extract_graph_samples(
         # logs_features = {c.split("_")[1] for c in minute_logs.columns}
         metrics_features = set(feature_union)
         if system_id == "TT":
-            service_nodes = set(
-                [
-                    col.split("_")[0]
-                    for col in minute_metrics.columns
-                    if col.split("_")[0] in TT_BUSINESS_SERVICES
-                ]
-            )
-            non_service_nodes = set(
-                [
-                    col.split("_")[0]
-                    for col in minute_metrics.columns
-                    if col.split("_")[0] not in TT_BUSINESS_SERVICES
-                ]
-            )
+            service_base = {n.rsplit("-", 1)[0] for n in TT_BUSINESS_SERVICES}
+
+            service_nodes = {
+                col.split("_")[0]
+                for col in minute_metrics.columns
+                if col.split("_")[0].rsplit("-", 1)[0] in service_base
+            }
+
+            non_service_nodes = {
+                col.split("_")[0]
+                for col in minute_metrics.columns
+                if col.split("_")[0].rsplit("-", 1)[0] not in service_base
+            }
+            # service_nodes = set(
+            #     [
+            #         col.split("_")[0].removesuffix("-service")
+            #         for col in minute_metrics.columns
+            #         if col.split("_")[0].removesuffix("-service") in [n.removesuffix("-service") for n in TT_BUSINESS_SERVICES]
+            #     ]
+            # )
+            # non_service_nodes = set(
+            #     [
+            #         col.split("_")[0].removesuffix("-service")
+            #         for col in minute_metrics.columns
+            #         if col.split("_")[0].removesuffix("-service") not in [n.removesuffix("-service") for n in TT_BUSINESS_SERVICES]
+            #     ]
+            # )
         elif system_id == "SS":
             service_nodes = set(
                 [
@@ -247,20 +260,32 @@ def extract_graph_samples(
                 ]
             )
         elif system_id == "OB":
-            service_nodes = set(
-                [
-                    col.split("_")[0]
-                    for col in minute_metrics.columns
-                    if col.split("_")[0] in OB_BUSINESS_SERVICES
-                ]
-            )
-            non_service_nodes = set(
-                [
-                    col.split("_")[0]
-                    for col in minute_metrics.columns
-                    if col.split("_")[0] not in OB_BUSINESS_SERVICES
-                ]
-            )
+            service_base = {n.rsplit("-", 1)[0] for n in OB_BUSINESS_SERVICES}
+
+            service_nodes = {
+                col.split("_")[0]
+                for col in minute_metrics.columns
+                if col.split("_")[0].rsplit("-", 1)[0] in service_base
+            }
+            non_service_nodes = {
+                col.split("_")[0]
+                for col in minute_metrics.columns
+                if col.split("_")[0].rsplit("-", 1)[0] not in service_base
+            }
+            # service_nodes = set(
+            #     [
+            #         col.split("_")[0]
+            #         for col in minute_metrics.columns
+            #         if col.split("_")[0] in OB_BUSINESS_SERVICES
+            #     ]
+            # )
+            # non_service_nodes = set(
+            #     [
+            #         col.split("_")[0]
+            #         for col in minute_metrics.columns
+            #         if col.split("_")[0] not in OB_BUSINESS_SERVICES
+            #     ]
+            # )
 
         features = list(trace_features) + list(metrics_features)
 
@@ -315,9 +340,13 @@ def extract_graph_samples(
             ).fillna(0.0)
             node_dfs.append(df)
 
+        all_cols = [f"{node}_{feat}" for node in nodes_list for feat in features]
+        all_data = fused.reindex(columns=all_cols).apply(pd.to_numeric, errors="coerce").fillna(0.0).values.astype(np.float32)
+        node_arrays = np.split(all_data, len(nodes_list), axis=1)
+       
         # Stack values: each df is (Time, Features). Result: (Time, Nodes, Features)
         # We assume all DFs have the same index as 'fused'.
-        all_metric_features = np.stack([df.values for df in node_dfs], axis=1)
+        all_metric_features = np.stack([arr for arr in node_arrays], axis=1)
         all_metric_features_tensor = torch.tensor(
             all_metric_features, dtype=torch.float
         )
@@ -353,48 +382,73 @@ def extract_graph_samples(
         total_features = torch.cat(
             [all_metric_features_tensor, minute_logs, type_feat], dim=2
         )
-        graph_samples = []
-        for min_idx, minute in enumerate(fused.index):
-            try:
-                ts_unix = minute.timestamp()
-                label = 0 if ts_unix < inject_time.timestamp() else 1
-                edges = edges_by_minute.get(minute, [])
+        timestamps = fused.index.view("int64") / 1e9
+        inject_ts = inject_time.timestamp()
 
-                # Fast slicing instead of slow pandas lookup
-                node_features = total_features[min_idx]
+        labels = (timestamps >= inject_ts).astype(np.int8)
 
-                edge_index = (
-                    torch.tensor(
-                        [
-                            [node_idx[e[0]], node_idx[e[1]]]
-                            for e in edges
-                            if e[0] in node_idx and e[1] in node_idx
-                        ],
-                        dtype=torch.long,
-                    ).T
-                    if edges
-                    else torch.empty((2, 0), dtype=torch.long)
-                )
-                node_idx = {
-                    n: [i, node_type_mask[i].item()] for i, n in enumerate(nodes_list)
-                }  # Update node_idx to match sorted list
-                sample = {
-                    "x": node_features,
-                    "edge_index": edge_index,
-                    "label": label,
-                    "timestamp": minute.timestamp(),
-                    "root_cause": root_cause,
-                    "fault_type": fault_label,
-                    "experiment": fault_folder.parent.name,
-                    "run": fault_folder.name,
-                    "node_info": node_idx,
-                    "feature_names": features,
-                }
-                graph_samples.append(sample)
-            except Exception as e:
-                raise Exception(
-                    f"Error building sample at {minute} in {fault_folder}: {e}"
-                )
+        node_info = {n: [i, node_type_mask[i].item()] for i, n in enumerate(nodes_list)}
+
+        experiment = fault_folder.parent.name
+        run = fault_folder.name
+
+        graph_samples = [
+            {
+                "x": total_features[i],
+                "label": int(labels[i]),
+                "timestamp": timestamps[i],
+                "root_cause": root_cause,
+                "fault_type": fault_label,
+                "experiment": experiment,
+                "run": run,
+                "node_info": node_info,
+                "feature_names": features,
+            }
+            for i in range(len(total_features))
+        ]
+
+        # graph_samples = []
+        # for min_idx, minute in enumerate(fused.index):
+        #     try:
+        #         ts_unix = minute.timestamp()
+        #         label = 0 if ts_unix < inject_time.timestamp() else 1
+        #         edges = edges_by_minute.get(minute, [])
+
+        #         # Fast slicing instead of slow pandas lookup
+        #         node_features = total_features[min_idx]
+
+        #         edge_index = (
+        #             torch.tensor(
+        #                 [
+        #                     [node_idx[e[0]], node_idx[e[1]]]
+        #                     for e in edges
+        #                     if e[0] in node_idx and e[1] in node_idx
+        #                 ],
+        #                 dtype=torch.long,
+        #             ).T
+        #             if edges
+        #             else torch.empty((2, 0), dtype=torch.long)
+        #         )
+        #         node_idx = {
+        #             n: [i, node_type_mask[i].item()] for i, n in enumerate(nodes_list)
+        #         }  # Update node_idx to match sorted list
+        #         sample = {
+        #             "x": node_features,
+        #             "edge_index": edge_index,
+        #             "label": label,
+        #             "timestamp": minute.timestamp(),
+        #             "root_cause": root_cause,
+        #             "fault_type": fault_label,
+        #             "experiment": fault_folder.parent.name,
+        #             "run": fault_folder.name,
+        #             "node_info": node_idx,
+        #             "feature_names": features,
+        #         }
+        #         graph_samples.append(sample)
+        #     except Exception as e:
+        #         raise Exception(
+        #             f"Error building sample at {minute} in {fault_folder}: {e}"
+        #         )
         # ------------------- Save -------------------
         if save:
             try:
