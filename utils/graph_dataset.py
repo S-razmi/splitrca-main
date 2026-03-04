@@ -60,7 +60,6 @@ class GraphMinuteDataset(InMemoryDataset):
                             
                     data = Data(
                         x=x,
-                        edge_index=obj["edge_index"],
                         y=torch.tensor([obj["label"]], dtype=torch.long),
                         fault_type=obj["fault_type"],
                         root_cause=obj["root_cause"],
