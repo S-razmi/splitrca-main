@@ -183,6 +183,59 @@ class NodeTCNModel(nn.Module):
         return self.recon_head(z).squeeze(0)  # [F]
 
 
+class NodeGRUModel(nn.Module):
+    """
+    Per-node temporal autoencoder using a GRU.
+    Identical interface to NodeTCNModel and NodeLocalModel.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.num_features = num_features
+        self.hidden_dim = hidden_dim
+
+        self.encoder = nn.Linear(num_features, hidden_dim)
+        
+        # Batch first GRU: [B, T, H]
+        self.gru = nn.GRU(
+            hidden_dim, 
+            hidden_dim, 
+            num_layers=num_layers, 
+            batch_first=True, 
+            dropout=dropout if num_layers > 1 else 0.0
+        )
+        
+        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        
+        self.adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.recon_head = nn.Linear(hidden_dim, num_features)
+
+    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+        """
+        Args:
+            node_seq: list of T tensors each of shape [F].
+        Returns:
+            Tensor of shape [F] — predicted features for the next timestep.
+        """
+        # [1, T, F]
+        x = torch.stack(node_seq, dim=0).unsqueeze(0)
+        h = F.elu(self.encoder(x))
+        gru_out, _ = self.gru(h)             # [1, T, H]
+        z, _ = self.temp_pool(gru_out)       # [1, H]
+        z = self.adapter(z)
+        return self.recon_head(z).squeeze(0)  # [F]
+
+
 class NodeDummyModel(nn.Module):
     """Baseline per-node model that predicts the last observed value."""
 
@@ -252,6 +305,36 @@ class GlobalTCNFedRCA(nn.Module):
 
         self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
 
+        self.pub_adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+class GlobalGRUFedRCA(nn.Module):
+    """
+    Server-side global model shell for the GRU variant.
+    Mirrors the public layers of ``NodeGRUModel``.
+    """
+
+    def __init__(
+        self,
+        num_node_features: int = 830,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+        self.pub_gru = nn.GRU(
+            hidden_dim, 
+            hidden_dim, 
+            num_layers=num_layers, 
+            batch_first=True, 
+            dropout=dropout if num_layers > 1 else 0.0
+        )
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
         self.pub_adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.LeakyReLU(0.1),

@@ -5,7 +5,7 @@ import torch
 from torch_geometric.data import DataLoader
 from torch.utils.data import DataLoader
 
-from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA
+from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA, NodeGRUModel, GlobalGRUFedRCA
 from model.server import Server
 from model.client import RCAClient
 from utils.graph_dataset import GraphMinuteDataset
@@ -122,6 +122,13 @@ def setup_devices(splitedData, args):
                     kernel_size=getattr(args, "tcn_kernel", 3),
                     dropout=getattr(args, "tcn_dropout", 0.1),
                 )
+            elif args.model == "gru":
+                m = NodeGRUModel(
+                    num_node_features,
+                    hidden_dim=args.hidden,
+                    num_layers=getattr(args, "gru_layers", 1),
+                    dropout=getattr(args, "gru_dropout", 0.1),
+                )
             else:
                 m = NodeLocalModel(num_node_features, args.hidden)
             node_models[name] = m
@@ -148,6 +155,13 @@ def setup_devices(splitedData, args):
             num_levels=getattr(args, "tcn_levels", 3),
             kernel_size=getattr(args, "tcn_kernel", 3),
             dropout=getattr(args, "tcn_dropout", 0.1),
+        )
+    elif args.model == "gru":
+        smodel = GlobalGRUFedRCA(
+            num_node_features,
+            hidden_dim=args.hidden,
+            num_layers=getattr(args, "gru_layers", 1),
+            dropout=getattr(args, "gru_dropout", 0.1),
         )
     else:
         smodel = GlobalFedRCA(num_node_features, args.hidden)
