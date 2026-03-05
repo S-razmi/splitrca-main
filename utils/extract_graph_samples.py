@@ -1,3 +1,4 @@
+from utils.service_names import SS_BUSINESS_SERVICES
 import torch
 import pickle
 import pandas as pd
@@ -7,7 +8,7 @@ from tqdm import tqdm
 from functools import reduce
 
 from preprocess.metrics import prep_metrics, find_feature_union, _nan_report
-from preprocess.traces import prep_trace, extract_trace_edges
+from preprocess.traces import prep_trace_tt_ob, prep_trace_ss
 from preprocess.drain import prep_drain_features
 from preprocess.drain import TemplateExtractor
 from utils.data_loader import load_trace, load_logs, load_metrics
@@ -130,12 +131,12 @@ def extract_graph_samples(
         aggregate all normal/abnormal samples into pickle files per run.
     2
         Each run_folder is isolated: if one fails, processing continues.
-    """
+    """ 
     system_id = fault_folder.parent.parent.name.split("-")[1]
     feature_union = find_feature_union(fault_folder.parent.parent)
     save_folder = get_processed_path(fault_folder, "processed_data")
     print(f"\n=== Processing {fault_folder} ===")
-    if "SS" in str(fault_folder) or "RE1" in str(fault_folder):
+    if "RE1" in str(fault_folder):
         print(f"Path {fault_folder} Skipped!")
         return
 
@@ -171,15 +172,6 @@ def extract_graph_samples(
         except Exception as e:
             raise Exception(f"Failed to load logs in {fault_folder}: {e}")
 
-        try:
-            if traces_path is None:
-                trace_df = load_trace(fault_folder)
-            else:
-                trace_df = load_trace(traces_path)
-        except Exception as e:
-            raise Exception(f"Failed to load trace in {fault_folder}: {e}")
-
-        # ------------------- Preprocess -------------------
         # ------------------- Load telemetry -------------------
         if load_from_cache:
             minute_trace = pd.read_csv(save_folder / "traces.csv")
@@ -198,10 +190,11 @@ def extract_graph_samples(
                 raise Exception(f"Failed to preprocess metrics in {fault_folder}: {e}")
         else:
             try:
-                minute_trace, nan_trace = (
-                    prep_trace(trace_df, input_freq=input_freq) if not trace_df.empty
-                    else (pd.DataFrame(), {"label": "traces", "shape": (0, 0), "total_nans": 0, "cols_with_nans": {}})
-                )
+                if system_id in ["TT", "OB"]:
+                    trace_df = load_trace(fault_folder)
+                    minute_trace, nan_trace = prep_trace_tt_ob(trace_df, input_freq=input_freq)
+                elif system_id == "SS":
+                    minute_trace, nan_trace = prep_trace_ss(logs_df, input_freq=input_freq)                   
             except Exception as e:
                 raise Exception(f"Failed to preprocess trace in {fault_folder}: {e}")
             try:
@@ -230,35 +223,20 @@ def extract_graph_samples(
                 for col in minute_metrics.columns
                 if col.split("_")[0].rsplit("-", 1)[0] not in service_base
             }
-            # service_nodes = set(
-            #     [
-            #         col.split("_")[0].removesuffix("-service")
-            #         for col in minute_metrics.columns
-            #         if col.split("_")[0].removesuffix("-service") in [n.removesuffix("-service") for n in TT_BUSINESS_SERVICES]
-            #     ]
-            # )
-            # non_service_nodes = set(
-            #     [
-            #         col.split("_")[0].removesuffix("-service")
-            #         for col in minute_metrics.columns
-            #         if col.split("_")[0].removesuffix("-service") not in [n.removesuffix("-service") for n in TT_BUSINESS_SERVICES]
-            #     ]
-            # )
         elif system_id == "SS":
-            service_nodes = set(
-                [
-                    col.split("_")[0]
-                    for col in minute_metrics.columns
-                    if col.split("_")[0] in SS_BUSINESS_SERVICES
-                ]
-            )
-            non_service_nodes = set(
-                [
-                    col.split("_")[0]
-                    for col in minute_metrics.columns
-                    if col.split("_")[0] not in SS_BUSINESS_SERVICES
-                ]
-            )
+            service_base = {n.rsplit("-", 1)[0] for n in SS_BUSINESS_SERVICES}
+
+            service_nodes = {
+                col.split("_")[0]
+                for col in minute_metrics.columns
+                if col.split("_")[0].rsplit("-", 1)[0] in service_base
+            }
+
+            non_service_nodes = {
+                col.split("_")[0]
+                for col in minute_metrics.columns
+                if col.split("_")[0].rsplit("-", 1)[0] not in service_base
+            }
         elif system_id == "OB":
             service_base = {n.rsplit("-", 1)[0] for n in OB_BUSINESS_SERVICES}
 
@@ -272,30 +250,8 @@ def extract_graph_samples(
                 for col in minute_metrics.columns
                 if col.split("_")[0].rsplit("-", 1)[0] not in service_base
             }
-            # service_nodes = set(
-            #     [
-            #         col.split("_")[0]
-            #         for col in minute_metrics.columns
-            #         if col.split("_")[0] in OB_BUSINESS_SERVICES
-            #     ]
-            # )
-            # non_service_nodes = set(
-            #     [
-            #         col.split("_")[0]
-            #         for col in minute_metrics.columns
-            #         if col.split("_")[0] not in OB_BUSINESS_SERVICES
-            #     ]
-            # )
 
         features = list(trace_features) + list(metrics_features)
-
-        # ------------------- Build edges -------------------
-        edges_by_minute = {}
-        if not trace_df.empty:
-            try:
-                _, edges_by_minute = extract_trace_edges(trace_df, input_freq=input_freq)
-            except Exception as e:
-                print(f"⚠️ Edge extraction failed in {fault_folder}: {e}")
 
         # ------------------- Fuse -------------------
         dfs = [minute_metrics, minute_trace]
@@ -318,27 +274,9 @@ def extract_graph_samples(
 
         # ------------------- Build node features -------------------
         nodes_list = sorted(list(service_nodes | non_service_nodes))
-        node_idx = {
-            n: i for i, n in enumerate(nodes_list)
-        }  # Update node_idx to match sorted list
-
-        # Create Node Type Mask (1 for Service, 0 for Non-Service)
-        # Shape: [Num_Nodes]
         node_type_mask = torch.tensor(
             [1.0 if n in service_nodes else 0.0 for n in nodes_list], dtype=torch.float
         )
-
-        # Pre-compute (Time, Nodes, Features) array
-        # First, ensure all DFs have same index and store them
-        node_dfs = []
-        for node in nodes_list:
-            cols = [f"{node}_{feat}" for feat in features]
-            df = (
-                fused.reindex(columns=cols)
-                .apply(pd.to_numeric, errors="coerce")
-                .astype(np.float32)
-            ).fillna(0.0)
-            node_dfs.append(df)
 
         all_cols = [f"{node}_{feat}" for node in nodes_list for feat in features]
         all_data = fused.reindex(columns=all_cols).apply(pd.to_numeric, errors="coerce").fillna(0.0).values.astype(np.float32)
@@ -406,49 +344,6 @@ def extract_graph_samples(
             }
             for i in range(len(total_features))
         ]
-
-        # graph_samples = []
-        # for min_idx, minute in enumerate(fused.index):
-        #     try:
-        #         ts_unix = minute.timestamp()
-        #         label = 0 if ts_unix < inject_time.timestamp() else 1
-        #         edges = edges_by_minute.get(minute, [])
-
-        #         # Fast slicing instead of slow pandas lookup
-        #         node_features = total_features[min_idx]
-
-        #         edge_index = (
-        #             torch.tensor(
-        #                 [
-        #                     [node_idx[e[0]], node_idx[e[1]]]
-        #                     for e in edges
-        #                     if e[0] in node_idx and e[1] in node_idx
-        #                 ],
-        #                 dtype=torch.long,
-        #             ).T
-        #             if edges
-        #             else torch.empty((2, 0), dtype=torch.long)
-        #         )
-        #         node_idx = {
-        #             n: [i, node_type_mask[i].item()] for i, n in enumerate(nodes_list)
-        #         }  # Update node_idx to match sorted list
-        #         sample = {
-        #             "x": node_features,
-        #             "edge_index": edge_index,
-        #             "label": label,
-        #             "timestamp": minute.timestamp(),
-        #             "root_cause": root_cause,
-        #             "fault_type": fault_label,
-        #             "experiment": fault_folder.parent.name,
-        #             "run": fault_folder.name,
-        #             "node_info": node_idx,
-        #             "feature_names": features,
-        #         }
-        #         graph_samples.append(sample)
-        #     except Exception as e:
-        #         raise Exception(
-        #             f"Error building sample at {minute} in {fault_folder}: {e}"
-        #         )
         # ------------------- Save -------------------
         if save:
             try:

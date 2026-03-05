@@ -1,5 +1,5 @@
 import pandas as pd
-
+from preprocess.metrics import _nan_report
 
 def prep_trace2(trace_df: pd.DataFrame, input_freq="1min"):
     trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
@@ -216,7 +216,7 @@ def mark_cp_spans(trace_df):
 
     return trace_df
 
-def prep_trace(trace_df, input_freq="1min"):
+def prep_trace_tt_ob(trace_df, input_freq="1min"):
     trace_df['minute'] = trace_df['datetime'].dt.floor(input_freq)
     trace_df = mark_cp_spans(trace_df)
     local = compute_local_trace_features(trace_df)
@@ -234,7 +234,6 @@ def prep_trace(trace_df, input_freq="1min"):
         .merge(cp, on=["minute", "serviceName"], how="left")
     )
     # Capture NaN stats BEFORE fillna
-    from preprocess.metrics import _nan_report
     nan_stats = _nan_report(features, "traces (before fillna)")
 
     features = features.fillna(0)
@@ -256,3 +255,63 @@ def prep_trace(trace_df, input_freq="1min"):
     ]
 
     return wide.fillna(0.0), nan_stats
+
+
+
+def prep_trace_ss(df, input_freq="1min"):
+
+    df = df.copy()
+
+    # ensure datetime
+    df["minute"] = df["datetime"].dt.floor(input_freq)
+
+    # ------------------------------------------------
+    # identify HTTP request logs
+    # ------------------------------------------------
+    request_pattern = r"^(GET|POST|PUT|DELETE|PATCH)\s"
+    req_mask = df["message"].str.match(request_pattern, na=False)
+
+    req_df = df.loc[req_mask].copy()
+
+    # ------------------------------------------------
+    # extract latency (ms)
+    # ------------------------------------------------
+    req_df["latency_ms"] = (
+        req_df["message"]
+        .str.extract(r"(\d+\.\d+)\s*ms", expand=False)
+        .astype(float)
+    )
+
+    # ------------------------------------------------
+    # groupby minute + container
+    # ------------------------------------------------
+    grouped = req_df.groupby(["minute", "container_name"])
+
+    features = grouped["latency_ms"].agg(
+        trace_reqcount="count",
+        trace_lat_mean="mean",
+        trace_lat_std="std",
+        trace_lat_p95=lambda x: x.quantile(0.95),
+        trace_lat_p99=lambda x: x.quantile(0.99),
+    )
+
+    # coefficient of variation
+    features["trace_lat_cv"] = features["trace_lat_std"] / features["trace_lat_mean"]
+
+    features = features.drop(columns="trace_lat_std")
+
+    # ------------------------------------------------
+    # pivot → container_feature columns
+    # ------------------------------------------------
+    features = features.unstack("container_name")
+
+    features.columns = [
+        f"{container}_{feature}"
+        for feature, container in features.columns
+    ]
+
+    # ensure index name
+    features.index.name = "minute"
+    nan_stats = _nan_report(features, "traces (before fillna)")
+
+    return features, nan_stats

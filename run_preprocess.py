@@ -119,7 +119,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=1, help="Number of workers for parallel processing.")
+    parser.add_argument("--num_workers", type=int, default=os.cpu_count(), help="Number of workers for parallel processing.")
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -147,18 +147,16 @@ if __name__ == "__main__":
     )
     parser.add_argument( # Add --drain flag
         "--mode",
-        action="store_true",
-        help="Skip Drain log parsing on datasets before feature extraction.",
+        type=str,
+        choices=["full", "drain", "extract"],
+        help="Execution mode: 'drain' (log parsing), 'extract' (feature extraction), or 'full' (both).",
         default="full",
     )
     parser.add_argument(
         "--load_from_cache",
         action="store_true",
         help="Load preprocessed data from cache.",
-        default=True,
-    )
-    parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=7
+        default=False,
     )
     parser.add_argument(
         "--input_freq", help="Input frequency for preprocessing", type=str, default="30s"
