@@ -20,6 +20,7 @@ warnings.filterwarnings("ignore")
 
 def prepare_datasets(
     dataset_dir,
+    window_size,
     batch_size=4,
     seed=None,
     train_ratio=0.3,
@@ -48,7 +49,7 @@ def prepare_datasets(
         dataset, seed=seed, train_ratio=train_ratio
     )
     train_ds, val_ds, test_ds = normalize_dataset(
-        train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics
+        train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size=window_size
     )
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
