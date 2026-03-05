@@ -50,14 +50,14 @@ def main(args):
     # NEW: Find Common Features across All Selected Datasets
     print(f"🔍 Calculating Intersection of Metrics across {len(dataset_names)} datasets...")
     # Filter only valid datasets first
-    valid_datasets = [d for d in dataset_names if not ("SS" in str(d) or "RE1" in str(d)) and d.exists()]
+    valid_datasets = [d for d in dataset_names if not ("RE1" in str(d)) and d.exists()]
     common_features = find_common_features(valid_datasets)
     print(f"✅ Found {len(common_features)} common metrics.")
-    print(f"Sample: {common_features[:5]}")
+    # print(f"Sample: {common_features[:5]}")
 
     tasks = []
     for experiment_name in dataset_names:
-        if "SS" in str(experiment_name) or "RE1" in str(experiment_name):
+        if "RE1" in str(experiment_name):
             print(f"Path {experiment_name} Skipped!")
             continue
         if not experiment_name.exists():
@@ -74,12 +74,12 @@ def main(args):
                     tasks.append((run, common_features))
     
     # --- PHASE 1: DRAIN (Optional) ---
-    if not args.skip_drain:
+    if args.mode in ["full","drain"]:
         print("\n" + "="*40)
         print("          PHASE 1: DRAIN LOGS")
         print("="*40)
         # Drain operates at Dataset level (experiment_name)
-        drain_tasks = [(d, args.processed_dir) for d in dataset_names if not ("SS" in str(d) or "RE1" in str(d) or not d.is_dir())]
+        drain_tasks = [(d, args.processed_dir) for d in dataset_names if not ("RE1" in str(d) or not d.is_dir())]
         
         if drain_tasks:
             print(f"🚀 Found {len(drain_tasks)} datasets to drain.")
@@ -93,27 +93,28 @@ def main(args):
             print("No datasets found to drain.")
             
     # --- PHASE 2: EXTRACTION ---
-    print("\n" + "="*40)
-    print("      PHASE 2: FEATURE EXTRACTION")
-    print("="*40)
+    if args.mode in ["full","extract"]:
+        print("\n" + "="*40)
+        print("      PHASE 2: FEATURE EXTRACTION")
+        print("="*40)
 
-    if not tasks:
-        print("No tasks found to process.")
-        return
+        if not tasks:
+            print("No tasks found to process.")
+            return
 
-    print(f"🚀 Found {len(tasks)} runs to process.")
-    
-    worker_fn = partial(process_run, processed_dir=args.processed_dir, input_freq=args.input_freq)
-    
-    if args.num_workers > 1:
-        print(f"Using {args.num_workers} processes.")
-        with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
-            # list() forces the generator to execute
-            list(tqdm(executor.map(worker_fn, tasks), total=len(tasks), desc="Processing runs"))
-    else:
-        print("Using sequential processing.")
-        for task in tqdm(tasks, desc="Processing runs"):
-            worker_fn(task)
+        print(f"🚀 Found {len(tasks)} runs to process.")
+        
+        worker_fn = partial(process_run, processed_dir=args.processed_dir, input_freq=args.input_freq)
+        
+        if args.num_workers > 1:
+            print(f"Using {args.num_workers} processes.")
+            with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
+                # list() forces the generator to execute
+                list(tqdm(executor.map(worker_fn, tasks), total=len(tasks), desc="Processing runs"))
+        else:
+            print("Using sequential processing.")
+            for task in tqdm(tasks, desc="Processing runs"):
+                worker_fn(task)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -142,19 +143,19 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE3-TT"],
+        default=["RE2-SS"],
     )
     parser.add_argument( # Add --drain flag
-        "--skip_drain",
+        "--mode",
         action="store_true",
         help="Skip Drain log parsing on datasets before feature extraction.",
-        default=True,
+        default="full",
     )
     parser.add_argument(
         "--load_from_cache",
         action="store_true",
         help="Load preprocessed data from cache.",
-        default=False,
+        default=True,
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=7
