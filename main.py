@@ -38,21 +38,23 @@ def process_fedrca(args):
         print(f"{'='*60}")
 
         # 1. Load + split + normalise this one dataset
-        exclude_features = None
+        exclude_features = []
 #         exclude_features = ["service_istio"] if "TT" in dataset_dir.name else []
-#         exclude_features.extend(['trace-lat-p95',
-#  'trace-in-edge-cv',
+        exclude_features.extend([
+            # 'trace-lat-p95',
+ 'trace-in-edge-cv',
 #  'trace-lat-p99',
-#  'trace-out-edge-reqcount',
-#  'trace-in-edge-reqcount',
+ 'trace-out-edge-reqcount',
+ 'trace-in-edge-reqcount',
 #  'trace-lat-mean',
-#  'trace-in-edge-p95',
-#  'trace-cp-ratio',
+ 'trace-in-edge-p95',
+ 'trace-cp-ratio',
 #  'trace-reqcount',
-#  'trace-out-edge-cv',
-#  'trace-cp-contribution',
+ 'trace-out-edge-cv',
+ 'trace-cp-contribution',
 #  'trace-lat-cv',
-#  'trace-out-edge-p95',])
+ 'trace-out-edge-p95',
+ ])
         if exclude_features:
             print(f"  🚫 Excluding features: {exclude_features}")
 
@@ -67,6 +69,7 @@ def process_fedrca(args):
             from_cache=args.from_cache,
             input_freq=args.input_freq,
             exclude_features=exclude_features,
+            window_size=args.window_size
         )
         if not splitedData:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -85,8 +88,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model",
-        choices=["dummy", "fedrca", "tcn"],
-        default="tcn",
+        choices=["dummy", "fedrca", "tcn", "gru"],
+        default="gru",
         help="Which model to use",
     )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
@@ -134,13 +137,13 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["all"],
+        default=['RE3-SS'],
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=3
+        "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
-        "--input_freq", help="Input frequency for preprocessing", type=str, default="1min"
+        "--input_freq", help="Input frequency for preprocessing", type=str, default="30s"
     )
     parser.add_argument(
         "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
@@ -165,7 +168,7 @@ if __name__ == "__main__":
         "--baseline_samples", help="Number of baseline samples", type=int, default=3
     )
     parser.add_argument(
-        "--threshold_multiplier", help="Temperature for evaluation", type=float, default=1.2
+        "--threshold_multiplier", help="Temperature for evaluation", type=float, default=1.4
     )
     parser.add_argument(
         "--consecutive_anomaly_steps",
@@ -191,6 +194,18 @@ if __name__ == "__main__":
         type=float,
         default=0.1,
         help="Dropout probability inside TCN causal conv layers.",
+    )
+    parser.add_argument(
+        "--gru_layers",
+        type=int,
+        default=1,
+        help="Number of layers in GRU.",
+    )
+    parser.add_argument(
+        "--gru_dropout",
+        type=float,
+        default=0.1,
+        help="Dropout probability for GRU (only applied if gru_layers > 1).",
     )
     try:
         args = parser.parse_args()
