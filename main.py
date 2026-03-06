@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from pathlib import Path
 from datetime import datetime
-from model.setupGC import prepare_datasets, setup_devices
+from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 
 
@@ -38,23 +38,21 @@ def process_fedrca(args):
         print(f"{'='*60}")
 
         # 1. Load + split + normalise this one dataset
-        exclude_features = []
-#         exclude_features = ["service_istio"] if "TT" in dataset_dir.name else []
-        exclude_features.extend([
+        exclude_features = [
             # 'trace-lat-p95',
- 'trace-in-edge-cv',
-#  'trace-lat-p99',
- 'trace-out-edge-reqcount',
- 'trace-in-edge-reqcount',
-#  'trace-lat-mean',
- 'trace-in-edge-p95',
- 'trace-cp-ratio',
-#  'trace-reqcount',
- 'trace-out-edge-cv',
- 'trace-cp-contribution',
-#  'trace-lat-cv',
- 'trace-out-edge-p95',
- ])
+            'trace-in-edge-cv',
+            #  'trace-lat-p99',
+            'trace-out-edge-reqcount',
+            'trace-in-edge-reqcount',
+            #  'trace-lat-mean',
+            'trace-in-edge-p95',
+            'trace-cp-ratio',
+            #  'trace-reqcount',
+            'trace-out-edge-cv',
+            'trace-cp-contribution',
+            #  'trace-lat-cv',
+            'trace-out-edge-p95',
+            ]
         if exclude_features:
             print(f"  🚫 Excluding features: {exclude_features}")
 
@@ -137,7 +135,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=['RE3-SS'],
+        default=['all'],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=5
@@ -160,9 +158,6 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--from_cache", help="use cached data", type=bool, default=True
-    )
-    parser.add_argument(
-        "--top_k", help="Top k for evaluation", type=int, default=3
     )
     parser.add_argument(
         "--baseline_samples", help="Number of baseline samples", type=int, default=3
