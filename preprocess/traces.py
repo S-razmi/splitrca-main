@@ -1,5 +1,5 @@
 import pandas as pd
-from preprocess.metrics import _nan_report
+from preprocess.metrics import report_nan
 
 def prep_trace2(trace_df: pd.DataFrame, input_freq="1min"):
     trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
@@ -234,7 +234,7 @@ def prep_trace_tt_ob(trace_df, input_freq="1min"):
         .merge(cp, on=["minute", "serviceName"], how="left")
     )
     # Capture NaN stats BEFORE fillna
-    nan_stats = _nan_report(features, "traces (before fillna)")
+    nan_stats = report_nan(features, "traces (before fillna)")
 
     features = features.fillna(0)
     features["minute"] = pd.to_datetime(features["minute"], utc=True)
@@ -312,6 +312,6 @@ def prep_trace_ss(df, input_freq="1min"):
 
     # ensure index name
     features.index.name = "minute"
-    nan_stats = _nan_report(features, "traces (before fillna)")
+    nan_stats = report_nan(features, "traces (before fillna)")
 
     return features, nan_stats

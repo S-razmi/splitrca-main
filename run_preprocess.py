@@ -4,11 +4,11 @@ import random
 import numpy as np
 import torch
 from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor
 from tqdm import tqdm
 from functools import partial
+from concurrent.futures import ProcessPoolExecutor
 
-from utils.extract_graph_samples import extract_graph_samples, drain_logs
+from utils.extract_samples import extract_samples, drain_logs
 from preprocess.metrics import find_common_features
 from utils.misc import get_processed_path
 
@@ -25,7 +25,7 @@ def process_run(task, processed_dir, input_freq):
         logts_path = path
 
 
-        extract_graph_samples(
+        extract_samples(
             fault_folder=run,
             logsts_path=logts_path,
             metrics_path=run,
@@ -119,7 +119,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=os.cpu_count(), help="Number of workers for parallel processing.")
+    parser.add_argument("--num_workers", type=int, default=1, help="Number of workers for parallel processing.")
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -143,14 +143,14 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-SS"],
+        default=["RE3-SS"],
     )
     parser.add_argument( # Add --drain flag
         "--mode",
         type=str,
         choices=["full", "drain", "extract"],
         help="Execution mode: 'drain' (log parsing), 'extract' (feature extraction), or 'full' (both).",
-        default="full",
+        default="extract",
     )
     parser.add_argument(
         "--load_from_cache",

@@ -4,8 +4,7 @@ import torch.nn.functional as F
 import os
 import pandas as pd
 from typing import List
-from torch_geometric.utils import dropout_edge
-from sklearn.metrics import precision_recall_fscore_support, accuracy_score, f1_score
+from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
 
 class RCAClient:
@@ -154,7 +153,6 @@ class RCAClient:
     def evaluate(
         self,
         loader_name="val",
-        top_k=3,
         baseline_samples=3,
         threshold_multiplier=6.0,
         consecutive_anomaly_steps=1,
@@ -179,9 +177,6 @@ class RCAClient:
         
         y_det_true = []  # per-timestep ground-truth: 1 if step is faulty, 0 if normal
         y_det_pred = []  # per-timestep prediction:   1 if alarm confirmed, 0 otherwise
-        
-        y_cls_true = []
-        y_cls_pred = []
 
         recon_losses_norm = []
         
@@ -236,8 +231,6 @@ class RCAClient:
 
                 # --- Online Robust Z-Score State ---
                 baseline_losses = []  # Stores first B loss vectors (size N)
-                median = None
-                robust_std = None
                 
                 # We need to know N (number of nodes). 
                 # We assume N is constant for the graph.
@@ -339,7 +332,6 @@ class RCAClient:
                     scores = loss_vector_np
                     # System Score
                     # Top-k scores
-                    # topk_scores = np.sort(scores.mean(axis=1))[-top_k:]
                     system_score = np.quantile(loss_vector_np.mean(axis=1),0.95)
                     
                     is_alarm_raw = system_score > threshold * threshold_multiplier

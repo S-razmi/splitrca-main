@@ -38,7 +38,6 @@ def run_env(
     csv_file         = f"{out_dir}/results.csv"
 
     # Write args + datetime header (only once, on first open)
-    import json
     header_written = os.path.exists(log_file)
     with open(log_file, "a") as f:
         if not header_written:
@@ -126,7 +125,6 @@ def run_env(
 
                 eval_results = client.evaluate(
                     loader_name="val", 
-                    top_k=args.top_k, 
                     baseline_samples=args.baseline_samples, 
                     threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
@@ -137,7 +135,6 @@ def run_env(
                 
                 train_eval_results = client.evaluate(
                     loader_name="train", 
-                    top_k=args.top_k, 
                     baseline_samples=args.baseline_samples, 
                     threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,

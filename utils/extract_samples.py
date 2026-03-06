@@ -1,4 +1,3 @@
-from utils.service_names import SS_BUSINESS_SERVICES
 import torch
 import pickle
 import pandas as pd
@@ -7,15 +6,13 @@ from pathlib import Path
 from tqdm import tqdm
 from functools import reduce
 
-from preprocess.metrics import prep_metrics, find_feature_union, _nan_report
+from preprocess.metrics import prep_metrics, find_feature_union, report_nan
 from preprocess.traces import prep_trace_tt_ob, prep_trace_ss
-from preprocess.drain import prep_drain_features
-from preprocess.drain import TemplateExtractor
-from utils.data_loader import load_trace, load_logs, load_metrics
-from utils.misc import auto_convert_timestamp
+from preprocess.drain import prep_drain_features, TemplateExtractor
+from utils.loader import load_trace, load_logs, load_metrics
+from utils.misc import auto_convert_timestamp, get_processed_path, write_report_nan
 from utils.service_names import *
 from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
-from utils.misc import get_processed_path
 
 def drain_logs(
     exp_folder: Path,
@@ -81,43 +78,7 @@ def drain_logs(
                 print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
                 continue
 
-
-def _write_nan_report(save_folder: Path, fault_folder: Path, nan_metrics: dict, nan_trace: dict, nan_fused: dict):
-    """
-    Write a human-readable NaN report to ``save_folder/nan_report.txt``.
-    Reports NaN counts per column for metrics, traces, and the fused DataFrame,
-    all measured BEFORE fillna so you can see the real extent of missing data.
-    """
-    save_folder = Path(save_folder)
-    save_folder.mkdir(parents=True, exist_ok=True)
-    report_path = save_folder / "nan_report.txt"
-
-    def _fmt_section(stats: dict) -> str:
-        lines = []
-        label = stats.get("label", "unknown")
-        shape = stats.get("shape", ("?", "?"))
-        total = stats.get("total_nans", 0)
-        cols  = stats.get("cols_with_nans", {})
-        lines.append(f"[{label}]")
-        lines.append(f"  Shape : {shape[0]} rows × {shape[1]} cols")
-        lines.append(f"  Total NaNs : {total}")
-        if cols:
-            lines.append(f"  Columns with NaNs ({len(cols)}):")
-            for col, cnt in cols.items():
-                lines.append(f"    {col:<60s}  {cnt:>6d}")
-        else:
-            lines.append("  No NaN values found ✓")
-        return "\n".join(lines)
-
-    with open(report_path, "w") as f:
-        f.write(f"NaN Report — {fault_folder}\n")
-        f.write("=" * 70 + "\n\n")
-        f.write(_fmt_section(nan_metrics) + "\n\n")
-        f.write(_fmt_section(nan_trace)   + "\n\n")
-        f.write(_fmt_section(nan_fused)   + "\n")
-
-
-def extract_graph_samples(
+def extract_samples(
     fault_folder: Path,
     logsts_path: Path = None,
     metrics_path: Path = None,
@@ -177,7 +138,7 @@ def extract_graph_samples(
             minute_trace = pd.read_csv(save_folder / "traces.csv")
             minute_trace["minute"] = pd.to_datetime(minute_trace["minute"])
             minute_trace.set_index("minute", inplace=True)
-            nan_trace = _nan_report(minute_trace, "traces/cached (before fillna)")
+            nan_trace = report_nan(minute_trace, "traces/cached (before fillna)")
             minute_trace.fillna(0.0, inplace=True)
 
             try:
@@ -268,7 +229,7 @@ def extract_graph_samples(
             )
             .apply(pd.to_numeric, errors="coerce")
         )
-        nan_fused = _nan_report(fused, "fused (metrics + traces, before fillna)")
+        nan_fused = report_nan(fused, "fused (metrics + traces, before fillna)")
         fused = fused.fillna(0.0)
 
 
@@ -295,12 +256,6 @@ def extract_graph_samples(
         type_feat = node_type_mask.view(1, N, 1).expand(T, N, 1)
 
         # Concatenate: Metrics + Logs + Type
-        # Ensure minute_logs matches dimensions. If minute_logs only covers service_nodes, we might need padding.
-        # However, drain_features usually expects specific nodes. Let's assume drain handles it or returns zeros for infra if not present.
-        # Actually, prep_drain_features takes 'service_nodes'. We should probably update it to take 'nodes_list' or zero-pad here.
-        # Current prep_drain_features likely returns [T, Len(service_nodes), Hidden].
-        # We need to align it with nodes_list.
-
         # Re-Generate Logs features for ALL nodes (Infra will have 0 logs)
         if load_from_cache:
             log_features = pd.read_csv(save_folder / "log_features.csv")
@@ -352,7 +307,7 @@ def extract_graph_samples(
                         pickle.dump(graph_samples, f)
                     print(f"✅ Saved {save_folder}: " f"{len(graph_samples)} Samples")
                 # Write NaN report regardless of whether graph_samples is empty
-                _write_nan_report(
+                write_report_nan(
                     save_folder,
                     fault_folder,
                     nan_metrics=nan_metrics,

@@ -1,11 +1,11 @@
 import pickle
 import torch
 from torch_geometric.data import InMemoryDataset, Data
-from utils.extract_graph_samples import extract_graph_samples
+from utils.extract_samples import extract_samples
 from utils.misc import get_original_path
 from pathlib import Path
 
-class GraphMinuteDataset(InMemoryDataset):
+class SequenceDataset(InMemoryDataset):
     def __init__(self, root, from_cache=False, input_freq="1min", exclude_features=None):
         super().__init__(root)
         self.samples = []
@@ -24,7 +24,7 @@ class GraphMinuteDataset(InMemoryDataset):
                     except FileNotFoundError:
                         print(f"Sequence not found for {path}, extracting...")
                         fault_folder = get_original_path(processed_path=path,original_root=Path("data"))
-                        sequence = extract_graph_samples(
+                        sequence = extract_samples(
                             fault_folder=fault_folder,
                             logsts_path=path,
                             traces_path=fault_folder,
@@ -35,7 +35,7 @@ class GraphMinuteDataset(InMemoryDataset):
                 else:
                     print(f"extracting graph for {path}...")
                     fault_folder = get_original_path(processed_path=path,original_root=Path("data"))
-                    sequence = extract_graph_samples(
+                    sequence = extract_samples(
                         fault_folder=fault_folder,
                         logsts_path=path,
                         traces_path=fault_folder,

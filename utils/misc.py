@@ -5,7 +5,6 @@ from copy import deepcopy
 from typing import Union
 from collections import defaultdict
 from torch.utils.data import Subset
-from sklearn.model_selection import train_test_split
 import torch
 from pathlib import Path
 
@@ -328,3 +327,38 @@ def get_original_path(processed_path: Union[str, Path], original_root: Union[str
 
     sub_path = Path(*parts[exp_idx:])
     return original_root / sub_path
+
+
+def write_report_nan(save_folder: Path, fault_folder: Path, nan_metrics: dict, nan_trace: dict, nan_fused: dict):
+    """
+    Write a human-readable NaN report to ``save_folder/nan_report.txt``.
+    Reports NaN counts per column for metrics, traces, and the fused DataFrame,
+    all measured BEFORE fillna so you can see the real extent of missing data.
+    """
+    save_folder = Path(save_folder)
+    save_folder.mkdir(parents=True, exist_ok=True)
+    report_path = save_folder / "nan_report.txt"
+
+    def _fmt_section(stats: dict) -> str:
+        lines = []
+        label = stats.get("label", "unknown")
+        shape = stats.get("shape", ("?", "?"))
+        total = stats.get("total_nans", 0)
+        cols  = stats.get("cols_with_nans", {})
+        lines.append(f"[{label}]")
+        lines.append(f"  Shape : {shape[0]} rows × {shape[1]} cols")
+        lines.append(f"  Total NaNs : {total}")
+        if cols:
+            lines.append(f"  Columns with NaNs ({len(cols)}):")
+            for col, cnt in cols.items():
+                lines.append(f"    {col:<60s}  {cnt:>6d}")
+        else:
+            lines.append("  No NaN values found ✓")
+        return "\n".join(lines)
+
+    with open(report_path, "w") as f:
+        f.write(f"NaN Report — {fault_folder}\n")
+        f.write("=" * 70 + "\n\n")
+        f.write(_fmt_section(nan_metrics) + "\n\n")
+        f.write(_fmt_section(nan_trace)   + "\n\n")
+        f.write(_fmt_section(nan_fused)   + "\n")

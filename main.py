@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from pathlib import Path
 from datetime import datetime
-from model import setupGC
+from model.setupGC import prepare_datasets, setup_devices
 from model.training import run_env
 
 
@@ -58,7 +58,7 @@ def process_fedrca(args):
         if exclude_features:
             print(f"  🚫 Excluding features: {exclude_features}")
 
-        splitedData = setupGC.prepare_datasets(
+        splitedData = prepare_datasets(
             dataset_dir=dataset_dir,
             batch_size=args.batch_size,
             seed=args.seed,
@@ -76,7 +76,7 @@ def process_fedrca(args):
             continue
 
         # 2. Build per-node models + server for this dataset
-        clients, server, _ = setupGC.setup_devices(splitedData, args)
+        clients, server, _ = setup_devices(splitedData, args)
 
         # 3. Train + evaluate (shared output folder, tagged with dataset name)
         run_env(clients, server, args.num_rounds, args.local_epoch, args,

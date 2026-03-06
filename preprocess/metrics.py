@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import List, Dict, Set
 
 
-def _nan_report(df: pd.DataFrame, label: str) -> dict:
+def report_nan(df: pd.DataFrame, label: str) -> dict:
     """
     Compute per-column NaN counts for a DataFrame.
     Returns a dict with summary info suitable for writing to a text file.
@@ -19,7 +19,6 @@ def _nan_report(df: pd.DataFrame, label: str) -> dict:
         "total_nans": total_nans,
         "cols_with_nans": cols_with_nans.to_dict(),   # {col: count}
     }
-
 
 def prep_metrics(metrics_df: pd.DataFrame, input_freq="1min"):
     """
@@ -45,7 +44,7 @@ def prep_metrics(metrics_df: pd.DataFrame, input_freq="1min"):
     metrics_df = metrics_df[metrics_df["datetime"].notna()]
     metrics_df = metrics_df.sort_values("datetime").drop_duplicates(subset="datetime", keep="first")    
     metrics_resampled = metrics_df.set_index("datetime").resample(input_freq).mean()
-    nan_stats = _nan_report(metrics_resampled, "metrics (before ffill/bfill)")
+    nan_stats = report_nan(metrics_resampled, "metrics (before ffill/bfill)")
     metrics_resampled = metrics_resampled.ffill()
     return metrics_resampled, nan_stats
 

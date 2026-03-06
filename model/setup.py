@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA, NodeGRUModel, GlobalGRUFedRCA
 from model.server import Server
 from model.client import RCAClient
-from utils.graph_dataset import GraphMinuteDataset
+from utils.dataset import SequenceDataset
 from utils.misc import (
     get_fault_grouped_splits,
     collate_sequence,
@@ -40,7 +40,7 @@ def prepare_datasets(
         print(f"⚠️ Skipping {dataset_dir}, not found")
         return {}
 
-    dataset = GraphMinuteDataset(dataset_dir, from_cache=from_cache, input_freq=input_freq, exclude_features=exclude_features)
+    dataset = SequenceDataset(dataset_dir, from_cache=from_cache, input_freq=input_freq, exclude_features=exclude_features)
     if len(dataset) == 0:
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}

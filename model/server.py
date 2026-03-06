@@ -1,7 +1,5 @@
 import torch
 import random
-import copy
-
 
 class Server:
     """
