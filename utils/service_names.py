@@ -87,6 +87,8 @@ SS_BUSINESS_SERVICES = [
     "queue-master",
     "shipping",
     "user",
+    "session",
+
 ]
 SS_STATEFUL_COMPONENTS = [
     "carts-db",
