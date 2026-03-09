@@ -11,6 +11,7 @@ from model.client import RCAClient
 from utils.dataset import SequenceDataset
 from utils.misc import (
     get_fault_grouped_splits,
+    get_fault_type_splits,
     collate_sequence,
     normalize_dataset,
 )
@@ -20,7 +21,7 @@ warnings.filterwarnings("ignore")
 
 def prepare_datasets(
     dataset_dir,
-    window_size,
+    normalization_window_size,
     batch_size=4,
     seed=None,
     train_ratio=0.3,
@@ -45,11 +46,11 @@ def prepare_datasets(
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}
 
-    train_ds, val_ds, test_ds = get_fault_grouped_splits(
+    train_ds, val_ds, test_ds = get_fault_type_splits(
         dataset, seed=seed, train_ratio=train_ratio
     )
     train_ds, val_ds, test_ds = normalize_dataset(
-        train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size=window_size
+        train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size=normalization_window_size
     )
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence

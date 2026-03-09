@@ -56,7 +56,7 @@ def process_fedrca(args):
         if exclude_features:
             print(f"  🚫 Excluding features: {exclude_features}")
 
-        splitedData = prepare_datasets(
+        dataset = prepare_datasets(
             dataset_dir=dataset_dir,
             batch_size=args.batch_size,
             seed=args.seed,
@@ -67,14 +67,14 @@ def process_fedrca(args):
             from_cache=args.from_cache,
             input_freq=args.input_freq,
             exclude_features=exclude_features,
-            window_size=args.window_size
+            normalization_window_size=args.normalization_window_size,
         )
-        if not splitedData:
+        if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
             continue
 
         # 2. Build per-node models + server for this dataset
-        clients, server, _ = setup_devices(splitedData, args)
+        clients, server, _ = setup_devices(dataset, args)
 
         # 3. Train + evaluate (shared output folder, tagged with dataset name)
         run_env(clients, server, args.num_rounds, args.local_epoch, args,
@@ -135,13 +135,16 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=['all'],
+        default=['RE2-SS','RE3-SS'],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=5
     )
     parser.add_argument(
-        "--input_freq", help="Input frequency for preprocessing", type=str, default="30s"
+        "--normalization_window_size", help="Window size for historical graphs", type=int, default=10
+    )
+    parser.add_argument(
+        "--input_freq", help="Input frequency for preprocessing", type=str, default="15s"
     )
     parser.add_argument(
         "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
@@ -170,6 +173,12 @@ if __name__ == "__main__":
         help="Number of consecutive steps to flag anomaly",
         type=int,
         default=1,
+    )
+    parser.add_argument(
+        "--rca_lookback",
+        help="Number of steps before the first detected anomaly to include in RCA loss accumulation (0 = start exactly at detection)",
+        type=int,
+        default=2,
     )
     # ---- TCN-specific hyper-parameters (only used when --model tcn) ----------
     parser.add_argument(
