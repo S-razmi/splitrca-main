@@ -119,7 +119,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=1, help="Number of workers for parallel processing.")
+    parser.add_argument("--num_workers", type=int, default=os.cpu_count(), help="Number of workers for parallel processing.")
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -143,7 +143,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE3-SS"],
+        default=["RE2-SS","RE3-SS"],
     )
     parser.add_argument( # Add --drain flag
         "--mode",
@@ -159,7 +159,7 @@ if __name__ == "__main__":
         default=False,
     )
     parser.add_argument(
-        "--input_freq", help="Input frequency for preprocessing", type=str, default="30s"
+        "--input_freq", help="Input frequency for preprocessing", type=str, default="15s"
     )
     try:
         args = parser.parse_args()

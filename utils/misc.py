@@ -284,7 +284,6 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.6, min_train_size=5):
 
 
 def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size):
-    window_size +=3
     def func(ds):
         norm_ds = []
 
