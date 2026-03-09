@@ -156,9 +156,10 @@ class RCAClient:
         baseline_samples=3,
         threshold_multiplier=6.0,
         consecutive_anomaly_steps=1,
+        rca_lookback=0,
         log_file=None,
         csv_file=None,
-        save_dir=None,  # NEW: Directory to save loss maps
+        save_dir=None,  # Directory to save loss maps
     ):
         """
         Unified Evaluation Method (Per-Sample).
@@ -236,7 +237,13 @@ class RCAClient:
                 # We assume N is constant for the graph.
                 # Initialize running_cum_scores later when we know N.
                 running_cum_scores = None 
-                
+
+                # Buffer of (start_idx, scores) kept BEFORE the first alarm.
+                # Once the alarm fires, scores from (alarm_idx - rca_lookback)
+                # onwards are replayed into running_cum_scores.
+                pre_alarm_buffer = []   # list of (start_idx, scores_np)
+                rca_started = False     # True once accumulation has begun
+
                 # State for consecutive anomaly check
                 consecutive_alarms = 0
                 has_alarmed = False
@@ -352,19 +359,36 @@ class RCAClient:
                     sample_anomaly_state.append(is_alarm_confirmed)
                     anomaly_scores.append(system_score)
                     
-                    # RCA: Cumulative Score
-                    # "use the cummulative anomaly score of each node for each window"
-                    # "rc = np.argsort(np.cumsum(scores,axis=0)[B:])" -> This implies offline? 
-                    # If we stream, we just accum sum.
-                    # Note: "cumsum(scores, axis=0)" would be sum over time.
-                    # So for current time t, cumulative score is sum(scores[B:t+1]).
-                    
-                    running_cum_scores += scores
+                    # RCA: Cumulative Score — only accumulate AFTER the first
+                    # confirmed anomaly alarm, optionally replaying rca_lookback
+                    # steps that happened just before the alarm.
+                    if not rca_started:
+                        # Buffer every pre-alarm step so we can replay later
+                        pre_alarm_buffer.append((start_idx, scores))
+
+                        if is_alarm_confirmed:
+                            # First alarm: replay the look-back window, then this step
+                            rca_started = True
+                            running_cum_scores = np.zeros_like(scores)
+                            # Determine the index in the buffer from which to start
+                            alarm_buf_idx = len(pre_alarm_buffer) - 1  # index of current step
+                            lookback_buf_start = max(0, alarm_buf_idx - rca_lookback)
+                            for _, past_scores in pre_alarm_buffer[lookback_buf_start:]:
+                                running_cum_scores += past_scores
+                    else:
+                        running_cum_scores += scores
                     
 
                     # Predicted Root Causes (Sort Descending)
                     # rc_indices are positions in self.node_registry (the stable global ordering)
-                    rc_indices = np.argsort(running_cum_scores.sum(axis=1))[::-1]  # high score = anomaly
+                    # If no alarm has fired yet, running_cum_scores is None — fall back to the
+                    # last step's raw scores so we still have a valid ranking.
+                    _cum = (
+                        running_cum_scores
+                        if running_cum_scores is not None
+                        else scores
+                    )
+                    rc_indices = np.argsort(_cum.sum(axis=1))[::-1]  # high score = anomaly
 
                     # Check RCA Accuracy — use stable registry for name lookup
                     true_rc_list = target_graph.get("root_cause", [None])

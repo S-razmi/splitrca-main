@@ -128,6 +128,7 @@ def run_env(
                     baseline_samples=args.baseline_samples, 
                     threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                    rca_lookback=args.rca_lookback,
                     log_file=log_file, 
                     csv_file=eval_csv,
                     save_dir = out_dir
@@ -138,6 +139,7 @@ def run_env(
                     baseline_samples=args.baseline_samples, 
                     threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                    rca_lookback=args.rca_lookback,
                     log_file=log_file, 
                     csv_file=eval_csv,
                     save_dir = out_dir
