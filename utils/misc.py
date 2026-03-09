@@ -472,3 +472,51 @@ def write_report_nan(save_folder: Path, fault_folder: Path, nan_metrics: dict, n
         f.write(_fmt_section(nan_metrics) + "\n\n")
         f.write(_fmt_section(nan_trace)   + "\n\n")
         f.write(_fmt_section(nan_fused)   + "\n")
+
+
+def get_split_report(train_ds, val_ds, test_ds, original_ds) -> str:
+    """
+    Build a human-readable report of which samples (fault_id / run_id)
+    were assigned to each split (train / val / test).
+
+    Parameters
+    ----------
+    train_ds, val_ds, test_ds : torch.utils.data.Subset
+        Subsets returned by a split function.  Each exposes ``.indices``.
+    original_ds : SequenceDataset
+        The full dataset; must expose ``.fault_ids`` and ``.run_ids``.
+
+    Returns
+    -------
+    str  — formatted, ready to write to a file.
+    """
+    lines = []
+    lines.append("=" * 70)
+    lines.append("Split Sample Report")
+    lines.append("=" * 70)
+
+    split_info = {
+        "train": getattr(train_ds, "indices", []),
+        "val"  : getattr(val_ds,   "indices", []),
+        "test" : getattr(test_ds,  "indices", []),
+    }
+
+    for split_name, indices in split_info.items():
+        lines.append(f"\n[{split_name.upper()}]  ({len(indices)} samples)")
+        lines.append(f"  {'#':<5}  {'fault_id':<45}  run_id")
+        lines.append("  " + "-" * 70)
+        for rank, idx in enumerate(sorted(indices), start=1):
+            fault_id = (
+                original_ds.fault_ids[idx]
+                if idx < len(original_ds.fault_ids)
+                else "n/a"
+            )
+            run_id = (
+                original_ds.run_ids[idx]
+                if idx < len(original_ds.run_ids)
+                else "n/a"
+            )
+            lines.append(f"  {rank:<5}  {fault_id:<45}  {run_id}")
+
+    lines.append("\n" + "=" * 70 + "\n")
+    return "\n".join(lines)

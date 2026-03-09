@@ -36,6 +36,17 @@ def run_env(
     eval_csv         = f"{out_dir}/evaluation_details.csv"
     fingerprints_file = f"{out_dir}/fault_fingerprints.pkl"
     csv_file         = f"{out_dir}/results.csv"
+    report_file      = f"{out_dir}/training_report.txt"
+
+    # --- Write split-sample report for this dataset ---
+    # Each client carries the split_report produced by prepare_datasets.
+    for client in clients:
+        split_report = getattr(client, "split_report", None)
+        if split_report:
+            ds_label = f"Dataset: {client.name}"
+            with open(report_file, "a") as rf:
+                rf.write(f"\n{ds_label}\n")
+                rf.write(split_report + "\n")
 
     # Write args + datetime header (only once, on first open)
     header_written = os.path.exists(log_file)

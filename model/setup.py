@@ -14,6 +14,7 @@ from utils.misc import (
     get_fault_type_splits,
     collate_sequence,
     normalize_dataset,
+    get_split_report,
 )
 
 warnings.filterwarnings("ignore")
@@ -49,6 +50,10 @@ def prepare_datasets(
     train_ds, val_ds, test_ds = get_fault_type_splits(
         dataset, seed=seed, train_ratio=train_ratio
     )
+
+    # Build a split report BEFORE normalization (indices still line up with the raw dataset)
+    split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
+
     train_ds, val_ds, test_ds = normalize_dataset(
         train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size=normalization_window_size
     )
@@ -70,6 +75,7 @@ def prepare_datasets(
             "train": train_loader,
             "val": val_loader,
             "test": test_loader,
+            "split_report": split_report,
         }
     }
 
@@ -97,6 +103,9 @@ def setup_devices(splitedData, args):
     for idx, ds in enumerate(splitedData.keys()):
         idx_clients[idx] = ds
         dataloaders = dict(splitedData[ds])
+
+        # Pull out the split report (not a loader, don't pass to DataLoader)
+        split_report = dataloaders.pop("split_report", None)
 
         # Peek at one sample just to get feature dimension (any sample is fine)
         first_seq = next(iter(splitedData[ds]["train"]))
@@ -145,6 +154,7 @@ def setup_devices(splitedData, args):
                 node_optimizers,
                 node_registry,
                 args,
+                split_report=split_report,
             )
         )
 

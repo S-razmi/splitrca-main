@@ -18,6 +18,7 @@ class RCAClient:
         node_optimizers: List,  # List[Optimizer], one per node
         node_registry: List,    # Ordered list of ALL service node names in the training set
         args,
+        split_report: str = None,
     ):
         self.node_models = {name:m.to(args.device) for name, m in node_models.items()}
         self.node_optimizers = node_optimizers
@@ -27,6 +28,7 @@ class RCAClient:
         self.train_size = train_size
         self.dataLoader = dataLoader
         self.args = args
+        self.split_report = split_report   # human-readable train/val/test sample table
 
         self.train_stats = {
             "trainLosses": [],
