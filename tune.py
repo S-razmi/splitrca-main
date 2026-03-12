@@ -15,6 +15,7 @@ python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
                --storage sqlite:///tune_results.db --study_name fedrca_tune
 """
 
+from google.auth import default
 import argparse
 import os
 import random
@@ -107,6 +108,8 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
         split_ratio=cli_args.split_ratio,
         repeat=None,
         rca_lookback=hp.get("rca_lookback", 0),
+        save_weights=cli_args.save_weights,
+        load_weights=cli_args.load_weights,
         # ── tuned ──────────────────────────────────────────────────────
         **hp,
     )
@@ -271,6 +274,8 @@ def parse_args():
     parser.add_argument("--from_cache", type=bool, default=True)
     parser.add_argument("--input_freq", type=str,  default="30s")
     parser.add_argument("--split_ratio",type=float, default=0.2)
+    parser.add_argument("--save_weights", action="store_true", help="Save the best weights based on validation F1.")
+    parser.add_argument("--load_weights", type=str, default="", help="Path to weights file to load. If provided, skips training.")
 
     return parser.parse_args()
 
