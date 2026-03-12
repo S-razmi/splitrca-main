@@ -21,7 +21,7 @@ warnings.filterwarnings("ignore")
 
 
 def prepare_datasets(
-    dataset_dir,
+    dataset,
     normalization_window_size,
     batch_size=4,
     seed=None,
@@ -37,7 +37,7 @@ def prepare_datasets(
     Load, split, and normalise a single dataset directory.
     Returns splitedData = {dataset_name: {"train": ..., "val": ..., "test": ...}}
     """
-    dataset_dir = Path(dataset_dir)
+    dataset_dir = Path(dataset)
     if not dataset_dir.exists():
         print(f"⚠️ Skipping {dataset_dir}, not found")
         return {}
@@ -60,6 +60,7 @@ def prepare_datasets(
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
     )
+
     val_loader = DataLoader(
         val_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
     )
@@ -96,23 +97,23 @@ def collect_all_nodes(train_loader):
     return sorted(all_nodes)
 
 
-def setup_devices(splitedData, args):
+def setup_devices(splited_data, args):
     idx_clients = {}
     clients = []
     num_node_features = None
-    for idx, ds in enumerate(splitedData.keys()):
+    for idx, ds in enumerate(splited_data.keys()):
         idx_clients[idx] = ds
-        dataloaders = dict(splitedData[ds])
+        dataloaders = dict(splited_data[ds])
 
         # Pull out the split report (not a loader, don't pass to DataLoader)
         split_report = dataloaders.pop("split_report", None)
 
         # Peek at one sample just to get feature dimension (any sample is fine)
-        first_seq = next(iter(splitedData[ds]["train"]))
+        first_seq = next(iter(splited_data[ds]["train"]))
         num_node_features = first_seq[-1].x.size(1)
 
         # --- Discover ALL service nodes across the entire training set ---
-        node_registry = collect_all_nodes(splitedData[ds]["train"])
+        node_registry = collect_all_nodes(splited_data[ds]["train"])
         train_size = len(node_registry)
         print(f"  [{ds}] Node registry ({len(node_registry)} service nodes)")
 
