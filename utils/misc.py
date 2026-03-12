@@ -172,41 +172,99 @@ def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
         Subset(ds, test_idx),
     )
 
-def get_fault_type_splits(ds, seed=42, train_ratio=0.6, min_train_size=5):
-    """
-    Experiment-aware split grouped by fault type.
+def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
+    import random
+    rng = random.Random(seed)
 
-    Strategy
-    --------
-    1. Extract the fault *type* (suffix after the last '_') from each
-       ``fault_id``.  E.g. ``"ts-auth-service_mem"`` → ``"mem"``.
-    2. Within each fault type, collect all distinct *experiment names*
-       (the full ``fault_id`` string, e.g. ``"ts-auth-service_mem"``).
-       All runs that share the same experiment name are kept together.
-    3. For each fault type, shuffle its experiments and assign them to
-       train / val / test **at the experiment level** — so no single
-       experiment is split across sets.
-    4. Guarantee: every fault type has at least one experiment in val
-       AND at least one in test.  Training gets whatever is left (may
-       be empty for rare fault types — that is acceptable per the spec).
+    def _fault_type(fault_id: str) -> str:
+        return fault_id.rsplit("_", 1)[-1]
 
-    Parameters
-    ----------
-    ds : dataset
-        Must expose ``ds.fault_ids`` (list/array, one entry per sample).
-    seed : int
-        RNG seed for reproducibility.
-    train_ratio : float
-        Fraction of experiments per fault type to allocate to training
-        *after* reserving 1 experiment each for val and test.
-        The remainder goes to training.
-    min_train_size : int
-        Warn if the resulting train set has fewer than this many samples.
+    exp_to_indices = defaultdict(list)
+    for i, fid in enumerate(ds.fault_ids):
+        exp_to_indices[fid].append(i)
 
-    Returns
-    -------
-    (train_subset, val_subset, test_subset) : tuple of torch Subset
-    """
+    all_experiments = list(exp_to_indices.keys())
+    total_exps = len(all_experiments)
+    val_ratio = (1-train_ratio)/2
+    target_train_count = round(total_exps * train_ratio)
+    target_val_count = round(total_exps * val_ratio)
+    target_test_count = total_exps - target_train_count - target_val_count
+
+    remaining_exps = defaultdict(list)
+    for exp in all_experiments:
+        remaining_exps[_fault_type(exp)].append(exp)
+
+    train_exps = []
+    val_exps = []
+    test_exps = []
+
+    for _ in range(min_train_size):
+        priority_ftypes = [ft for ft, exps in remaining_exps.items() if len(exps) > 2]
+        if priority_ftypes:
+            ft = rng.choice(priority_ftypes)
+            exp = rng.choice(remaining_exps[ft])
+            train_exps.append(exp)
+            remaining_exps[ft].remove(exp)
+        else:
+            available_ftypes = [ft for ft, exps in remaining_exps.items() if len(exps) > 0]
+            if not available_ftypes:
+                break
+            ft = rng.choice(available_ftypes)
+            exp = rng.choice(remaining_exps[ft])
+            train_exps.append(exp)
+            remaining_exps[ft].remove(exp)
+
+    for ft, exps in remaining_exps.items():
+        rng.shuffle(exps)
+        if len(exps) >= 2:
+            test_exps.append(exps.pop())
+            val_exps.append(exps.pop())
+        elif len(exps) == 1:
+            test_exps.append(exps.pop())
+
+    leftovers = []
+    for exps in remaining_exps.values():
+        leftovers.extend(exps)
+
+    rng.shuffle(leftovers)
+
+    for exp in leftovers:
+        defns = [
+            ('train', target_train_count - len(train_exps)),
+            ('val', target_val_count - len(val_exps)),
+            ('test', target_test_count - len(test_exps))
+        ]
+        defns.sort(key=lambda x: x[1], reverse=True)
+        best_split = defns[0][0]
+
+        if best_split == 'train':
+            train_exps.append(exp)
+        elif best_split == 'val':
+            val_exps.append(exp)
+        else:
+            test_exps.append(exp)
+
+    train_idx, val_idx, test_idx = [], [], []
+    for exp in train_exps:
+        train_idx.extend(exp_to_indices[exp])
+    for exp in val_exps:
+        val_idx.extend(exp_to_indices[exp])
+    for exp in test_exps:
+        test_idx.extend(exp_to_indices[exp])
+
+    if len(train_idx) < min_train_size:
+        print(
+            f"[WARNING] get_fault_type_splits: train set has only "
+            f"{len(train_idx)} samples, below min_train_size={min_train_size}"
+        )
+
+    return (
+        Subset(ds, train_idx),
+        Subset(ds, val_idx),
+        Subset(ds, test_idx),
+    )
+
+def get_fault_type_splits_old(ds, seed=42, train_ratio=0.6, min_train_size=5):
     import random
     rng = random.Random(seed)
 
