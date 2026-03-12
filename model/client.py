@@ -7,6 +7,8 @@ from typing import List
 from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
 
+from model.graph import build_graph_and_rank
+
 class RCAClient:
     def __init__(
         self,
@@ -122,7 +124,7 @@ class RCAClient:
                             pred = node_model(node_window)                        # [F]
                             loss = F.mse_loss(pred, node_target)
 
-                            if self.args.model != "per_node_dummy":
+                            if self.args.model != "dummy":
                                 loss.backward()
                                 node_opt.step()
 
@@ -390,7 +392,7 @@ class RCAClient:
                         if running_cum_scores is not None
                         else scores
                     )
-                    rc_indices = np.argsort(_cum.sum(axis=1))[::-1]  # high score = anomaly
+                    rc_indices = np.argsort(_cum.mean(axis=1))[::-1]  # high score = anomaly
 
                     # Check RCA Accuracy — use stable registry for name lookup
                     true_rc_list = target_graph.get("root_cause", [None])
