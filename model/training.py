@@ -2,8 +2,8 @@ import pandas as pd
 import os
 import pickle
 from datetime import datetime
-
-
+import torch
+from pathlib import Path
 def run_env(
     clients,
     server,
@@ -12,7 +12,7 @@ def run_env(
     args,
     frac=1.0,
     out_dir=None,
-    dataset_name=None,
+    dataset=None,
 ):
     """
     Federated learning loop for FedRCA.
@@ -30,7 +30,7 @@ def run_env(
         out_dir = f"outputs/{args.data_group_name}/{timestamp}_seed{args.seed}"
     os.makedirs(out_dir, exist_ok=True)
 
-    ds_tag = f"[{dataset_name}] " if dataset_name else ""
+    ds_tag = f"[{dataset}] " if dataset else ""
     log_file         = f"{out_dir}/training_log.txt"
     log_csv          = f"{out_dir}/training_log.csv"
     eval_csv         = f"{out_dir}/evaluation_details.csv"
@@ -66,6 +66,26 @@ def run_env(
         for client in clients:
             server.sync_to_client(client)
 
+    if getattr(args, "load_weights", ""):
+        print(f"Loading weights from {args.load_weights}...")
+        try:
+            path = Path(args.load_weights) / f"best_weights_{dataset}.pt"
+            saved_weights = torch.load(path, map_location=args.device)
+            if "aggregated_node_weights" in saved_weights:
+                for client in clients:
+                    client.set_public_weights(saved_weights["aggregated_node_weights"])
+            else:
+                for client in clients:
+                    if client.id in saved_weights:
+                        client.set_public_weights(saved_weights[client.id])
+            print(f"Successfully loaded weights.")
+        except Exception as e:
+            print(f"Failed to load weights: {e}")
+            return
+        COMMUNICATION_ROUNDS = 1
+
+    best_val_f1 = -1.0
+
     # -----------------------------------------------------------
     # Main Communication Loop
     # -----------------------------------------------------------
@@ -83,22 +103,22 @@ def run_env(
         # 2. Local Training
         # -------------------------------
 
-        for client in selected_clients:
-            # Train
-
-            client.local_train(local_epoch)
+        if not getattr(args, "load_weights", ""):
+            for client in selected_clients:
+                # Train
+                client.local_train(local_epoch)
 
         # -------------------------------
         # 3. Server Aggregation
         # -------------------------------
         # A. Aggregate Weights (Weighted Average)
-        if args.enable_fl:
+        if args.enable_fl and not getattr(args, "load_weights", ""):
             server.aggregate_weights(selected_clients, weighted=True)
 
         # -------------------------------
         # 4. Broadcast Updates
         # -------------------------------
-        if args.enable_fl:
+        if args.enable_fl and not getattr(args, "load_weights", ""):
             for client in clients:
                 server.sync_to_client(client)
 
@@ -267,3 +287,20 @@ def run_env(
             df.to_csv(
                 csv_file, mode="a", header=not os.path.exists(csv_file), index=False
             )
+
+            # ----------------------------------------------------
+            # Save Weights if Better 
+            # ----------------------------------------------------
+            if getattr(args, "save_weights", False) and not getattr(args, "load_weights", ""):
+                if w_val_ad_f1 > best_val_f1:
+                    best_val_f1 = w_val_ad_f1
+                    weights_dir = "weights"
+                    os.makedirs(weights_dir, exist_ok=True)
+                    weight_filename = f"best_weights_{dataset}.pt" if dataset else "best_weights.pt"
+                    save_path = os.path.join(weights_dir, weight_filename)
+                    print(f"Validation F1 improved to {best_val_f1:.4f}. Saving weights to {save_path}")
+                    if args.enable_fl and hasattr(server, "aggregated_node_weights"):
+                        torch.save({"aggregated_node_weights": server.aggregated_node_weights}, save_path)
+                    else:
+                        client_weights = {client.id: client.get_public_weights() for client in clients}
+                        torch.save(client_weights, save_path)

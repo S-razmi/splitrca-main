@@ -31,7 +31,7 @@ def process_fedrca(args):
     out_dir = os.path.join(args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}")
     os.makedirs(out_dir, exist_ok=True)
 
-    # --- Process each dataset independently ---
+     # --- Process each dataset independently ---
     for dataset_dir in all_dirs:
         print(f"\n{'='*60}")
         print(f"  Dataset: {dataset_dir.name}")
@@ -57,7 +57,7 @@ def process_fedrca(args):
             print(f"  🚫 Excluding features: {exclude_features}")
 
         dataset = prepare_datasets(
-            dataset_dir=dataset_dir,
+            dataset=dataset_dir,
             batch_size=args.batch_size,
             seed=args.seed,
             train_ratio=args.split_ratio,
@@ -78,7 +78,7 @@ def process_fedrca(args):
 
         # 3. Train + evaluate (shared output folder, tagged with dataset name)
         run_env(clients, server, args.num_rounds, args.local_epoch, args,
-                out_dir=out_dir, dataset_name=dataset_dir.name)
+                out_dir=out_dir, dataset=dataset_dir.name)
 
 
 
@@ -94,12 +94,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--enable_fl",
         type=bool,
-        default=False,
+        default=True,
         help="enable federated learning;",
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=1, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -135,13 +135,13 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=['RE2-SS','RE3-SS'],
+        default=['all'],
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=5
+        "--window_size", help="Window size for historical graphs", type=int, default=10
     )
     parser.add_argument(
-        "--normalization_window_size", help="Window size for historical graphs", type=int, default=10
+        "--normalization_window_size", help="Window size for historical graphs", type=int, default=30
     )
     parser.add_argument(
         "--input_freq", help="Input frequency for preprocessing", type=str, default="15s"
@@ -179,6 +179,12 @@ if __name__ == "__main__":
         help="Number of steps before the first detected anomaly to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
         default=2,
+    )
+    parser.add_argument(
+        "--save_weights", action="store_true", help="Save the best weights based on validation F1.", default=True
+    )
+    parser.add_argument(
+        "--load_weights", type=str, default=None, help="Path to weights file to load. If provided, skips training."
     )
     # ---- TCN-specific hyper-parameters (only used when --model tcn) ----------
     parser.add_argument(
