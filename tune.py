@@ -40,7 +40,7 @@ warnings.filterwarnings("ignore")
 
 def suggest_hyperparams(trial: optuna.Trial) -> dict:
     """Return a dict of hyperparameters sampled by Optuna."""
-    model = trial.suggest_categorical("model", ["gru", "tcn"])
+    model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
 
     params = dict(
         # ── architecture ──────────────────────────────────────────────────
@@ -57,6 +57,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         baseline_samples=trial.suggest_int("baseline_samples", 1, 10),
         consecutive_anomaly_steps=trial.suggest_int("consecutive_anomaly_steps", 1, 5),
         rca_lookback=trial.suggest_int("rca_lookback", 0, 10),
+        pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
     )
 
     # ── model-specific ────────────────────────────────────────────────────
@@ -69,7 +70,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             gru_layers=1,
             gru_dropout=0.0,
         )
-    else:  # gru
+    elif model == "gru":
         params.update(
             gru_layers=trial.suggest_int("gru_layers", 1, 4),
             gru_dropout=trial.suggest_float("gru_dropout", 0.0, 0.5),
@@ -77,6 +78,17 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             tcn_levels=3,
             tcn_kernel=3,
             tcn_dropout=0.1,
+        )
+    elif model == "xlstm":
+        params.update(
+            xlstm_layers=trial.suggest_int("xlstm_layers", 1, 4),
+            xlstm_dropout=trial.suggest_float("xlstm_dropout", 0.0, 0.5),
+        )
+    elif model == "transformer":
+        params.update(
+            transformer_layers=trial.suggest_int("transformer_layers", 1, 4),
+            transformer_nhead=trial.suggest_categorical("transformer_nhead", [2, 4, 8]),
+            transformer_dropout=trial.suggest_float("transformer_dropout", 0.0, 0.5),
         )
 
     return params
@@ -108,6 +120,7 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
         split_ratio=cli_args.split_ratio,
         repeat=None,
         rca_lookback=hp.get("rca_lookback", 0),
+        pagerank_alpha=hp.get("pagerank_alpha", 0.85),
         save_weights=cli_args.save_weights,
         load_weights=cli_args.load_weights,
         # ── tuned ──────────────────────────────────────────────────────
@@ -214,6 +227,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                     threshold_multiplier=args.threshold_multiplier,
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     rca_lookback=args.rca_lookback,
+                    pagerank_alpha=args.pagerank_alpha if hasattr(args, "pagerank_alpha") else 0.85,
                     log_file=os.path.join(trial_out, "eval_log.txt"),
                     csv_file=os.path.join(trial_out, "eval_details.csv"),
                     save_dir=trial_out,
