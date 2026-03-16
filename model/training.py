@@ -66,7 +66,7 @@ def run_env(
         for client in clients:
             server.sync_to_client(client)
 
-    if getattr(args, "load_weights", ""):
+    if args.load_weights:
         print(f"Loading weights from {args.load_weights}...")
         try:
             path = Path(args.load_weights) / f"best_weights_{dataset}.pt"
@@ -103,7 +103,7 @@ def run_env(
         # 2. Local Training
         # -------------------------------
 
-        if not getattr(args, "load_weights", ""):
+        if not args.load_weights:
             for client in selected_clients:
                 # Train
                 client.local_train(local_epoch)
@@ -112,13 +112,13 @@ def run_env(
         # 3. Server Aggregation
         # -------------------------------
         # A. Aggregate Weights (Weighted Average)
-        if args.enable_fl and not getattr(args, "load_weights", ""):
+        if args.enable_fl and not args.load_weights:
             server.aggregate_weights(selected_clients, weighted=True)
 
         # -------------------------------
         # 4. Broadcast Updates
         # -------------------------------
-        if args.enable_fl and not getattr(args, "load_weights", ""):
+        if args.enable_fl and not args.load_weights:
             for client in clients:
                 server.sync_to_client(client)
 
@@ -138,10 +138,12 @@ def run_env(
                 "val_ad_f1_score": [],
                 "val_ad_prec_score": [],
                 "val_ad_rec_score": [],
+                "val_avg_5": [],
                 "train_eval_rec_loss": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
                 "train_ad_rec_score": [],
+                "train_avg_5": [],
             }
 
             all_round_fingerprints = {}
@@ -160,6 +162,7 @@ def run_env(
                     threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     rca_lookback=args.rca_lookback,
+                    pagerank_alpha=args.pagerank_alpha,
                     log_file=log_file, 
                     csv_file=eval_csv,
                     save_dir = out_dir
@@ -171,6 +174,7 @@ def run_env(
                     threshold_multiplier=args.threshold_multiplier, 
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     rca_lookback=args.rca_lookback,
+                    pagerank_alpha=args.pagerank_alpha,
                     log_file=log_file, 
                     csv_file=eval_csv,
                     save_dir = out_dir
@@ -189,11 +193,13 @@ def run_env(
                 metrics["val_ad_f1_score"].append(eval_results["ad_f1_score"])
                 metrics["val_ad_prec_score"].append(eval_results["ad_prec_score"])
                 metrics["val_ad_rec_score"].append(eval_results["ad_rec_score"])
+                metrics["val_avg_5"].append(eval_results["rca_acc"][3])
 
                 metrics["train_eval_rec_loss"].append(train_eval_results["val_rec_loss"])
                 metrics["train_ad_f1_score"].append(train_eval_results["ad_f1_score"])
                 metrics["train_ad_prec_score"].append(train_eval_results["ad_prec_score"])
                 metrics["train_ad_rec_score"].append(train_eval_results["ad_rec_score"])
+                metrics["train_avg_5"].append(train_eval_results["rca_acc"][3])
 
                 print(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
@@ -217,11 +223,13 @@ def run_env(
             w_val_ad_f1 = weighted_avg("val_ad_f1_score")
             w_val_ad_prec = weighted_avg("val_ad_prec_score")
             w_val_ad_rec = weighted_avg("val_ad_rec_score")
+            w_val_avg_5 = weighted_avg("val_avg_5")
             
             w_train_eval_rec_loss = weighted_avg("train_eval_rec_loss")
             w_train_ad_f1 = weighted_avg("train_ad_f1_score")
             w_train_ad_prec = weighted_avg("train_ad_prec_score")
             w_train_ad_rec = weighted_avg("train_ad_rec_score")
+            w_train_avg_5 = weighted_avg("train_avg_5")
 
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
@@ -292,13 +300,14 @@ def run_env(
             # Save Weights if Better 
             # ----------------------------------------------------
             if getattr(args, "save_weights", False) and not getattr(args, "load_weights", ""):
-                if w_val_ad_f1 > best_val_f1:
-                    best_val_f1 = w_val_ad_f1
+                combined_val_score = (w_val_ad_f1 + w_val_avg_5) / 2.0
+                if combined_val_score > best_val_f1:
+                    best_val_f1 = combined_val_score
                     weights_dir = "weights"
                     os.makedirs(weights_dir, exist_ok=True)
                     weight_filename = f"best_weights_{dataset}.pt" if dataset else "best_weights.pt"
                     save_path = os.path.join(weights_dir, weight_filename)
-                    print(f"Validation F1 improved to {best_val_f1:.4f}. Saving weights to {save_path}")
+                    print(f"Validation score (F1 + Avg@5)/2 improved to {best_val_f1:.4f}. Saving weights to {save_path}")
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
                         torch.save({"aggregated_node_weights": server.aggregated_node_weights}, save_path)
                     else:
