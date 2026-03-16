@@ -236,6 +236,110 @@ class NodeGRUModel(nn.Module):
         return self.recon_head(z).squeeze(0)  # [F]
 
 
+class NodeXLSTMModel(nn.Module):
+    """
+    Per-node temporal autoencoder using an LSTM (xLSTM fallback).
+    Identical interface to NodeGRUModel.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.num_features = num_features
+        self.hidden_dim = hidden_dim
+
+        self.encoder = nn.Linear(num_features, hidden_dim)
+        
+        self.lstm = nn.LSTM(
+            hidden_dim, 
+            hidden_dim, 
+            num_layers=num_layers, 
+            batch_first=True, 
+            dropout=dropout if num_layers > 1 else 0.0
+        )
+        
+        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        
+        self.adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.recon_head = nn.Linear(hidden_dim, num_features)
+
+    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+        """
+        Args:
+            node_seq: list of T tensors each of shape [F].
+        Returns:
+            Tensor of shape [F] — predicted features for the next timestep.
+        """
+        x = torch.stack(node_seq, dim=0).unsqueeze(0)
+        h = F.elu(self.encoder(x))
+        lstm_out, _ = self.lstm(h)
+        z, _ = self.temp_pool(lstm_out)
+        z = self.adapter(z)
+        return self.recon_head(z).squeeze(0)
+
+
+class NodeTransformerModel(nn.Module):
+    """
+    Per-node temporal autoencoder using a lightweight Transformer.
+    Identical interface to NodeGRUModel.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        nhead: int = 4,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.num_features = num_features
+        self.hidden_dim = hidden_dim
+
+        self.encoder = nn.Linear(num_features, hidden_dim)
+        
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=hidden_dim, 
+            nhead=nhead, 
+            dim_feedforward=hidden_dim * 2, 
+            dropout=dropout, 
+            batch_first=True
+        )
+        self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        
+        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        
+        self.adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+        self.recon_head = nn.Linear(hidden_dim, num_features)
+
+    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+        """
+        Args:
+            node_seq: list of T tensors each of shape [F].
+        Returns:
+            Tensor of shape [F] — predicted features for the next timestep.
+        """
+        x = torch.stack(node_seq, dim=0).unsqueeze(0)
+        h = F.elu(self.encoder(x))
+        trans_out = self.transformer(h)
+        z, _ = self.temp_pool(trans_out)
+        z = self.adapter(z)
+        return self.recon_head(z).squeeze(0)
+
+
 class NodeDummyModel(nn.Module):
     """Baseline per-node model that predicts the last observed value."""
 
@@ -334,6 +438,72 @@ class GlobalGRUFedRCA(nn.Module):
             batch_first=True, 
             dropout=dropout if num_layers > 1 else 0.0
         )
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.pub_adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+
+class GlobalXLSTMFedRCA(nn.Module):
+    """
+    Server-side global model shell for the XLSTM variant.
+    Mirrors the public layers of ``NodeXLSTMModel``.
+    """
+
+    def __init__(
+        self,
+        num_node_features: int = 830,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+        self.pub_lstm = nn.LSTM(
+            hidden_dim, 
+            hidden_dim, 
+            num_layers=num_layers, 
+            batch_first=True, 
+            dropout=dropout if num_layers > 1 else 0.0
+        )
+        self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.pub_adapter = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LeakyReLU(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+
+class GlobalTransformerFedRCA(nn.Module):
+    """
+    Server-side global model shell for the Transformer variant.
+    Mirrors the public layers of ``NodeTransformerModel``.
+    """
+
+    def __init__(
+        self,
+        num_node_features: int = 830,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        nhead: int = 4,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+
+        self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+        
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=hidden_dim, 
+            nhead=nhead, 
+            dim_feedforward=hidden_dim * 2, 
+            dropout=dropout, 
+            batch_first=True
+        )
+        self.pub_transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        
         self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
         self.pub_adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),

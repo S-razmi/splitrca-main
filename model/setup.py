@@ -5,7 +5,7 @@ import torch
 from torch_geometric.data import DataLoader
 from torch.utils.data import DataLoader
 
-from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA, NodeGRUModel, GlobalGRUFedRCA
+from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA, NodeGRUModel, GlobalGRUFedRCA, NodeXLSTMModel, GlobalXLSTMFedRCA, NodeTransformerModel, GlobalTransformerFedRCA
 from model.server import Server
 from model.client import RCAClient
 from utils.dataset import SequenceDataset
@@ -140,6 +140,21 @@ def setup_devices(splited_data, args):
                     num_layers=getattr(args, "gru_layers", 1),
                     dropout=getattr(args, "gru_dropout", 0.1),
                 )
+            elif args.model == "xlstm":
+                m = NodeXLSTMModel(
+                    num_node_features,
+                    hidden_dim=args.hidden,
+                    num_layers=getattr(args, "xlstm_layers", 1),
+                    dropout=getattr(args, "xlstm_dropout", 0.1),
+                )
+            elif args.model == "transformer":
+                m = NodeTransformerModel(
+                    num_node_features,
+                    hidden_dim=args.hidden,
+                    num_layers=getattr(args, "transformer_layers", 1),
+                    nhead=getattr(args, "transformer_nhead", 4),
+                    dropout=getattr(args, "transformer_dropout", 0.1),
+                )
             else:
                 m = NodeLocalModel(num_node_features, args.hidden)
             node_models[name] = m
@@ -174,6 +189,21 @@ def setup_devices(splited_data, args):
             hidden_dim=args.hidden,
             num_layers=getattr(args, "gru_layers", 1),
             dropout=getattr(args, "gru_dropout", 0.1),
+        )
+    elif args.model == "xlstm":
+        smodel = GlobalXLSTMFedRCA(
+            num_node_features,
+            hidden_dim=args.hidden,
+            num_layers=getattr(args, "xlstm_layers", 1),
+            dropout=getattr(args, "xlstm_dropout", 0.1),
+        )
+    elif args.model == "transformer":
+        smodel = GlobalTransformerFedRCA(
+            num_node_features,
+            hidden_dim=args.hidden,
+            num_layers=getattr(args, "transformer_layers", 1),
+            nhead=getattr(args, "transformer_nhead", 4),
+            dropout=getattr(args, "transformer_dropout", 0.1),
         )
     else:
         smodel = GlobalFedRCA(num_node_features, args.hidden)

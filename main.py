@@ -86,8 +86,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model",
-        choices=["dummy", "fedrca", "tcn", "gru"],
-        default="gru",
+        choices=["dummy", "fedrca", "tcn", "gru", "xlstm", "transformer"],
+        default="xlstm",
         help="Which model to use",
     )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
@@ -99,7 +99,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -135,7 +135,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=['all'],
+        default=['RE2-TT','RE3-TT'],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=10
@@ -181,6 +181,12 @@ if __name__ == "__main__":
         default=2,
     )
     parser.add_argument(
+        "--pagerank_alpha",
+        help="Teleport probability for PageRank ranking.",
+        type=float,
+        default=0.2,
+    )
+    parser.add_argument(
         "--save_weights", action="store_true", help="Save the best weights based on validation F1.", default=True
     )
     parser.add_argument(
@@ -216,6 +222,21 @@ if __name__ == "__main__":
         type=float,
         default=0.1,
         help="Dropout probability for GRU (only applied if gru_layers > 1).",
+    )
+    parser.add_argument(
+        "--xlstm_layers", type=int, default=1, help="Number of layers in xLSTM."
+    )
+    parser.add_argument(
+        "--xlstm_dropout", type=float, default=0.1, help="Dropout probability for xLSTM."
+    )
+    parser.add_argument(
+        "--transformer_layers", type=int, default=1, help="Number of layers in Transformer."
+    )
+    parser.add_argument(
+        "--transformer_nhead", type=int, default=4, help="Number of attention heads in Transformer."
+    )
+    parser.add_argument(
+        "--transformer_dropout", type=float, default=0.1, help="Dropout for Transformer."
     )
     try:
         args = parser.parse_args()
