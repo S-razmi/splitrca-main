@@ -7,7 +7,7 @@ from typing import List
 from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
 
-from model.graph import build_graph_and_rank
+from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
 
 class RCAClient:
     def __init__(
@@ -161,6 +161,7 @@ class RCAClient:
         threshold_multiplier=6.0,
         consecutive_anomaly_steps=1,
         rca_lookback=0,
+        pagerank_alpha=0.85,
         log_file=None,
         csv_file=None,
         save_dir=None,  # Directory to save loss maps
@@ -392,7 +393,21 @@ class RCAClient:
                         if running_cum_scores is not None
                         else scores
                     )
-                    rc_indices = np.argsort(_cum.mean(axis=1))[::-1]  # high score = anomaly
+                    
+
+                    
+                    anomaly_scores_mean = _cum.mean(axis=1)
+                    
+                    if len(self.node_registry) > 0:
+                        try:
+                            A, _ = build_microservice_graph(self.name, self.node_registry)
+                            ranking = pagerank(W=A, anomaly_scores=anomaly_scores_mean, alpha=pagerank_alpha)
+                            rc_indices = np.argsort(ranking)[::-1]
+                        except Exception as e:
+                            print(f"PageRank ranking failed: {e}. Falling back to default ranking.")
+                            rc_indices = np.argsort(anomaly_scores_mean)[::-1]
+                    else:
+                        rc_indices = np.argsort(anomaly_scores_mean)[::-1]  # high score = anomaly
 
                     # Check RCA Accuracy — use stable registry for name lookup
                     true_rc_list = target_graph.get("root_cause", [None])
