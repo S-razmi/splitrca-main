@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric.nn import GATv2Conv
 from typing import List
 
 
@@ -357,7 +356,6 @@ class NodeDummyModel(nn.Module):
 class GlobalFedRCA(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
-        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules
@@ -518,7 +516,6 @@ class LocalFedRCA(nn.Module):
         # =====================================================================
         # 1. SHARED LAYERS (Public)
         # =====================================================================
-        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules
@@ -545,15 +542,7 @@ class LocalFedRCA(nn.Module):
         """
         node_embeds = []
         for data in snapshot_sequence:
-            # GATv2 expects (x, edge_index). 
-            # Check for empty edges using .numel() (len is always 2).
-            if data.edge_index.numel() == 0:
-                # If no edges, create self-loops: [[0, 1, ...], [0, 1, ...]]
-                num_nodes = data.x.size(0)
-                edge_index = torch.arange(num_nodes, device=data.x.device).repeat(2, 1)
-                h = F.elu(self.pub_gnn(data.x, edge_index))
-            else:
-                h = F.elu(self.pub_gnn(data.x, data.edge_index))
+            h = F.elu(self.pub_encoder(data.x))
             node_embeds.append(h)
         node_embeds = torch.stack(node_embeds, dim=1)
         # T = node_embeds.size(1)
@@ -644,7 +633,6 @@ class DummyModel(nn.Module):
         # =====================================================================
         # 1. SHARED LAYERS (Public)
         # =====================================================================
-        self.pub_gnn = GATv2Conv(num_node_features, hidden_dim, heads=4, concat=False)
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
 
         # Attention Modules

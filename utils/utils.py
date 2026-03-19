@@ -1,49 +1,6 @@
 import torch
-from torch_geometric.utils import to_networkx, degree
 import torch.nn.functional as F
 from sklearn.model_selection import train_test_split
-
-
-def convert_to_nodeDegreeFeatures(graphs):
-    graph_infos = []
-    maxdegree = 0
-    for i, graph in enumerate(graphs):
-        g = to_networkx(graph, to_undirected=True)
-        gdegree = max(dict(g.degree).values())
-        if gdegree > maxdegree:
-            maxdegree = gdegree
-        graph_infos.append((graph, g.degree, graph.num_nodes))
-
-    new_graphs = []
-    for i, tuple in enumerate(graph_infos):
-        idx, x = tuple[0].edge_index[0], tuple[0].x
-        deg = degree(idx, tuple[2], dtype=torch.long)
-        deg = F.one_hot(deg, num_classes=maxdegree + 1).to(torch.float)
-
-        new_graph = tuple[0].clone()
-        new_graph.__setitem__('x', deg)
-        new_graphs.append(new_graph)
-
-    return new_graphs
-
-def get_maxDegree(graphs):
-    maxdegree = 0
-    for i, graph in enumerate(graphs):
-        g = to_networkx(graph, to_undirected=True)
-        gdegree = max(dict(g.degree).values())
-        if gdegree > maxdegree:
-            maxdegree = gdegree
-
-    return maxdegree
-
-def use_node_attributes(graphs):
-    num_node_attributes = graphs.num_node_attributes
-    new_graphs = []
-    for i, graph in enumerate(graphs):
-        new_graph = graph.clone()
-        new_graph.__setitem__('x', graph.x[:, :num_node_attributes])
-        new_graphs.append(new_graph)
-    return new_graphs
 
 def split_data(graphs, train=None, test=None, shuffle=True, seed=None):
     y = torch.cat([graph.y for graph in graphs])

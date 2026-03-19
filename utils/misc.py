@@ -1,6 +1,5 @@
 import pandas as pd
 from datetime import datetime, timezone
-from torch_geometric.data import Batch
 from copy import deepcopy
 from typing import Union
 from collections import defaultdict
@@ -63,13 +62,14 @@ def unify_container_features(fused: pd.DataFrame, trace_csv: str, fill_value=0.0
 
 
 def collate_sequence(batch):
-    seq_len = len(batch[0])
+    # We enforce processing one sample at a time since client.py expects it
+    sample = batch[0]
+    seq_len = len(sample)
     batched_seq = []
     for t in range(seq_len):
-        graphs_t = [deepcopy(sample[t]) for sample in batch]
-        for g in graphs_t:
-            g.y = g.y.view(-1)  # normalize shape
-        batched_seq.append(Batch.from_data_list(graphs_t))
+        g_t = deepcopy(sample[t])
+        g_t.y = g_t.y.view(-1)  # normalize shape
+        batched_seq.append(g_t)
     return batched_seq
 
 

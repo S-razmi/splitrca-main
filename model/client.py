@@ -115,7 +115,7 @@ class RCAClient:
                                 continue  # node not present in this sample → skip
                             node_model = self.node_models[node_name]
                             node_opt = self.node_optimizers[node_name]
-                            node_idx = node_info[node_name][0][0]
+                            node_idx = node_info[node_name][0]
                             # Slice this node's features across the window
                             node_window = [g.x[node_idx] for g in input_window]  # list of [F]
                             node_target = target_graph.x[node_idx]               # [F]
@@ -277,7 +277,7 @@ class RCAClient:
                             node_recons.append(zero)
                             node_loss_raw.append(zero)
                             continue
-                        node_idx = node_info[node_name][0][0]
+                        node_idx = node_info[node_name][0]
                         node_window = [g.x[node_idx] for g in input_window]  # list of [F]
                         recon = node_model(node_window)
                         node_recons.append(recon)
@@ -498,7 +498,7 @@ class RCAClient:
                             "full_seq_input": input_arr,
                             "normalized_input": norm_input_arr,
                             "original_input": orig_input_arr,
-                            "run": sample[0]['run'],
+                            "run": sample[0].run,
                             "root_cause": root_cause,
                             "node_names": node_names,
                             "fault_type": fault_type,
@@ -546,7 +546,7 @@ class RCAClient:
                 d_val = detection_time - t_fault if (detected and detection_time and t_fault) else "-"
                 
                 detailed_rows.append([
-                    sample_idx, fault_type, sample[0]['run'], sample[0]['root_cause'],len(seq), current_sample_fault_steps_gt, det_status, d_val, 
+                    sample_idx, fault_type, sample[0].run, sample[0].root_cause,len(seq), current_sample_fault_steps_gt, det_status, d_val, 
                     f"{avg_sample_loss:.4f}", f"{s_ac1:.2f}", f"{s_ac3:.2f}", f"{s_ac5:.2f}"
                 ])
 

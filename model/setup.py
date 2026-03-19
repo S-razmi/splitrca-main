@@ -2,7 +2,6 @@ from pathlib import Path
 import warnings
 
 import torch
-from torch_geometric.data import DataLoader
 from torch.utils.data import DataLoader
 
 from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA, NodeGRUModel, GlobalGRUFedRCA, NodeXLSTMModel, GlobalXLSTMFedRCA, NodeTransformerModel, GlobalTransformerFedRCA
@@ -23,7 +22,7 @@ warnings.filterwarnings("ignore")
 def prepare_datasets(
     dataset,
     normalization_window_size,
-    batch_size=4,
+    batch_size=1,
     seed=None,
     train_ratio=0.3,
     use_logs=True,
@@ -92,7 +91,7 @@ def collect_all_nodes(train_loader):
             continue
         node_info = sample[0].get("node_info", {})
         for name, info in node_info.items():
-            if info[0][1] == 1:  # is_service_node flag
+            if info[1] == 1:  # is_service_node flag
                 all_nodes.add(name)
     return sorted(all_nodes)
 

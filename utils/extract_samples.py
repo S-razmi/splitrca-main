@@ -15,68 +15,75 @@ from utils.service_names import *
 from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
 
 def drain_logs(
-    exp_folder: Path,
+    run_folder: Path,
     save_root: Path,
 ):
     """
-    Run Drain parsing on all logs within a specific experiment folder (Dataset).
-    Resets TemplateExtractor for this dataset.
+    Run Drain parsing on a single run folder.
+    Each container (node) gets its own TemplateExtractor.
     Saves output to 'logts_1.csv'.
     """
-    print(f"\n=== Draining Logs for {exp_folder.name} ===")
+    # Helper to get processed output directory
+    out_dir = get_processed_path(run_folder, save_root)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Check inject time existence (optional, but good for validity)
+    inject_path = run_folder / "inject_time.txt"
+    if not inject_path.exists():
+        # print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
+        return
 
-    # save_dir = Path(save_root) / exp_phase / exp_folder.name
-    # The processed path structure in run_preprocess usually ends with the run name. 
-    # Here we are iterating over runs inside the exp_folder.
-    
-    # We want to save to: save_root / exp_phase / exp_folder.name / fault / run / logts_1.csv
-    # But get_processed_path usually handles the structure.
-    # Let's align with how run_preprocess expects it.
-    
-    fault_folders = [p for p in exp_folder.iterdir() if p.is_dir()]
-    template_miner = TemplateExtractor() # Reset per Dataset
-    
-    for fault_folder in tqdm(fault_folders, desc=f"{exp_folder.name} faults"):
-        for run_folder in sorted(fault_folder.iterdir()):
-            if not run_folder.is_dir():
-                continue
+    try:
+        logs_df = load_logs(dataset_name=run_folder)
+    except Exception as e:
+        print(f"⚠️ Failed to load logs in {run_folder}: {e}")
+        return
+
+    # Check TT or SS/OB using the parent paths
+    # The structure is: exp_name / fault_name / run_name
+    exp_folder = run_folder.parent.parent
+
+    try:
+        if "TT" in str(exp_folder):
+            logs_df["message_norm"] = logs_df["message"].map(
+                tt_normalizer
+            )
+        else:
+            logs_df["message_norm"] = logs_df["message"].map(
+                ss_ob_normalizer
+            )
             
-            # Construct processed output directory
-            # Structure: processed_dir / exp_phase / exp_name / fault_name / run_name
-            # helper get_processed_path(run_folder, save_root) does this.
-            out_dir = get_processed_path(run_folder, save_root)
-            out_dir.mkdir(parents=True, exist_ok=True)
+        logs_df["message_template"] = ""
+        logs_df["template_id"] = -1
+        
+        if "container_name" in logs_df.columns:
+            for container, group in logs_df.groupby("container_name"):
+                miner = TemplateExtractor()
+                templates = []
+                ids = []
+                for msg in group["message_norm"]:
+                    template, t_id = miner.extract_template(str(msg))
+                    templates.append(template)
+                    ids.append(t_id)
+                
+                logs_df.loc[group.index, "message_template"] = templates
+                logs_df.loc[group.index, "template_id"] = ids
+        else:
+            miner = TemplateExtractor()
+            templates = []
+            ids = []
+            for msg in logs_df["message_norm"]:
+                template, t_id = miner.extract_template(str(msg))
+                templates.append(template)
+                ids.append(t_id)
             
-            # Check inject time existence (optional, but good for validity)
-            inject_path = run_folder / "inject_time.txt"
-            if not inject_path.exists():
-                # print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
-                continue
+            logs_df["message_template"] = templates
+            logs_df["template_id"] = ids
 
-            try:
-                logs_df = load_logs(dataset_name=run_folder)
-            except Exception as e:
-                print(f"⚠️ Failed to load logs in {run_folder}: {e}")
-                continue
-
-            try:
-                if "TT" in str(exp_folder):
-                    logs_df["message_norm"] = logs_df["message"].map(
-                        tt_normalizer
-                    )
-                else:
-                    logs_df["message_norm"] = logs_df["message"].map(
-                        ss_ob_normalizer
-                    )
-                logs_df[["message_template", "template_id"]] = pd.DataFrame(
-                    logs_df["message_norm"].map(template_miner.extract_template).tolist(),
-                    index=logs_df.index
-                )
-                # Save as logts_1.csv
-                logs_df.to_csv(out_dir / "logts_1.csv")
-            except Exception as e:
-                print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
-                continue
+        # Save as logts_1.csv
+        logs_df.to_csv(out_dir / "logts_1.csv")
+    except Exception as e:
+        print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
 
 def extract_samples(
     fault_folder: Path,

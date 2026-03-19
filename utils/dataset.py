@@ -1,13 +1,43 @@
 import pickle
 import torch
-from torch_geometric.data import InMemoryDataset, Data
+from torch.utils.data import Dataset
+from dataclasses import dataclass
+from typing import Any
 from utils.extract_samples import extract_samples
 from utils.misc import get_original_path
 from pathlib import Path
 
-class SequenceDataset(InMemoryDataset):
+@dataclass
+class Data:
+    x: torch.Tensor
+    y: torch.Tensor
+    fault_type: str
+    root_cause: str
+    run: str
+    node_info: Any
+    feature_names: Any
+
+    def to(self, device):
+        self.x = self.x.to(device)
+        self.y = self.y.to(device)
+        return self
+
+    def clone(self):
+        return Data(
+            x=self.x.clone(),
+            y=self.y.clone(),
+            fault_type=self.fault_type,
+            root_cause=self.root_cause,
+            run=self.run,
+            node_info=self.node_info,
+            feature_names=self.feature_names
+        )
+
+    def get(self, key, default=None):
+        return getattr(self, key, default)
+
+class SequenceDataset(Dataset):
     def __init__(self, root, from_cache=False, input_freq="1min", exclude_features=None):
-        super().__init__(root)
         self.samples = []
         self.fault_ids = []
         self.run_ids = []
@@ -73,8 +103,8 @@ class SequenceDataset(InMemoryDataset):
                 self.run_ids.append(path.name)
         print(f"Loaded {len(self.samples)} sequences from {root}")
 
-    def len(self):
+    def __len__(self):
         return len(self.samples)
 
-    def get(self, idx):
+    def __getitem__(self, idx):
         return self.samples[idx]
