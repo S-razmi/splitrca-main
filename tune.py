@@ -15,7 +15,6 @@ python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
                --storage sqlite:///tune_results.db --study_name fedrca_tune
 """
 
-from google.auth import default
 import argparse
 import os
 import random
