@@ -49,16 +49,33 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         # ── optimisation ─────────────────────────────────────────────────
         lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
         local_epoch=trial.suggest_int("local_epoch", 1, 10),
+    )
+
+    baseline_samples = trial.suggest_int("baseline_samples", 1, 10)
+    
+    # constraint: window_size + normalization_window_size + baseline_samples < 25
+    # constraint: normalization_window_size > window_size
+    # => window_size + (window_size + 1) + baseline_samples <= 24
+    # => 2 * window_size <= 23 - baseline_samples
+    max_window_size = (23 - baseline_samples) // 2
+    window_size = trial.suggest_int("window_size", 3, max_window_size)
+    
+    min_norm_window = window_size + 1
+    max_norm_window = 24 - window_size - baseline_samples
+    normalization_window_size = trial.suggest_int("normalization_window_size", min_norm_window, max_norm_window)
+
+    params.update(dict(
         # ── data / windowing ─────────────────────────────────────────────
-        window_size=trial.suggest_int("window_size", 3, 15),
+        window_size=window_size,
+        normalization_window_size=normalization_window_size,
         batch_size=trial.suggest_categorical("batch_size", [1, 2, 4]),
         # ── evaluation / thresholding ────────────────────────────────────
         threshold_multiplier=trial.suggest_float("threshold_multiplier", 0.8, 3.0),
-        baseline_samples=trial.suggest_int("baseline_samples", 1, 10),
+        baseline_samples=baseline_samples,
         consecutive_anomaly_steps=trial.suggest_int("consecutive_anomaly_steps", 1, 5),
         rca_lookback=trial.suggest_int("rca_lookback", 0, 10),
         pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
-    )
+    ))
 
     # ── model-specific ────────────────────────────────────────────────────
     if model == "tcn":
@@ -119,8 +136,6 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
         input_freq=cli_args.input_freq,
         split_ratio=cli_args.split_ratio,
         repeat=None,
-        rca_lookback=hp.get("rca_lookback", 0),
-        pagerank_alpha=hp.get("pagerank_alpha", 0.85),
         save_weights=cli_args.save_weights,
         load_weights=cli_args.load_weights,
         # ── tuned ──────────────────────────────────────────────────────
@@ -132,7 +147,7 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
 def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
     """
     Optuna objective: run FedRCA with the suggested hyper-parameters and
-    return the (weighted) mean val AD-F1 across all clients and rounds.
+    return the average of the (weighted) mean val AD-F1 and RCA Avg@5 across all clients and rounds.
     Higher is better (direction='maximize').
     """
     hp = suggest_hyperparams(trial)
@@ -164,8 +179,9 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
     )
     os.makedirs(trial_out, exist_ok=True)
 
-    # Accumulate the final-round val F1 across all datasets
+    # Accumulate the final-round val metrics across all datasets
     all_f1: list[float] = []
+    all_rca: list[float] = []
     all_sizes: list[int] = []
 
     for dataset_dir in all_dirs:
@@ -182,7 +198,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
 
         try:
             splitedData = prepare_datasets(
-                dataset_dir=dataset_dir,
+                dataset=dataset_dir,
                 batch_size=args.batch_size,
                 seed=args.seed,
                 train_ratio=args.split_ratio,
@@ -192,7 +208,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                 from_cache=args.from_cache,
                 input_freq=args.input_freq,
                 exclude_features=exclude_features,
-                window_size=args.window_size,
+                normalization_window_size=args.normalization_window_size,
             )
         except Exception as exc:
             print(f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}")
@@ -212,7 +228,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                 clients, server,
                 args.num_rounds, args.local_epoch, args,
                 out_dir=trial_out,
-                dataset_name=dataset_dir.name,
+                dataset=dataset_dir.name,
             )
         except Exception as exc:
             print(f"[Trial {trial.number}] run_env failed: {exc}")
@@ -228,11 +244,9 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     rca_lookback=args.rca_lookback,
                     pagerank_alpha=args.pagerank_alpha if hasattr(args, "pagerank_alpha") else 0.85,
-                    log_file=os.path.join(trial_out, "eval_log.txt"),
-                    csv_file=os.path.join(trial_out, "eval_details.csv"),
-                    save_dir=trial_out,
                 )
                 all_f1.append(eval_res["ad_f1_score"])
+                all_rca.append(eval_res.get("rca_avg_5", 0.0))
                 all_sizes.append(max(client.train_size, 1))
             except Exception as exc:
                 print(f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}")
@@ -240,16 +254,20 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
     if not all_f1:
         raise optuna.exceptions.TrialPruned("All evaluations failed.")
 
-    # Weighted average F1 across all clients x datasets
+    # Weighted average F1 and RCA across all clients x datasets
     total = sum(all_sizes)
     weighted_f1 = sum(f * s for f, s in zip(all_f1, all_sizes)) / total
+    weighted_rca = sum(r * s for r, s in zip(all_rca, all_sizes)) / total
+    objective_value = (weighted_f1 + weighted_rca) / 2.0
 
     print(
         f"\n[Trial {trial.number}] "
         f"Weighted Val AD-F1 = {weighted_f1:.4f} | "
+        f"Weighted RCA Avg@5 = {weighted_rca:.4f} | "
+        f"Objective = {objective_value:.4f} | "
         f"Params: { {k: v for k, v in hp.items()} }"
     )
-    return weighted_f1
+    return objective_value
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -286,7 +304,7 @@ def parse_args():
     parser.add_argument("--use_traces", type=bool, default=True)
     parser.add_argument("--use_metrics",type=bool, default=True)
     parser.add_argument("--from_cache", type=bool, default=True)
-    parser.add_argument("--input_freq", type=str,  default="30s")
+    parser.add_argument("--input_freq", type=str,  default="15s")
     parser.add_argument("--split_ratio",type=float, default=0.2)
     parser.add_argument("--save_weights", action="store_true", help="Save the best weights based on validation F1.")
     parser.add_argument("--load_weights", type=str, default="", help="Path to weights file to load. If provided, skips training.")
@@ -305,7 +323,7 @@ if __name__ == "__main__":
 
     study = optuna.create_study(
         study_name=cli_args.study_name,
-        direction="maximize",   # maximise val AD-F1
+        direction="maximize",   # maximise objective (AD-F1 + RCA Avg@5) / 2.0
         sampler=sampler,
         storage=cli_args.storage,
         load_if_exists=True,    # safe to resume
@@ -323,7 +341,7 @@ if __name__ == "__main__":
     best = study.best_trial
     print("\n" + "=" * 70)
     print(f"Best trial  : #{best.number}")
-    print(f"Best Val F1 : {best.value:.4f}")
+    print(f"Best Objective : {best.value:.4f}")
     print("Best params :")
     for k, v in best.params.items():
         print(f"  {k:35s} = {v}")
@@ -335,7 +353,7 @@ if __name__ == "__main__":
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
         f.write(f"Best trial  : #{best.number}\n")
-        f.write(f"Best Val F1 : {best.value:.4f}\n\n")
+        f.write(f"Best Objective : {best.value:.4f}\n\n")
         f.write("Best hyperparameters:\n")
         for k, v in best.params.items():
             f.write(f"  {k} = {v}\n")
