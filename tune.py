@@ -320,6 +320,12 @@ def parse_args():
 if __name__ == "__main__":
     cli_args = parse_args()
 
+    if cli_args.storage is None:
+        opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
+        os.makedirs(opt_dir, exist_ok=True)
+        db_path = os.path.join(opt_dir, f"{cli_args.study_name}.db")
+        cli_args.storage = f"sqlite:///{db_path}"
+
     sampler = RandomSampler(seed=cli_args.seed)
 
     study = optuna.create_study(
@@ -349,8 +355,9 @@ if __name__ == "__main__":
     print("=" * 70)
 
     # ── Save best params to a text file ──────────────────────────────────
-    results_path = os.path.join(cli_args.outbase, "best_hyperparams.txt")
-    os.makedirs(cli_args.outbase, exist_ok=True)
+    opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
+    os.makedirs(opt_dir, exist_ok=True)
+    results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
         f.write(f"Best trial  : #{best.number}\n")
