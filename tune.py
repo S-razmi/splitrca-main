@@ -29,7 +29,6 @@ from optuna.samplers import RandomSampler
 
 # ── FedRCA internals ────────────────────────────────────────────────────────
 from model.setup import prepare_datasets, setup_devices
-from model.training import run_env
 
 warnings.filterwarnings("ignore")
 
@@ -173,11 +172,6 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
             f"No datasets found matching {args.data_group}"
         )
 
-    trial_out = os.path.join(
-        args.outbase, "optuna_trials", f"trial_{trial.number}"
-    )
-    os.makedirs(trial_out, exist_ok=True)
-
     # Accumulate the final-round val metrics across all datasets
     all_f1: list[float] = []
     all_rca: list[float] = []
@@ -196,7 +190,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
         ]
 
         try:
-            splitedData = prepare_datasets(
+            splited_data = prepare_datasets(
                 dataset=dataset_dir,
                 batch_size=args.batch_size,
                 seed=args.seed,
@@ -213,24 +207,32 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
             print(f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}")
             continue
 
-        if not splitedData:
+        if not splited_data:
             continue
 
         try:
-            clients, server, _ = setup_devices(splitedData, args)
+            clients, server, _ = setup_devices(splited_data, args)
         except Exception as exc:
             print(f"[Trial {trial.number}] setup_devices failed: {exc}")
             continue
 
         try:
-            run_env(
-                clients, server,
-                args.num_rounds, args.local_epoch, args,
-                out_dir=trial_out,
-                dataset=dataset_dir.name,
-            )
+            # Initial Sync
+            if args.enable_fl:
+                for client in clients:
+                    server.sync_to_client(client)
+
+            # Training Loop
+            for round_idx in range(1, args.num_rounds + 1):
+                for client in clients:
+                    client.local_train(args.local_epoch)
+                
+                if args.enable_fl:
+                    server.aggregate_weights(clients, weighted=True)
+                    for client in clients:
+                        server.sync_to_client(client)
         except Exception as exc:
-            print(f"[Trial {trial.number}] run_env failed: {exc}")
+            print(f"[Trial {trial.number}] training failed: {exc}")
             continue
 
         # Collect final-round F1 from each client
