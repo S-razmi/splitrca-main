@@ -38,8 +38,9 @@ warnings.filterwarnings("ignore")
 
 def suggest_hyperparams(trial: optuna.Trial) -> dict:
     """Return a dict of hyperparameters sampled by Optuna."""
-    model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
-
+    #model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
+    # model = trial.suggest_categorical("model", ["xlstm"])
+    model = "xlstm"
     params = dict(
         # ── architecture ──────────────────────────────────────────────────
         model=model,
@@ -283,7 +284,7 @@ def parse_args():
     # ── Optuna settings ───────────────────────────────────────────────────
     parser.add_argument("--n_trials",   type=int,  default=5,
                         help="Number of Optuna trials to run.")
-    parser.add_argument("--n_jobs",     type=int,  default=1,
+    parser.add_argument("--n_jobs",     type=int,  default=4,
                         help="Parallel workers (requires --storage for >1).")
     parser.add_argument("--study_name", type=str,  default="fedrca_tune",
                         help="Name of the Optuna study.")
