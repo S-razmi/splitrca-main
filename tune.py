@@ -15,6 +15,7 @@ python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
                --storage sqlite:///tune_results.db --study_name fedrca_tune
 """
 
+from threading import local
 import argparse
 import os
 import random
@@ -46,8 +47,10 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         model=model,
         hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64]),
         # ── optimisation ─────────────────────────────────────────────────
-        lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
-        local_epoch=trial.suggest_int("local_epoch", 1, 10),
+        # lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
+        lr=1e-3,
+        # local_epoch=trial.suggest_int("local_epoch", 1, 10),
+        local_epoch = 1,
     )
 
     baseline_samples = trial.suggest_int("baseline_samples", 1, 10)
@@ -67,12 +70,13 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         # ── data / windowing ─────────────────────────────────────────────
         window_size=window_size,
         normalization_window_size=normalization_window_size,
-        batch_size=trial.suggest_categorical("batch_size", [1, 2, 4]),
+        # batch_size=trial.suggest_categorical("batch_size", [1, 2, 4]),
+        batch_size=1,
         # ── evaluation / thresholding ────────────────────────────────────
         threshold_multiplier=trial.suggest_float("threshold_multiplier", 0.8, 3.0),
         baseline_samples=baseline_samples,
         consecutive_anomaly_steps=trial.suggest_int("consecutive_anomaly_steps", 1, 5),
-        rca_lookback=trial.suggest_int("rca_lookback", 0, 10),
+        rca_lookback=trial.suggest_int("rca_lookback", 0, 5),
         pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
     ))
 
@@ -97,8 +101,10 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         )
     elif model == "xlstm":
         params.update(
-            xlstm_layers=trial.suggest_int("xlstm_layers", 1, 4),
-            xlstm_dropout=trial.suggest_float("xlstm_dropout", 0.0, 0.5),
+            # xlstm_layers=trial.suggest_int("xlstm_layers", 1, 4),
+            # xlstm_dropout=trial.suggest_float("xlstm_dropout", 0.0, 0.5),
+            xlstm_layers=1,
+            xlstm_dropout=.1,
         )
     elif model == "transformer":
         params.update(
@@ -284,7 +290,7 @@ def parse_args():
     # ── Optuna settings ───────────────────────────────────────────────────
     parser.add_argument("--n_trials",   type=int,  default=5,
                         help="Number of Optuna trials to run.")
-    parser.add_argument("--n_jobs",     type=int,  default=4,
+    parser.add_argument("--n_jobs",     type=int,  default=1,
                         help="Parallel workers (requires --storage for >1).")
     parser.add_argument("--study_name", type=str,  default="fedrca_tune",
                         help="Name of the Optuna study.")
