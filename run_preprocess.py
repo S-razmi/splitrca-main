@@ -78,19 +78,19 @@ def main(args):
         print("\n" + "="*40)
         print("          PHASE 1: DRAIN LOGS")
         print("="*40)
-        # Drain operates at Dataset level (experiment_name)
-        drain_tasks = [(d, args.processed_dir) for d in dataset_names if not ("RE1" in str(d) or not d.is_dir())]
+        # Drain operates at Run level
+        drain_tasks = [(run, args.processed_dir) for run, _ in tasks]
         
         if drain_tasks:
-            print(f"🚀 Found {len(drain_tasks)} datasets to drain.")
+            print(f"🚀 Found {len(drain_tasks)} runs to drain.")
             if args.num_workers > 1:
                 with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
-                     list(tqdm(executor.map(drain_worker, drain_tasks), total=len(drain_tasks), desc="Draining Datasets"))
+                     list(tqdm(executor.map(drain_worker, drain_tasks), total=len(drain_tasks), desc="Draining Runs"))
             else:
-                 for t in tqdm(drain_tasks, desc="Draining Datasets"):
+                 for t in tqdm(drain_tasks, desc="Draining Runs"):
                      drain_worker(t)
         else:
-            print("No datasets found to drain.")
+            print("No runs found to drain.")
             
     # --- PHASE 2: EXTRACTION ---
     if args.mode in ["full","extract"]:
@@ -119,7 +119,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=os.cpu_count(), help="Number of workers for parallel processing.")
+    parser.add_argument("--num_workers", type=int, default=4, help="Number of workers for parallel processing.")
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -143,14 +143,14 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-SS","RE3-SS"],
+        default=["RE2-TT"],
     )
     parser.add_argument( # Add --drain flag
         "--mode",
         type=str,
         choices=["full", "drain", "extract"],
         help="Execution mode: 'drain' (log parsing), 'extract' (feature extraction), or 'full' (both).",
-        default="extract",
+        default="full",
     )
     parser.add_argument(
         "--load_from_cache",
