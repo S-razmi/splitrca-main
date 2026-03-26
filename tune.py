@@ -166,25 +166,19 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
         torch.cuda.manual_seed(args.seed)
 
     processed_root = Path(args.processed_dir)
-    all_dirs = [
+    dirs = [
         tb
         for phase in sorted(processed_root.iterdir()) if phase.is_dir()
         for tb in sorted(phase.iterdir())          if tb.is_dir()
     ]
-    if args.data_group != ["all"]:
-        all_dirs = [d for d in all_dirs if d.name in args.data_group]
+    dirs = [d for d in dirs if d.name in args.data_group]
 
-    if not all_dirs:
+    if not dirs:
         raise optuna.exceptions.TrialPruned(
             f"No datasets found matching {args.data_group}"
         )
 
-    # Accumulate the final-round val metrics across all datasets
-    all_f1: list[float] = []
-    all_rca: list[float] = []
-    all_sizes: list[int] = []
-
-    for dataset_dir in all_dirs:
+    for dataset_dir in dirs:
         exclude_features = [
             "trace-in-edge-cv",
             "trace-out-edge-reqcount",
@@ -243,35 +237,28 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
             continue
 
         # Collect final-round F1 from each client
-        for client in clients:
-            try:
-                eval_res = client.evaluate(
-                    loader_name="val",
-                    baseline_samples=args.baseline_samples,
-                    threshold_multiplier=args.threshold_multiplier,
-                    consecutive_anomaly_steps=args.consecutive_anomaly_steps,
-                    rca_lookback=args.rca_lookback,
-                    pagerank_alpha=args.pagerank_alpha if hasattr(args, "pagerank_alpha") else 0.85,
-                )
-                all_f1.append(eval_res["ad_f1_score"])
-                all_rca.append(eval_res.get("rca_avg_5", 0.0))
-                all_sizes.append(max(client.train_size, 1))
-            except Exception as exc:
-                print(f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}")
+        try:
+            eval_res = client.evaluate(
+                loader_name="val",
+                baseline_samples=args.baseline_samples,
+                threshold_multiplier=args.threshold_multiplier,
+                consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                rca_lookback=args.rca_lookback,
+                pagerank_alpha=args.pagerank_alpha,
+            )
+            ad_f1 = eval_res["ad_f1_score"]
+            rca_avg5 = eval_res['rca_acc'][-1]
+        except Exception as exc:
+            print(f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}")
 
-    if not all_f1:
-        raise optuna.exceptions.TrialPruned("All evaluations failed.")
-
-    # Weighted average F1 and RCA across all clients x datasets
-    total = sum(all_sizes)
-    weighted_f1 = sum(f * s for f, s in zip(all_f1, all_sizes)) / total
-    weighted_rca = sum(r * s for r, s in zip(all_rca, all_sizes)) / total
-    objective_value = (weighted_f1 + weighted_rca) / 2.0
+    # if not all_f1:
+    #     raise optuna.exceptions.TrialPruned("All evaluations failed.")
+    objective_value = (ad_f1 + rca_avg5) / 2.0
 
     print(
         f"\n[Trial {trial.number}] "
-        f"Weighted Val AD-F1 = {weighted_f1:.4f} | "
-        f"Weighted RCA Avg@5 = {weighted_rca:.4f} | "
+        f"Weighted Val AD-F1 = {ad_f1:.4f} | "
+        f"Weighted RCA Avg@5 = {rca_avg5:.4f} | "
         f"Objective = {objective_value:.4f} | "
         f"Params: { {k: v for k, v in hp.items()} }"
     )
@@ -300,7 +287,7 @@ def parse_args():
                         help="Stop after this many seconds (wall clock).")
 
     # ── Fixed experiment settings (not tuned) ─────────────────────────────
-    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-OB"],
+    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-SS"],
                         help="Dataset group(s) to use, e.g. RE2-TT RE3-SS")
     parser.add_argument("--processed_dir", type=str, default="processed_data")
     parser.add_argument("--outbase",    type=str, default="outputs")
