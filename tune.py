@@ -15,7 +15,6 @@ python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
                --storage sqlite:///tune_results.db --study_name fedrca_tune
 """
 
-from threading import local
 import argparse
 import os
 import random
@@ -45,7 +44,8 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
     params = dict(
         # ── architecture ──────────────────────────────────────────────────
         model=model,
-        hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64]),
+        # hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64]),
+        hidden=16,
         # ── optimisation ─────────────────────────────────────────────────
         # lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
         lr=1e-3,
@@ -59,11 +59,11 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
     # constraint: normalization_window_size > window_size
     # => window_size + (window_size + 1) + baseline_samples <= 24
     # => 2 * window_size <= 23 - baseline_samples
-    max_window_size = (23 - baseline_samples) // 2
+    max_window_size = (39 - baseline_samples) // 2
     window_size = trial.suggest_int("window_size", 3, max_window_size)
     
     min_norm_window = window_size + 1
-    max_norm_window = 24 - window_size - baseline_samples
+    max_norm_window = 40 - window_size - baseline_samples
     normalization_window_size = trial.suggest_int("normalization_window_size", min_norm_window, max_norm_window)
 
     params.update(dict(
@@ -314,7 +314,7 @@ if __name__ == "__main__":
         opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
         os.makedirs(opt_dir, exist_ok=True)
         db_path = os.path.join(opt_dir, f"{cli_args.study_name}.db")
-        cli_args.storage = f"sqlite:///{db_path}"
+        cli_args.storage = f"sqlite:///{db_path}" 
 
     sampler = RandomSampler(seed=cli_args.seed)
 
