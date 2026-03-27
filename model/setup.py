@@ -128,31 +128,31 @@ def setup_devices(splited_data, args):
                 m = NodeTCNModel(
                     num_node_features,
                     hidden_dim=args.hidden,
-                    num_levels=getattr(args, "tcn_levels", 3),
-                    kernel_size=getattr(args, "tcn_kernel", 3),
-                    dropout=getattr(args, "tcn_dropout", 0.1),
+                    num_levels=args.tcn_levels,
+                    kernel_size=args.tcn_kernel,
+                    dropout=args.tcn_dropout,
                 )
             elif args.model == "gru":
                 m = NodeGRUModel(
                     num_node_features,
                     hidden_dim=args.hidden,
-                    num_layers=getattr(args, "gru_layers", 1),
-                    dropout=getattr(args, "gru_dropout", 0.1),
+                    num_layers=args.gru_layers,
+                    dropout=args.gru_dropout,
                 )
             elif args.model == "xlstm":
                 m = NodeXLSTMModel(
                     num_node_features,
                     hidden_dim=args.hidden,
-                    num_layers=getattr(args, "xlstm_layers", 1),
-                    dropout=getattr(args, "xlstm_dropout", 0.1),
+                    num_layers=args.xlstm_layers,
+                    dropout=args.xlstm_dropout,
                 )
             elif args.model == "transformer":
                 m = NodeTransformerModel(
                     num_node_features,
                     hidden_dim=args.hidden,
-                    num_layers=getattr(args, "transformer_layers", 1),
-                    nhead=getattr(args, "transformer_nhead", 4),
-                    dropout=getattr(args, "transformer_dropout", 0.1),
+                    num_layers=args.transformer_layers,
+                    nhead=args.transformer_nhead,
+                    dropout=args.transformer_dropout,
                 )
             else:
                 m = NodeLocalModel(num_node_features, args.hidden)
@@ -178,31 +178,31 @@ def setup_devices(splited_data, args):
         smodel = GlobalTCNFedRCA(
             num_node_features,
             hidden_dim=args.hidden,
-            num_levels=getattr(args, "tcn_levels", 3),
-            kernel_size=getattr(args, "tcn_kernel", 3),
-            dropout=getattr(args, "tcn_dropout", 0.1),
+            num_levels=args.tcn_levels,
+            kernel_size=args.tcn_kernel,
+            dropout=args.tcn_dropout,
         )
     elif args.model == "gru":
         smodel = GlobalGRUFedRCA(
             num_node_features,
             hidden_dim=args.hidden,
-            num_layers=getattr(args, "gru_layers", 1),
-            dropout=getattr(args, "gru_dropout", 0.1),
+            num_layers=args.gru_layers,
+            dropout=args.gru_dropout,
         )
     elif args.model == "xlstm":
         smodel = GlobalXLSTMFedRCA(
             num_node_features,
             hidden_dim=args.hidden,
-            num_layers=getattr(args, "xlstm_layers", 1),
-            dropout=getattr(args, "xlstm_dropout", 0.1),
+            num_layers=args.xlstm_layers,
+            dropout=args.xlstm_dropout,
         )
     elif args.model == "transformer":
         smodel = GlobalTransformerFedRCA(
             num_node_features,
             hidden_dim=args.hidden,
-            num_layers=getattr(args, "transformer_layers", 1),
-            nhead=getattr(args, "transformer_nhead", 4),
-            dropout=getattr(args, "transformer_dropout", 0.1),
+            num_layers=args.transformer_layers,
+            nhead=args.transformer_nhead,
+            dropout=args.transformer_dropout,
         )
     else:
         smodel = GlobalFedRCA(num_node_features, args.hidden)
