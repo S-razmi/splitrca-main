@@ -53,7 +53,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         local_epoch = 1,
     )
 
-    baseline_samples = trial.suggest_int("baseline_samples", 1, 10)
+    baseline_samples = trial.suggest_int("baseline_samples", 3, 10)
     
     # constraint: window_size + normalization_window_size + baseline_samples < 25
     # constraint: normalization_window_size > window_size
