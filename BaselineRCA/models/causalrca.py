@@ -377,12 +377,28 @@ def causalrca(data, inject_time=None, dataset=None, with_bg=False, **kwargs):
         data = data.fillna(0)
 
     else:
-        data = data.drop("time", axis=1)
-        data = preprocess(
-            data=data,
+        normal_metric = data[data["time"] < inject_time]
+        anomal_metric = data[data["time"] >= inject_time]
+        normal_metric = preprocess(
+            data=normal_metric,
             dataset=dataset,
             dk_select_useful=kwargs.get("dk_select_useful", False),
         )
+        anomal_metric = preprocess(
+            data=anomal_metric,
+            dataset=dataset,
+            dk_select_useful=kwargs.get("dk_select_useful", False),
+        )
+        intersect = [x for x in normal_metric.columns if x in anomal_metric.columns]
+        normal_metric = normal_metric[intersect]
+        anomal_metric = anomal_metric[intersect]
+        metric = pd.concat([normal_metric, anomal_metric], axis=0, ignore_index=True)
+        data = metric
+        # data = preprocess(
+        #     data=data,
+        #     dataset=dataset,
+        #     dk_select_useful=kwargs.get("dk_select_useful", False),
+        # )
 
     data /= data.max()
 

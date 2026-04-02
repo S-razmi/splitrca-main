@@ -7,6 +7,7 @@ from torch.utils.data import Subset
 import torch
 from pathlib import Path
 
+
 def extract_service_name(feature_name: str):
     """
     Extracts the service (node) name from RCAEval metric columns.
@@ -73,6 +74,88 @@ def collate_sequence(batch):
     return batched_seq
 
 
+_BASELINE_NON_METRIC_PREFIXES = (
+    "log_volume",
+    "template_entropy",
+    "num_templates",
+    "trace",
+)
+
+
+def _is_baseline_metric_feature(name: str) -> bool:
+    for prefix in _BASELINE_NON_METRIC_PREFIXES:
+        if name == prefix or name.startswith(prefix):
+            return False
+    return True
+
+
+def _convert_mem_features_to_mb(x: torch.Tensor, feature_names):
+    mem_indices = [
+        i
+        for i, name in enumerate(feature_names)
+        if name == "mem" or str(name).endswith("_mem")
+    ]
+    if mem_indices:
+        x = x.clone()
+        x[:, mem_indices] = x[:, mem_indices] / 1e6
+    return x
+
+
+def _preprocess_sequence_like_baseline(item, clamp=10.0):
+    if not item:
+        return []
+
+    feature_names = list(item[0].feature_names)
+    metric_feature_indices = [
+        i
+        for i, name in enumerate(feature_names)
+        # if _is_baseline_metric_feature(name)
+    ]
+    if not metric_feature_indices:
+        return []
+
+    kept_feature_names = [feature_names[i] for i in metric_feature_indices]
+
+    ordered_nodes = sorted(
+        item[0].node_info.items(),
+        key=lambda node_and_info: node_and_info[1][0],
+    )
+    service_nodes = [
+        (name, int(info[0])) for name, info in ordered_nodes if float(info[1]) == 1.0
+    ]
+    if not service_nodes:
+        return []
+
+    service_names = [name for name, _ in service_nodes]
+    service_indices = [idx for _, idx in service_nodes]
+    new_node_info = {name: [new_idx, 1.0] for new_idx, name in enumerate(service_names)}
+
+    processed_item = []
+    for graph in item:
+        new_graph = graph.clone()
+        x = graph.x[service_indices][:, metric_feature_indices]
+        x = _convert_mem_features_to_mb(x, kept_feature_names)
+
+        new_graph.x_orig = x.clone()
+        new_graph.x = x
+        new_graph.feature_names = kept_feature_names
+        new_graph.node_info = new_node_info
+        processed_item.append(new_graph)
+
+    normal_graphs = [g.x_orig for g in processed_item if g.y.item() == 0]
+    if not normal_graphs:
+        normal_graphs = [g.x_orig for g in processed_item]
+
+    normal_stack = torch.stack(normal_graphs, dim=0)
+    mean = normal_stack.mean(dim=0)
+    std = normal_stack.std(dim=0).clamp_min(1e-5)
+
+    for graph in processed_item:
+        graph.x = ((graph.x_orig - mean) / std).clamp(-clamp, clamp)
+
+    return processed_item
+
+
 def auto_convert_timestamp(timestamp: Union[str, float, int]):
     """
     Automatically detect the timestamp unit and convert to UTC datetime.
@@ -132,6 +215,7 @@ def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
     Fault types with exactly 1 sample  → train only.
     """
     import random
+
     rng = random.Random(seed)
 
     # Group sample indices by fault type
@@ -148,12 +232,12 @@ def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
 
         if n >= 3:
             n_train = max(1, round(n * train_ratio))
-            n_test  = max(1, (n - n_train) // 2)
-            n_val   = n - n_train - n_test
+            n_test = max(1, (n - n_train) // 2)
+            n_val = n - n_train - n_test
 
             train_idx.extend(shuffled[:n_train])
-            test_idx.extend(shuffled[n_train:n_train + n_test])
-            val_idx.extend(shuffled[n_train + n_test:])
+            test_idx.extend(shuffled[n_train : n_train + n_test])
+            val_idx.extend(shuffled[n_train + n_test :])
         elif n == 2:
             train_idx.append(shuffled[0])
             test_idx.append(shuffled[1])
@@ -172,8 +256,10 @@ def get_fault_grouped_splits(ds, seed=42, train_ratio=None, min_train_size=5):
         Subset(ds, test_idx),
     )
 
+
 def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
     import random
+
     rng = random.Random(seed)
 
     def _fault_type(fault_id: str) -> str:
@@ -185,7 +271,7 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
 
     all_experiments = list(exp_to_indices.keys())
     total_exps = len(all_experiments)
-    val_ratio = (1-train_ratio)/2
+    val_ratio = (1 - train_ratio) / 2
     target_train_count = round(total_exps * train_ratio)
     target_val_count = round(total_exps * val_ratio)
     target_test_count = total_exps - target_train_count - target_val_count
@@ -206,7 +292,9 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
             train_exps.append(exp)
             remaining_exps[ft].remove(exp)
         else:
-            available_ftypes = [ft for ft, exps in remaining_exps.items() if len(exps) > 0]
+            available_ftypes = [
+                ft for ft, exps in remaining_exps.items() if len(exps) > 0
+            ]
             if not available_ftypes:
                 break
             ft = rng.choice(available_ftypes)
@@ -230,16 +318,16 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
 
     for exp in leftovers:
         defns = [
-            ('train', target_train_count - len(train_exps)),
-            ('val', target_val_count - len(val_exps)),
-            ('test', target_test_count - len(test_exps))
+            ("train", target_train_count - len(train_exps)),
+            ("val", target_val_count - len(val_exps)),
+            ("test", target_test_count - len(test_exps)),
         ]
         defns.sort(key=lambda x: x[1], reverse=True)
         best_split = defns[0][0]
 
-        if best_split == 'train':
+        if best_split == "train":
             train_exps.append(exp)
-        elif best_split == 'val':
+        elif best_split == "val":
             val_exps.append(exp)
         else:
             test_exps.append(exp)
@@ -264,8 +352,10 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
         Subset(ds, test_idx),
     )
 
+
 def get_fault_type_splits_old(ds, seed=42, train_ratio=0.6, min_train_size=5):
     import random
+
     rng = random.Random(seed)
 
     # ------------------------------------------------------------------
@@ -307,7 +397,7 @@ def get_fault_type_splits_old(ds, seed=42, train_ratio=0.6, min_train_size=5):
             test_idx.extend(exp_to_indices[shuffled_exps[1]])
         else:
             # n >= 3: reserve 1 for val, 1 for test, rest split for train
-            val_exp  = shuffled_exps[0]
+            val_exp = shuffled_exps[0]
             test_exp = shuffled_exps[1]
             remaining = shuffled_exps[2:]
 
@@ -341,7 +431,9 @@ def get_fault_type_splits_old(ds, seed=42, train_ratio=0.6, min_train_size=5):
     )
 
 
-def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size):
+def normalize_dataset(
+    train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size
+):
     def func(ds):
         norm_ds = []
 
@@ -350,7 +442,7 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
 
             for start_index in range(len(item) - window_size):
 
-                window_graphs = item[start_index:start_index + window_size]
+                window_graphs = item[start_index : start_index + window_size]
 
                 x_window = torch.stack([g.x for g in window_graphs], dim=0)
 
@@ -359,7 +451,7 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
 
                 graph = item[start_index + window_size].clone()
 
-                graph.x_orig = graph.x.clone()   # save original before normalising
+                graph.x_orig = graph.x.clone()  # save original before normalising
                 graph.x = (graph.x - mean) / std
                 graph.x = graph.x.clamp(-10, 10)
 
@@ -371,14 +463,38 @@ def normalize_dataset(train_ds, val_ds, test_ds, use_logs, use_traces, use_metri
 
     return func(train_ds), func(val_ds), func(test_ds)
 
+
+def preprocess_dataset_like_baseline(
+    train_ds,
+    val_ds,
+    test_ds,
+    use_logs,
+    use_traces,
+    use_metrics,
+    window_size=None,
+):
+    """
+    Build per-sequence tensors that match the baseline metric preprocessing:
+    keep only service nodes and metric features, convert memory to MB, and
+    normalise each sample with statistics from its pre-injection segment.
+    """
+
+    def func(ds):
+        processed_ds = []
+        for item in ds:
+            processed_ds.append(_preprocess_sequence_like_baseline(item))
+        return processed_ds
+
+    return func(train_ds), func(val_ds), func(test_ds)
+
+
 def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
     features = []
+
     def func(ds):
         norm_ds = []
         for item in ds:
-            normal_samples = [
-            g.x for g in item if g.y.item() == 0
-        ]
+            normal_samples = [g.x for g in item if g.y.item() == 0]
             features.extend(normal_samples)
             mean = torch.cat(features, dim=0).mean(dim=0)
             std = torch.cat(features, dim=0).std(dim=0)
@@ -391,10 +507,12 @@ def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_m
                 normalized_item.append(new_graph)
             norm_ds.append(normalized_item)
         return norm_ds
+
     norm_train_ds = func(train_ds)
     norm_val_ds = func(val_ds)
     norm_test_ds = func(test_ds)
     return norm_train_ds, norm_val_ds, norm_test_ds
+
 
 def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
     features = []
@@ -439,10 +557,12 @@ def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_m
     return norm_train_ds, norm_val_ds, norm_test_ds
 
 
-def get_processed_path(original_path: Union[str, Path], processed_root: Union[str, Path]):
+def get_processed_path(
+    original_path: Union[str, Path], processed_root: Union[str, Path]
+):
     """
     Finds the equivalent folder of the original data folder in the processed_data folder.
-    
+
     Example:
     data/RE2-TT/fault_type/run_id -> processed_data/RE2/RE2-TT/fault_type/run_id
     """
@@ -452,31 +572,33 @@ def get_processed_path(original_path: Union[str, Path], processed_root: Union[st
     # The experiment folder is expected to be in the format PHASE-SYSTEM (e.g., RE2-TT)
     # We need to find which part of the path is the experiment folder.
     # We'll search backwards from the run folder.
-    
+
     parts = original_path.parts
     exp_idx = -1
     for i, part in enumerate(parts):
         if "-" in part and any(p in part for p in ["RE", "SS"]):
             exp_idx = i
             break
-            
+
     if exp_idx == -1:
         # Fallback to simple relative path if structure is unexpected
         return processed_root / original_path.name
 
     experiment_name = parts[exp_idx]
     phase = experiment_name.split("-")[0]
-    
+
     # Path from experiment folder onwards
     sub_path = Path(*parts[exp_idx:])
-    
+
     return processed_root / phase / sub_path
 
 
-def get_original_path(processed_path: Union[str, Path], original_root: Union[str, Path]):
+def get_original_path(
+    processed_path: Union[str, Path], original_root: Union[str, Path]
+):
     """
     Finds the equivalent folder of the processed data folder in the original data folder.
-    
+
     Example:
     processed_data/RE2/RE2-TT/fault_type/run_id -> data/RE2-TT/fault_type/run_id
     """
@@ -497,7 +619,13 @@ def get_original_path(processed_path: Union[str, Path], original_root: Union[str
     return original_root / sub_path
 
 
-def write_report_nan(save_folder: Path, fault_folder: Path, nan_metrics: dict, nan_trace: dict, nan_fused: dict):
+def write_report_nan(
+    save_folder: Path,
+    fault_folder: Path,
+    nan_metrics: dict,
+    nan_trace: dict,
+    nan_fused: dict,
+):
     """
     Write a human-readable NaN report to ``save_folder/nan_report.txt``.
     Reports NaN counts per column for metrics, traces, and the fused DataFrame,
@@ -512,7 +640,7 @@ def write_report_nan(save_folder: Path, fault_folder: Path, nan_metrics: dict, n
         label = stats.get("label", "unknown")
         shape = stats.get("shape", ("?", "?"))
         total = stats.get("total_nans", 0)
-        cols  = stats.get("cols_with_nans", {})
+        cols = stats.get("cols_with_nans", {})
         lines.append(f"[{label}]")
         lines.append(f"  Shape : {shape[0]} rows × {shape[1]} cols")
         lines.append(f"  Total NaNs : {total}")
@@ -528,8 +656,8 @@ def write_report_nan(save_folder: Path, fault_folder: Path, nan_metrics: dict, n
         f.write(f"NaN Report — {fault_folder}\n")
         f.write("=" * 70 + "\n\n")
         f.write(_fmt_section(nan_metrics) + "\n\n")
-        f.write(_fmt_section(nan_trace)   + "\n\n")
-        f.write(_fmt_section(nan_fused)   + "\n")
+        f.write(_fmt_section(nan_trace) + "\n\n")
+        f.write(_fmt_section(nan_fused) + "\n")
 
 
 def get_split_report(train_ds, val_ds, test_ds, original_ds) -> str:
@@ -555,8 +683,8 @@ def get_split_report(train_ds, val_ds, test_ds, original_ds) -> str:
 
     split_info = {
         "train": getattr(train_ds, "indices", []),
-        "val"  : getattr(val_ds,   "indices", []),
-        "test" : getattr(test_ds,  "indices", []),
+        "val": getattr(val_ds, "indices", []),
+        "test": getattr(test_ds, "indices", []),
     }
 
     for split_name, indices in split_info.items():
@@ -570,9 +698,7 @@ def get_split_report(train_ds, val_ds, test_ds, original_ds) -> str:
                 else "n/a"
             )
             run_id = (
-                original_ds.run_ids[idx]
-                if idx < len(original_ds.run_ids)
-                else "n/a"
+                original_ds.run_ids[idx] if idx < len(original_ds.run_ids) else "n/a"
             )
             lines.append(f"  {rank:<5}  {fault_id:<45}  {run_id}")
 
