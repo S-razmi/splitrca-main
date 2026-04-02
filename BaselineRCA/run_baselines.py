@@ -547,7 +547,9 @@ def run_sample(
             logger.warning(f"  -> microcause FAILED:\n{traceback.format_exc()}")
     if "causalrca" in models_to_run:
         try:
-            results = causalrca(data=metric_df, inject_time=inject_time, dataset=dataset_name)
+            results = causalrca(
+                data=metric_df, inject_time=inject_time, dataset=dataset_name
+            )
             ranks = aggregate_nodes(results["ranks"])
             ac1 = 1 if root_cause in ranks[:1] else 0
             ac3 = 1 if root_cause in ranks[:3] else 0
@@ -640,54 +642,76 @@ def save_results(all_rows: list, out_dir: Path, dataset_names: list, logger):
 
     for model_name in detailed["Model"].unique():
         sub = detailed[detailed["Model"] == model_name]
-        
+
         # Overall table format matched to training.py
         overall_table = PrettyTable()
         overall_table.field_names = [
-            "Model", "Samples", "Anomaly F1", "Precision", "Recall", 
-            "AC@1", "AC@3", "AC@5", "Avg@5"
+            "Model",
+            "Samples",
+            "Anomaly F1",
+            "Precision",
+            "Recall",
+            "AC@1",
+            "AC@3",
+            "AC@5",
+            "Avg@5",
         ]
         ac1_m = sub["AC@1"].mean()
         ac3_m = sub["AC@3"].mean()
         ac5_m = sub["AC@5"].mean()
         avg5_m = sub["Avg@5"].mean()
-        
-        overall_table.add_row([
-            model_name.upper(),
-            len(sub),
-            "-", "-", "-", # Baselines don't do AD
-            f"{ac1_m:.4f}",
-            f"{ac3_m:.4f}",
-            f"{ac5_m:.4f}",
-            f"{avg5_m:.4f}"
-        ])
-        
+
+        overall_table.add_row(
+            [
+                model_name.upper(),
+                len(sub),
+                "-",
+                "-",
+                "-",  # Baselines don't do AD
+                f"{ac1_m:.4f}",
+                f"{ac3_m:.4f}",
+                f"{ac5_m:.4f}",
+                f"{avg5_m:.4f}",
+            ]
+        )
+
         print(overall_table)
 
         # Per-fault type table
         fault_table = PrettyTable()
         fault_table.field_names = [
-            "Fault Type", "Samples", "Anomaly F1", "Precision", "Recall", 
-            "AC@1", "AC@3", "AC@5", "Avg@5"
+            "Fault Type",
+            "Samples",
+            "Anomaly F1",
+            "Precision",
+            "Recall",
+            "AC@1",
+            "AC@3",
+            "AC@5",
+            "Avg@5",
         ]
-        
+
         for ftype in sub["Fault Type"].unique():
             f_sub = sub[sub["Fault Type"] == ftype]
             ac1_fm = f_sub["AC@1"].mean()
             ac3_fm = f_sub["AC@3"].mean()
             ac5_fm = f_sub["AC@5"].mean()
             avg5_fm = f_sub["Avg@5"].mean()
-            
-            fault_table.add_row([
-                ftype,
-                len(f_sub),
-                "-", "-", "-", # No AD metrics per fault type either
-                f"{ac1_fm:.4f}",
-                f"{ac3_fm:.4f}",
-                f"{ac5_fm:.4f}",
-                f"{avg5_fm:.4f}"
-            ])
-            
+
+            fault_table.add_row(
+                [
+                    ftype,
+                    len(f_sub),
+                    "-",
+                    "-",
+                    "-",  # No AD metrics per fault type either
+                    f"{ac1_fm:.4f}",
+                    f"{ac3_fm:.4f}",
+                    f"{ac5_fm:.4f}",
+                    f"{avg5_fm:.4f}",
+                ]
+            )
+
         print(f"\n[Per-Fault Results - {model_name.upper()}]")
         print(fault_table)
         print("-" * 75 + "\n")
@@ -757,7 +781,6 @@ def main():
         "--models",
         nargs="+",
         default=["causalrca"],
-        choices=["baro", "circa", "pdiagnose"],
         help="Models to run (default: baro circa pdiagnose)",
     )
     args = parser.parse_args()
