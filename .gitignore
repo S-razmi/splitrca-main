@@ -9,6 +9,7 @@ temp/*
 *.bin
 *.zip
 .agent
+.codex
 
 checkpoints/*
 processed_data/*
