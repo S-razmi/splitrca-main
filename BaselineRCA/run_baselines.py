@@ -46,9 +46,6 @@ import numpy as np
 import pandas as pd
 
 
-import sys, os
-
-sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 # Suppress causallearn and sklearn warnings globally
 warnings.filterwarnings("ignore")
 os.environ.setdefault("PYTHONWARNINGS", "ignore")
@@ -57,9 +54,21 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore")
 # Works whether invoked from repo root (python BaselineRCA/run_baselines.py)
 # or from inside BaselineRCA/ (python run_baselines.py)
 _HERE = Path(__file__).resolve().parent  # .../BaselineRCA/
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
+_ROOT = _HERE.parent  # .../fedrca/
+# Insert repo root first so `utils.misc` resolves to fedrca/utils/misc.py,
+# not the local BaselineRCA/utils/ which shadows it when inserted at 0.
+# Insert in reverse order: _HERE at 0 first, then _ROOT at 0 → _ROOT ends up first
+for _p in [str(_HERE), str(_ROOT)]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+# Force non-interactive matplotlib backend before any model imports that may
+# trigger matplotlib (causalrca / scipy / networkx).  Must happen before the
+# first `import matplotlib` anywhere in the process.
+import matplotlib
+matplotlib.use("Agg")
+
+from utils.misc import get_fault_type_splits
 from BaselineRCA.models.baro import baro
 from BaselineRCA.models.pdiagnose import pdiagnose
 from BaselineRCA.models.microcause import microcause
@@ -254,12 +263,18 @@ def load_raw_for_pdiagnose(raw_fault_run_dir: Path, dataset_type: str):
     logs_path = d / "logs.csv"
     log_df = pd.read_csv(logs_path) if logs_path.exists() else pd.DataFrame()
 
-    # traces (OB / TT only)
+    # traces (OB / TT only).
+    # Only load the 5 columns pdiagnose needs — traceID/spanID/statusCode/etc.
+    # are not used and loading all 11 columns on ~365K-row files causes OOM.
+    _TRACE_COLS = ["startTime", "duration", "serviceName", "methodName", "operationName"]
     span_df = None
     if dataset_type.upper() in ("OB", "TT"):
         traces_path = d / "traces.csv"
         if traces_path.exists():
-            span_df = pd.read_csv(traces_path)
+            # Read only needed columns; gracefully skip any that are absent
+            header = pd.read_csv(traces_path, nrows=0).columns.tolist()
+            usecols = [c for c in _TRACE_COLS if c in header]
+            span_df = pd.read_csv(traces_path, usecols=usecols)
             if "methodName" in span_df.columns and "operationName" in span_df.columns:
                 span_df["methodName"] = span_df["methodName"].fillna(
                     span_df["operationName"]
@@ -361,6 +376,7 @@ def run_sample(
     logger,
     epochs: int = 100,
     k_max_iter: int = 10,
+    split: str = "test",
 ) -> list:
     """Evaluate all enabled models on one sequence.pkl.
 
@@ -378,11 +394,15 @@ def run_sample(
         return []
 
     # ── Metadata ──────────────────────────────────────────────────────────
-    root_cause = extract_root_cause(sequence)
-    experiment, run_id = extract_dataset_meta(sequence)
-    node_info = sequence[0]["node_info"]
-    known_svcs = {name for name, info in node_info.items() if float(info[1]) == 1.0}
-    inject_time = get_inject_time(sequence)
+    try:
+        root_cause = extract_root_cause(sequence)
+        experiment, run_id = extract_dataset_meta(sequence)
+        node_info = sequence[0]["node_info"]
+        known_svcs = {name for name, info in node_info.items() if float(info[1]) == 1.0}
+        inject_time = get_inject_time(sequence)
+    except Exception:
+        logger.error(f"  Failed to extract metadata from {pkl_path}:\n{traceback.format_exc()}")
+        return []
 
     logger.info(
         f"[{dataset_name}] Fault: {experiment} | Run: {run_id} | "
@@ -407,19 +427,21 @@ def run_sample(
     results = []
 
     def _make_row(model_name, ranks):
-        top1 = ranks[0] if ranks else ""
-        return {
+        row = {
             "dataset": dataset_name,
             "fault_type": experiment,
             "run": run_id,
             "root_cause": root_cause,
+            "split": split,
             "model": model_name,
             "ac1": acc_at_k(ranks, root_cause, 1),
             "ac3": acc_at_k(ranks, root_cause, 3),
             "ac5": acc_at_k(ranks, root_cause, 5),
             "avg5": avg_at_5(ranks, root_cause),
-            "top1": top1,
         }
+        for i in range(1, 11):
+            row[f"pred_{i}"] = ranks[i - 1] if len(ranks) >= i else ""
+        return row
 
     # ── BARO ──────────────────────────────────────────────────────────────
     if "baro" in models_to_run:
@@ -429,7 +451,7 @@ def run_sample(
             row = _make_row("baro", ranks)
             results.append(row)
             logger.info(
-                f"  -> BARO     | Pred: {row['top1']} | "
+                f"  -> BARO     | Pred: {row['pred_1']} | "
                 f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
             )
         except Exception:
@@ -443,7 +465,7 @@ def run_sample(
             row = _make_row("circa", ranks)
             results.append(row)
             logger.info(
-                f"  -> CIRCA    | Pred: {row['top1']} | "
+                f"  -> CIRCA    | Pred: {row['pred_1']} | "
                 f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
             )
         except TimeoutError:
@@ -489,7 +511,7 @@ def run_sample(
             row = _make_row("pdiagnose", ranks)
             results.append(row)
             logger.info(
-                f"  -> PDIAGNOSE| Pred: {row['top1']} | "
+                f"  -> PDIAGNOSE| Pred: {row['pred_1']} | "
                 f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
             )
         except Exception:
@@ -527,24 +549,33 @@ def run_sample(
             else:
                 raise ValueError("SLI not implemented")
 
-            results = microcause(data=metric_df, inject_time=inject_time, sli=sli)
-
+            mc_out = microcause(data=metric_df, inject_time=inject_time, sli=sli)
+            mc_ranks = mc_out if isinstance(mc_out, list) else mc_out.get("ranks", [])
+            mc_ranks = normalise_ranks(mc_ranks, known_svcs)
+            row = _make_row("microcause", mc_ranks)
+            results.append(row)
+            logger.info(
+                f"  -> MICROCAUSE| Pred: {row['pred_1']} | "
+                f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
+            )
         except Exception:
             logger.warning(f"  -> microcause FAILED:\n{traceback.format_exc()}")
     if "causalrca" in models_to_run:
         try:
-            results = causalrca(
+            crca_out = causalrca(
                 data=metric_df,
                 inject_time=inject_time,
                 dataset=dataset_name,
                 epochs=epochs,
                 k_max_iter=k_max_iter,
             )
-            ranks = aggregate_nodes(results["ranks"])
-            ac1 = 1 if root_cause in ranks[:1] else 0
-            ac3 = 1 if root_cause in ranks[:3] else 0
-            ac5 = 1 if root_cause in ranks[:5] else 0
-            logger.info(f"  -> CausalRCA| " f"AC@1: {ac1}, AC@3: {ac3}, AC@5: {ac5}")
+            crca_ranks = aggregate_nodes(crca_out["ranks"])
+            row = _make_row("causalrca", crca_ranks)
+            results.append(row)
+            logger.info(
+                f"  -> CausalRCA | Pred: {row['pred_1']} | "
+                f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
+            )
         except Exception:
             logger.warning(f"  -> causalrca FAILED:\n{traceback.format_exc()}")
     return results
@@ -571,15 +602,62 @@ def find_pkl_files(group_dir: Path) -> list:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Train / val / test split  (uses get_fault_type_splits from utils/misc.py)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class _PklDatasetAdapter:
+    """Minimal adapter so get_fault_type_splits can operate on a pkl file list.
+
+    get_fault_type_splits only reads ds.fault_ids (list of experiment names).
+    fault_id = pkl.parent.parent.name  (e.g. 'checkoutservice_cpu')
+    """
+
+    def __init__(self, pkl_files: list):
+        self.pkl_files = pkl_files
+        self.fault_ids = [p.parent.parent.name for p in pkl_files]
+
+
+def split_pkl_files(pkl_files: list, seed: int = 42, train_ratio: float = 0.2):
+    """Return a dict mapping each Path → 'train' | 'val' | 'test'.
+
+    Uses the same get_fault_type_splits from utils/misc.py so the split is
+    identical to the one used by the main training pipeline.
+    """
+    adapter = _PklDatasetAdapter(pkl_files)
+    train_sub, val_sub, test_sub = get_fault_type_splits(
+        adapter, seed=seed, train_ratio=train_ratio
+    )
+    split_map: dict = {}
+    for idx in train_sub.indices:
+        split_map[pkl_files[idx]] = "train"
+    for idx in val_sub.indices:
+        split_map[pkl_files[idx]] = "val"
+    for idx in test_sub.indices:
+        split_map[pkl_files[idx]] = "test"
+    # Fallback for any unassigned (shouldn't happen)
+    for p in pkl_files:
+        split_map.setdefault(p, "test")
+    return split_map
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Parallel worker (must be module-level for ProcessPoolExecutor pickling)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
 def _run_sample_worker(args_tuple):
     """Top-level wrapper so ProcessPoolExecutor can pickle it."""
-    pkl_path, ds_name, ds_type, raw_data_root, models_to_run, epochs, k_max_iter = (
-        args_tuple
-    )
+    (
+        pkl_path,
+        ds_name,
+        ds_type,
+        raw_data_root,
+        models_to_run,
+        epochs,
+        k_max_iter,
+        split,
+    ) = args_tuple
     worker_log = logging.getLogger(f"worker_{pkl_path.name}")
     if not worker_log.handlers:
         worker_log.setLevel(logging.INFO)
@@ -592,6 +670,7 @@ def _run_sample_worker(args_tuple):
         models_to_run=models_to_run,
         epochs=epochs,
         k_max_iter=k_max_iter,
+        split=split,
         logger=worker_log,
     )
 
@@ -601,16 +680,21 @@ def _run_sample_worker(args_tuple):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def save_results(all_rows: list, out_dir: Path, dataset_names: list, logger):
-    """Write baseline_summary.csv and baseline_detailed.csv, and print PrettyTables."""
+def save_results(
+    all_rows: list, base_out_dir: Path, dataset_names: list, logger, args=None
+):
+    """Write per-(dataset, model) output folders, each containing:
+      - detailed.csv   : per-sample rows with top-10 predictions and AC metrics
+      - summary.txt    : overall + per-fault-type PrettyTable stats
+    The run.log is written by the logger to base_out_dir directly.
+    """
     if not all_rows:
         logger.warning("No results to save.")
         return
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    from prettytable import PrettyTable
 
-    # ── Detailed CSV ──────────────────────────────────────────────────────
-    detailed = pd.DataFrame(all_rows).rename(
+    df = pd.DataFrame(all_rows).rename(
         columns={
             "ac1": "AC@1",
             "ac3": "AC@3",
@@ -618,123 +702,105 @@ def save_results(all_rows: list, out_dir: Path, dataset_names: list, logger):
             "avg5": "Avg@5",
             "fault_type": "Fault Type",
             "root_cause": "Root Cause",
-            "top1": "Top_Predicted",
             "dataset": "Dataset",
             "run": "Run",
             "model": "Model",
+            "split": "Split",
         }
     )
-    detailed_path = out_dir / "baseline_detailed.csv"
-    detailed.to_csv(detailed_path, index=False)
 
-    # ── Summary CSV & Table ───────────────────────────────────────────────
-    summary_rows = []
-    for model_name in detailed["Model"].unique():
-        sub = detailed[detailed["Model"] == model_name]
-        summary_rows.append(
-            {
-                "Model": model_name.upper(),
-                "Samples": len(sub),
-                "AC@1": round(sub["AC@1"].mean(), 4),
-                "AC@3": round(sub["AC@3"].mean(), 4),
-                "AC@5": round(sub["AC@5"].mean(), 4),
-                "Avg@5": round(sub["Avg@5"].mean(), 4),
-            }
-        )
+    pred_cols = [f"pred_{i}" for i in range(1, 11)]
 
-    summary = pd.DataFrame(summary_rows)
-    summary_path = out_dir / "baseline_summary.csv"
-    summary.to_csv(summary_path, index=False)
+    for model_name in df["Model"].unique():
+        for ds_name in df["Dataset"].unique():
+            sub = df[(df["Model"] == model_name) & (df["Dataset"] == ds_name)]
+            if sub.empty:
+                continue
 
-    from prettytable import PrettyTable
+            combo_dir = base_out_dir / f"{ds_name}_{model_name}_baseline"
+            combo_dir.mkdir(parents=True, exist_ok=True)
 
-    # ── Overall Console Output ────────────────────────────────────────────
-    n_unique = detailed.groupby(["Dataset", "Fault Type", "Run"]).ngroups
-    print("\n" + "=" * 70)
-    print("  BASELINE EVALUATION SUMMARY")
-    print("=" * 70)
-    print(f"  Datasets : {', '.join(dataset_names)}")
-    print(f"  Samples  : {n_unique} fault-run combos\n")
-
-    for model_name in detailed["Model"].unique():
-        sub = detailed[detailed["Model"] == model_name]
-
-        # Overall table format matched to training.py
-        overall_table = PrettyTable()
-        overall_table.field_names = [
-            "Model",
-            "Samples",
-            "Anomaly F1",
-            "Precision",
-            "Recall",
-            "AC@1",
-            "AC@3",
-            "AC@5",
-            "Avg@5",
-        ]
-        ac1_m = sub["AC@1"].mean()
-        ac3_m = sub["AC@3"].mean()
-        ac5_m = sub["AC@5"].mean()
-        avg5_m = sub["Avg@5"].mean()
-
-        overall_table.add_row(
-            [
-                model_name.upper(),
-                len(sub),
-                "-",
-                "-",
-                "-",  # Baselines don't do AD
-                f"{ac1_m:.4f}",
-                f"{ac3_m:.4f}",
-                f"{ac5_m:.4f}",
-                f"{avg5_m:.4f}",
-            ]
-        )
-
-        print(overall_table)
-
-        # Per-fault type table
-        fault_table = PrettyTable()
-        fault_table.field_names = [
-            "Fault Type",
-            "Samples",
-            "Anomaly F1",
-            "Precision",
-            "Recall",
-            "AC@1",
-            "AC@3",
-            "AC@5",
-            "Avg@5",
-        ]
-
-        for ftype in sub["Fault Type"].unique():
-            f_sub = sub[sub["Fault Type"] == ftype]
-            ac1_fm = f_sub["AC@1"].mean()
-            ac3_fm = f_sub["AC@3"].mean()
-            ac5_fm = f_sub["AC@5"].mean()
-            avg5_fm = f_sub["Avg@5"].mean()
-
-            fault_table.add_row(
-                [
-                    ftype,
-                    len(f_sub),
-                    "-",
-                    "-",
-                    "-",  # No AD metrics per fault type either
-                    f"{ac1_fm:.4f}",
-                    f"{ac3_fm:.4f}",
-                    f"{ac5_fm:.4f}",
-                    f"{avg5_fm:.4f}",
-                ]
+            # ── detailed.csv ──────────────────────────────────────────────
+            csv_cols = (
+                ["Dataset", "Split", "Fault Type", "Run", "Root Cause"]
+                + [c for c in pred_cols if c in sub.columns]
+                + ["AC@1", "AC@3", "AC@5", "Avg@5"]
             )
+            sub[csv_cols].to_csv(combo_dir / "detailed.csv", index=False)
 
-        print(f"\n[Per-Fault Results - {model_name.upper()}]")
-        print(fault_table)
-        print("-" * 75 + "\n")
+            # ── summary.txt ───────────────────────────────────────────────
+            def _stats_table(fields, rows_data):
+                t = PrettyTable()
+                t.field_names = fields
+                for r in rows_data:
+                    t.add_row(r)
+                return str(t)
 
-    print("=" * 70)
-    print(f"  Detailed  → {detailed_path}")
-    print(f"  Summary   → {summary_path}\n")
+            def _split_section(label, sdf):
+                lines = [f"[{label}]\n"]
+                # Overall
+                ot = PrettyTable()
+                ot.field_names = ["Model", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                ot.add_row(
+                    [
+                        model_name.upper(),
+                        len(sdf),
+                        f"{sdf['AC@1'].mean():.4f}",
+                        f"{sdf['AC@3'].mean():.4f}",
+                        f"{sdf['AC@5'].mean():.4f}",
+                        f"{sdf['Avg@5'].mean():.4f}",
+                    ]
+                )
+                lines.append(str(ot) + "\n")
+                # Per-fault-type
+                ft_table = PrettyTable()
+                ft_table.field_names = [
+                    "Fault Type",
+                    "Samples",
+                    "AC@1",
+                    "AC@3",
+                    "AC@5",
+                    "Avg@5",
+                ]
+                for ftype in sorted(sdf["Fault Type"].unique()):
+                    fs = sdf[sdf["Fault Type"] == ftype]
+                    ft_table.add_row(
+                        [
+                            ftype,
+                            len(fs),
+                            f"{fs['AC@1'].mean():.4f}",
+                            f"{fs['AC@3'].mean():.4f}",
+                            f"{fs['AC@5'].mean():.4f}",
+                            f"{fs['Avg@5'].mean():.4f}",
+                        ]
+                    )
+                lines.append("[Per-Fault Type]\n" + str(ft_table) + "\n")
+                return "\n".join(lines)
+
+            with open(combo_dir / "summary.txt", "w", encoding="utf-8") as f:
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                f.write("=" * 70 + "\n")
+                f.write(f"Experiment started : {ts}\n")
+                if args is not None:
+                    f.write("Arguments:\n")
+                    for k, v in sorted(vars(args).items()):
+                        f.write(f"  {k}: {v}\n")
+                f.write("=" * 70 + "\n\n")
+                f.write(f"[{ds_name} - {model_name.upper()}] Evaluation Results\n\n")
+
+                # All splits combined
+                f.write(_split_section("Overall Results (all splits)", sub))
+
+                # Per split
+                for sp in ("train", "val", "test"):
+                    sp_sub = sub[sub["Split"] == sp]
+                    if sp_sub.empty:
+                        continue
+                    f.write(_split_section(f"{sp.capitalize()} Split Results", sp_sub))
+
+            logger.info(
+                f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}"
+            )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -800,7 +866,7 @@ def main():
         help="Models to run (default: baro circa pdiagnose)",
     )
     parser.add_argument(
-        "--workers",
+        "--num_workers",
         type=int,
         default=4,
         help="Number of parallel worker processes for sample evaluation (default: 4)",
@@ -817,6 +883,18 @@ def main():
         default=100,
         help="CausalRCA max augmented Lagrangian outer iterations (default: 10)",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=123,
+        help="Random seed for train/val/test split (default: 42)",
+    )
+    parser.add_argument(
+        "--train_ratio",
+        type=float,
+        default=0.2,
+        help="Fraction of fault types assigned to train split (default: 0.2)",
+    )
     args = parser.parse_args()
 
     processed_root = Path(args.processed_dir).resolve()
@@ -824,11 +902,12 @@ def main():
 
     # ── Output directory ──────────────────────────────────────────────────
     group_tag = "_".join(args.data_group) if args.data_group != ["all"] else "all"
+    model_tag = "_".join(args.models)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = Path(args.outbase) / f"{group_tag}_baselines" / timestamp
+    out_dir = Path(args.outbase) / f"{group_tag}_{model_tag}_baseline" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    logger = build_logger(out_dir / "baseline_eval.log")
+    logger = build_logger(out_dir / "run.log")
     logger.info(f"Output directory : {out_dir}")
     logger.info(f"Models           : {args.models}")
     logger.info(f"Processed data   : {processed_root}")
@@ -880,6 +959,13 @@ def main():
             logger.warning(f"  No sequence.pkl files found under {grp_dir}")
             continue
 
+        split_map = split_pkl_files(
+            pkl_files, seed=args.seed, train_ratio=args.train_ratio
+        )
+        for sp in ("train", "val", "test"):
+            count = sum(1 for v in split_map.values() if v == sp)
+            logger.info(f"  Split [{sp}]: {count} sample(s)")
+
         worker_args = [
             (
                 p,
@@ -889,13 +975,14 @@ def main():
                 args.models,
                 args.epochs,
                 args.k_max_iter,
+                split_map[p],
             )
             for p in pkl_files
         ]
 
-        if args.workers > 1:
+        if args.num_workers > 1:
             with ProcessPoolExecutor(
-                max_workers=args.workers,
+                max_workers=args.num_workers,
                 mp_context=mp.get_context("spawn"),
             ) as executor:
                 futures = {
@@ -909,10 +996,13 @@ def main():
                         logger.warning(f"  Worker failed for {pkl_path}: {e}")
         else:
             for a in worker_args:
-                all_rows.extend(_run_sample_worker(a))
+                try:
+                    all_rows.extend(_run_sample_worker(a))
+                except Exception as e:
+                    logger.warning(f"  Sample failed for {a[0]}: {e}\n{traceback.format_exc()}")
 
     # ── Save ──────────────────────────────────────────────────────────────
-    save_results(all_rows, out_dir, dataset_names, logger)
+    save_results(all_rows, out_dir, dataset_names, logger, args=args)
 
 
 if __name__ == "__main__":
