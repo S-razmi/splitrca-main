@@ -255,7 +255,7 @@ class CONFIG:  # NOTE
     # data_filename = "alarm.csv"
 
     # Epochs
-    epochs = 500
+    epochs = 100
 
     # Batch size (note: should be divisible by sample size, otherwise throw an error)
     batch_size = 50
@@ -278,7 +278,7 @@ class CONFIG:  # NOTE
     encoder_hidden = 64
     decoder_hidden = 64
     temp = 0.5
-    k_max_iter = 1e2
+    k_max_iter = 10
     encoder = "mlp"
     decoder = "mlp"
     no_factor = False
@@ -294,7 +294,12 @@ CONFIG.cuda = torch.cuda.is_available()
 CONFIG.factor = not CONFIG.no_factor
 
 
-def causalrca(data, inject_time=None, dataset=None, with_bg=False, **kwargs):
+def causalrca(data, inject_time=None, dataset=None, with_bg=False, epochs=None, k_max_iter=None, **kwargs):
+    if epochs is not None:
+        CONFIG.epochs = epochs
+    if k_max_iter is not None:
+        CONFIG.k_max_iter = int(k_max_iter)
+
     if type(data) == dict:  # multimodal
         metric = data["metric"]
         logts = data["logts"]
@@ -496,12 +501,20 @@ def causalrca(data, inject_time=None, dataset=None, with_bg=False, **kwargs):
     # ===================================
     # training:
     # ===================================
+
+    # Pre-compute the data tensor once — avoids repeated numpy conversion each epoch
+    _data_tensor = Variable(
+        torch.tensor(
+            train_data.to_numpy().reshape(data_sample_size, data_variable_size, 1)
+        )
+    ).double()
+    if CONFIG.cuda:
+        _data_tensor = _data_tensor.cuda()
+
     def train(epoch, best_val_loss, lambda_A, c_A, optimizer):
-        t = time.time()
         nll_train = []
         kl_train = []
         mse_train = []
-        shd_trian = []
 
         encoder.train()
         decoder.train()
@@ -511,13 +524,7 @@ def causalrca(data, inject_time=None, dataset=None, with_bg=False, **kwargs):
         optimizer, lr = update_optimizer(optimizer, CONFIG.lr, c_A)
 
         for i in range(1):
-            data = train_data[i * data_sample_size : (i + 1) * data_sample_size]
-            data = torch.tensor(
-                data.to_numpy().reshape(data_sample_size, data_variable_size, 1)
-            )
-            if CONFIG.cuda:
-                data = data.cuda()
-            data = Variable(data).double()
+            data = _data_tensor
 
             optimizer.zero_grad()
 

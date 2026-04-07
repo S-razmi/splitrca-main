@@ -37,6 +37,7 @@ import traceback
 import multiprocessing as mp
 import signal
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from datetime import datetime
 from pathlib import Path
@@ -358,6 +359,8 @@ def run_sample(
     raw_data_root: Path,
     models_to_run: list,
     logger,
+    epochs: int = 100,
+    k_max_iter: int = 10,
 ) -> list:
     """Evaluate all enabled models on one sequence.pkl.
 
@@ -433,37 +436,20 @@ def run_sample(
             logger.warning(f"  -> BARO FAILED:\n{traceback.format_exc()}")
 
     # ── CIRCA ─────────────────────────────────────────────────────────────
-    # if "circa" in models_to_run:
-    #     try:
-    #         out   = run_circa_safe(metric_df, inject_time, timeout=120)
-    #         ranks = normalise_ranks(out.get("ranks", []), known_svcs)
-    #         row   = _make_row("circa", ranks)
-    #         results.append(row)
-    #         logger.info(
-    #             f"  -> CIRCA    | Pred: {row['top1']} | "
-    #             f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
-    #         )
-    #     except TimeoutError:
-    #         logger.warning("  -> CIRCA TIMED OUT (skipping sample)")
-    #     except Exception:
-    #         logger.warning(f"  -> CIRCA FAILED:\n{traceback.format_exc()}")
-    # if "circa" in models_to_run:
-    #     try:
-    #         # Direct in-process execution (no isolation)
-    #         out = circa(metric_df, inject_time=inject_time, dataset="ob")
-
-    #         ranks = normalise_ranks(out.get("ranks", []), known_svcs)
-    #         row   = _make_row("circa", ranks)
-    #         results.append(row)
-
-    #         logger.info(
-    #             f"  -> CIRCA    | Pred: {row['top1']} | "
-    #             f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
-    #         )
-
-    #     except Exception:
-    #         # Only Python-level errors are caught here
-    #         logger.warning(f"  -> CIRCA FAILED:\n{traceback.format_exc()}")
+    if "circa" in models_to_run:
+        try:
+            out = run_circa_safe(metric_df, inject_time, timeout=120)
+            ranks = normalise_ranks(out.get("ranks", []), known_svcs)
+            row = _make_row("circa", ranks)
+            results.append(row)
+            logger.info(
+                f"  -> CIRCA    | Pred: {row['top1']} | "
+                f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
+            )
+        except TimeoutError:
+            logger.warning("  -> CIRCA TIMED OUT (skipping sample)")
+        except Exception:
+            logger.warning(f"  -> CIRCA FAILED:\n{traceback.format_exc()}")
     # ── PDiagnose ─────────────────────────────────────────────────────────
     if "pdiagnose" in models_to_run:
         try:
@@ -548,7 +534,11 @@ def run_sample(
     if "causalrca" in models_to_run:
         try:
             results = causalrca(
-                data=metric_df, inject_time=inject_time, dataset=dataset_name
+                data=metric_df,
+                inject_time=inject_time,
+                dataset=dataset_name,
+                epochs=epochs,
+                k_max_iter=k_max_iter,
             )
             ranks = aggregate_nodes(results["ranks"])
             ac1 = 1 if root_cause in ranks[:1] else 0
@@ -578,6 +568,32 @@ def find_pkl_files(group_dir: Path) -> list:
             if pkl.exists():
                 pkls.append(pkl)
     return pkls
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Parallel worker (must be module-level for ProcessPoolExecutor pickling)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _run_sample_worker(args_tuple):
+    """Top-level wrapper so ProcessPoolExecutor can pickle it."""
+    pkl_path, ds_name, ds_type, raw_data_root, models_to_run, epochs, k_max_iter = (
+        args_tuple
+    )
+    worker_log = logging.getLogger(f"worker_{pkl_path.name}")
+    if not worker_log.handlers:
+        worker_log.setLevel(logging.INFO)
+        worker_log.addHandler(logging.StreamHandler(sys.stdout))
+    return run_sample(
+        pkl_path=pkl_path,
+        dataset_name=ds_name,
+        dataset_type=ds_type,
+        raw_data_root=raw_data_root,
+        models_to_run=models_to_run,
+        epochs=epochs,
+        k_max_iter=k_max_iter,
+        logger=worker_log,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -783,6 +799,24 @@ def main():
         default=["causalrca"],
         help="Models to run (default: baro circa pdiagnose)",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="Number of parallel worker processes for sample evaluation (default: 4)",
+    )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=500,
+        help="CausalRCA training epochs per outer iteration (default: 100)",
+    )
+    parser.add_argument(
+        "--k_max_iter",
+        type=int,
+        default=100,
+        help="CausalRCA max augmented Lagrangian outer iterations (default: 10)",
+    )
     args = parser.parse_args()
 
     processed_root = Path(args.processed_dir).resolve()
@@ -846,16 +880,36 @@ def main():
             logger.warning(f"  No sequence.pkl files found under {grp_dir}")
             continue
 
-        for pkl_path in pkl_files:
-            rows = run_sample(
-                pkl_path=pkl_path,
-                dataset_name=ds_name,
-                dataset_type=ds_type,
-                raw_data_root=raw_data_root,
-                models_to_run=args.models,
-                logger=logger,
+        worker_args = [
+            (
+                p,
+                ds_name,
+                ds_type,
+                raw_data_root,
+                args.models,
+                args.epochs,
+                args.k_max_iter,
             )
-            all_rows.extend(rows)
+            for p in pkl_files
+        ]
+
+        if args.workers > 1:
+            with ProcessPoolExecutor(
+                max_workers=args.workers,
+                mp_context=mp.get_context("spawn"),
+            ) as executor:
+                futures = {
+                    executor.submit(_run_sample_worker, a): a[0] for a in worker_args
+                }
+                for future in as_completed(futures):
+                    pkl_path = futures[future]
+                    try:
+                        all_rows.extend(future.result())
+                    except Exception as e:
+                        logger.warning(f"  Worker failed for {pkl_path}: {e}")
+        else:
+            for a in worker_args:
+                all_rows.extend(_run_sample_worker(a))
 
     # ── Save ──────────────────────────────────────────────────────────────
     save_results(all_rows, out_dir, dataset_names, logger)
