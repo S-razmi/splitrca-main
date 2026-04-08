@@ -66,6 +66,7 @@ for _p in [str(_HERE), str(_ROOT)]:
 # trigger matplotlib (causalrca / scipy / networkx).  Must happen before the
 # first `import matplotlib` anywhere in the process.
 import matplotlib
+
 matplotlib.use("Agg")
 
 from utils.misc import get_fault_type_splits
@@ -266,7 +267,13 @@ def load_raw_for_pdiagnose(raw_fault_run_dir: Path, dataset_type: str):
     # traces (OB / TT only).
     # Only load the 5 columns pdiagnose needs — traceID/spanID/statusCode/etc.
     # are not used and loading all 11 columns on ~365K-row files causes OOM.
-    _TRACE_COLS = ["startTime", "duration", "serviceName", "methodName", "operationName"]
+    _TRACE_COLS = [
+        "startTime",
+        "duration",
+        "serviceName",
+        "methodName",
+        "operationName",
+    ]
     span_df = None
     if dataset_type.upper() in ("OB", "TT"):
         traces_path = d / "traces.csv"
@@ -401,7 +408,9 @@ def run_sample(
         known_svcs = {name for name, info in node_info.items() if float(info[1]) == 1.0}
         inject_time = get_inject_time(sequence)
     except Exception:
-        logger.error(f"  Failed to extract metadata from {pkl_path}:\n{traceback.format_exc()}")
+        logger.error(
+            f"  Failed to extract metadata from {pkl_path}:\n{traceback.format_exc()}"
+        )
         return []
 
     logger.info(
@@ -868,7 +877,7 @@ def main():
     parser.add_argument(
         "--num_workers",
         type=int,
-        default=4,
+        default=1,
         help="Number of parallel worker processes for sample evaluation (default: 4)",
     )
     parser.add_argument(
@@ -999,7 +1008,9 @@ def main():
                 try:
                     all_rows.extend(_run_sample_worker(a))
                 except Exception as e:
-                    logger.warning(f"  Sample failed for {a[0]}: {e}\n{traceback.format_exc()}")
+                    logger.warning(
+                        f"  Sample failed for {a[0]}: {e}\n{traceback.format_exc()}"
+                    )
 
     # ── Save ──────────────────────────────────────────────────────────────
     save_results(all_rows, out_dir, dataset_names, logger, args=args)

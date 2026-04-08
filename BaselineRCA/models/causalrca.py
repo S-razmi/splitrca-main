@@ -294,7 +294,15 @@ CONFIG.cuda = torch.cuda.is_available()
 CONFIG.factor = not CONFIG.no_factor
 
 
-def causalrca(data, inject_time=None, dataset=None, with_bg=False, epochs=None, k_max_iter=None, **kwargs):
+def causalrca(
+    data,
+    inject_time=None,
+    dataset=None,
+    with_bg=False,
+    epochs=None,
+    k_max_iter=None,
+    **kwargs,
+):
     if epochs is not None:
         CONFIG.epochs = epochs
     if k_max_iter is not None:
@@ -633,16 +641,16 @@ def causalrca(data, inject_time=None, dataset=None, with_bg=False, epochs=None, 
     N_loss = []
     M_loss = []
     start_time = time.time()
+    _epoch_log_interval = max(1, CONFIG.epochs // 5)
     try:
         for step_k in range(k_max_iter):
-            # print(step_k)
+            c_A_iter = 0
             while c_A < 1e20:
+                c_A_iter += 1
                 for epoch in range(CONFIG.epochs):
-                    # print(epoch)
                     ELBO_loss, NLL_loss, MSE_loss, graph, origin_A = train(
                         epoch, best_ELBO_loss, lambda_A, c_A, optimizer
                     )
-                    # print(f"{ELBO_loss=} {NLL_loss=} {MSE_loss=}")
                     E_loss.append(ELBO_loss)
                     N_loss.append(NLL_loss)
                     M_loss.append(MSE_loss)
@@ -661,8 +669,15 @@ def causalrca(data, inject_time=None, dataset=None, with_bg=False, epochs=None, 
                         best_epoch = epoch
                         best_MSE_graph = graph
 
-                # print("Optimization Finished!")
-                # print("Best Epoch: {:04d}".format(best_epoch))
+                    if (epoch + 1) % _epoch_log_interval == 0 or epoch == CONFIG.epochs - 1:
+                        elapsed = time.time() - start_time
+                        print(
+                            f"[CausalRCA] k={step_k+1}/{k_max_iter} c_A_iter={c_A_iter}"
+                            f" epoch={epoch+1}/{CONFIG.epochs}"
+                            f" ELBO={ELBO_loss:.4f} NLL={NLL_loss:.4f} MSE={MSE_loss:.4f}"
+                            f" elapsed={elapsed:.1f}s"
+                        )
+
                 if ELBO_loss > 2 * best_ELBO_loss:
                     break
 
@@ -678,6 +693,12 @@ def causalrca(data, inject_time=None, dataset=None, with_bg=False, epochs=None, 
             # h_A, adj_A are computed in loss anyway, so no need to store
             h_A_old = h_A_new.item()
             lambda_A += c_A * h_A_new.item()
+            elapsed = time.time() - start_time
+            print(
+                f"[CausalRCA] k={step_k+1}/{k_max_iter} done"
+                f" h_A={h_A_new.item():.2e} c_A={c_A:.2e} lambda_A={lambda_A:.4f}"
+                f" elapsed={elapsed:.1f}s"
+            )
 
             if h_A_new.item() <= h_tol:
                 break
