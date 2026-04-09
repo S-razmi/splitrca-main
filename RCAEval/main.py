@@ -1,6 +1,7 @@
 import argparse
 import glob
 import json
+import logging
 import os
 import random
 import sys
@@ -10,6 +11,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from multiprocessing import Pool
 from os.path import abspath, basename, dirname, exists, join
+from pathlib import Path
 
 # turn off all warnings
 warnings.filterwarnings("ignore")
@@ -104,9 +106,6 @@ def _split_data_paths(data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
         return [p for exp in exps for p in exp_to_paths[exp]]
 
     return _collect(train_exps), _collect(val_exps), _collect(test_exps)
-
-from RCAEval.benchmark.evaluation import Evaluator
-from RCAEval.classes.graph import Node
 
 from RCAEval.io.time_series import drop_constant, drop_time, preprocess
 from RCAEval.utility import (
@@ -266,9 +265,126 @@ from tempfile import TemporaryDirectory
 
 # output_path = TemporaryDirectory().name
 output_path = "output"
-report_path = join(output_path, f"report.xlsx")
 result_path = join(output_path, "results")
 os.makedirs(result_path, exist_ok=True)
+
+_base_out_dir = Path(_PROJECT_ROOT) / "outputs"
+
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+def _build_logger(log_path: Path) -> logging.Logger:
+    logger = logging.getLogger("rcaeval")
+    logger.setLevel(logging.DEBUG)
+    fmt = logging.Formatter("%(asctime)s  %(levelname)-7s  %(message)s", datefmt="%H:%M:%S")
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setLevel(logging.INFO)
+    ch.setFormatter(fmt)
+    logger.addHandler(ch)
+    fh = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(fmt)
+    logger.addHandler(fh)
+    return logger
+
+
+# ── Metric helpers (mirrors run_baselines.py) ─────────────────────────────────
+def _acc_at_k(ranks, gt, k):
+    return int(gt in ranks[:k])
+
+
+def _avg_at_5(ranks, gt):
+    return float(np.mean([_acc_at_k(ranks, gt, k) for k in range(1, 6)]))
+
+
+def _col_to_service(col):
+    parts = col.split("_")
+    return "_".join(parts[:-1]) if len(parts) >= 2 else col
+
+
+def _normalise_ranks(ranks, known_svcs):
+    seen, result = [], []
+    for r in ranks:
+        svc = r if r in known_svcs else _col_to_service(r)
+        if svc not in seen:
+            seen.append(svc)
+            result.append(svc)
+    return result
+
+
+# ── save_results (mirrors run_baselines.py) ───────────────────────────────────
+def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
+    if not all_rows:
+        logger.warning("No results to save.")
+        return
+
+    from prettytable import PrettyTable
+
+    df = pd.DataFrame(all_rows).rename(columns={
+        "ac1": "AC@1", "ac3": "AC@3", "ac5": "AC@5", "avg5": "Avg@5",
+        "fault_type": "Fault Type", "root_cause": "Root Cause",
+        "dataset": "Dataset", "run": "Run", "model": "Model", "split": "Split",
+    })
+
+    pred_cols = [f"pred_{i}" for i in range(1, 11)]
+
+    for model_name in df["Model"].unique():
+        for ds_name in df["Dataset"].unique():
+            sub = df[(df["Model"] == model_name) & (df["Dataset"] == ds_name)]
+            if sub.empty:
+                continue
+
+            combo_dir = base_out_dir / f"{ds_name}_{model_name}_baseline"
+            combo_dir.mkdir(parents=True, exist_ok=True)
+
+            # detailed.csv
+            csv_cols = (
+                ["Dataset", "Split", "Fault Type", "Run", "Root Cause"]
+                + [c for c in pred_cols if c in sub.columns]
+                + ["AC@1", "AC@3", "AC@5", "Avg@5"]
+            )
+            sub[csv_cols].to_csv(combo_dir / "detailed.csv", index=False)
+
+            # summary.txt
+            def _split_section(label, sdf):
+                lines = [f"[{label}]\n"]
+                ot = PrettyTable()
+                ot.field_names = ["Model", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                ot.add_row([
+                    model_name.upper(), len(sdf),
+                    f"{sdf['AC@1'].mean():.4f}", f"{sdf['AC@3'].mean():.4f}",
+                    f"{sdf['AC@5'].mean():.4f}", f"{sdf['Avg@5'].mean():.4f}",
+                ])
+                lines.append(str(ot) + "\n")
+                ft_table = PrettyTable()
+                ft_table.field_names = ["Fault Type", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                for ftype in sorted(sdf["Fault Type"].unique()):
+                    fs = sdf[sdf["Fault Type"] == ftype]
+                    ft_table.add_row([
+                        ftype, len(fs),
+                        f"{fs['AC@1'].mean():.4f}", f"{fs['AC@3'].mean():.4f}",
+                        f"{fs['AC@5'].mean():.4f}", f"{fs['Avg@5'].mean():.4f}",
+                    ])
+                lines.append("[Per-Fault Type]\n" + str(ft_table) + "\n")
+                return "\n".join(lines)
+
+            with open(combo_dir / "summary.txt", "w", encoding="utf-8") as f:
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                f.write("=" * 70 + "\n")
+                f.write(f"Experiment started : {ts}\n")
+                if args is not None:
+                    f.write("Arguments:\n")
+                    for k, v in sorted(vars(args).items()):
+                        f.write(f"  {k}: {v}\n")
+                f.write("=" * 70 + "\n\n")
+                f.write(f"[{ds_name} - {model_name.upper()}] Evaluation Results\n\n")
+                f.write(_split_section("Overall Results (all splits)", sub))
+                for sp in ("train", "val", "test"):
+                    sp_sub = sub[sub["Split"] == sp]
+                    if sp_sub.empty:
+                        continue
+                    f.write(_split_section(f"{sp.capitalize()} Split Results", sp_sub))
+
+            logger.info(f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}")
 
 
 def process(data_path):
@@ -372,12 +488,12 @@ def process(data_path):
     else:
         raise ValueError("SLI not implemented")
 
+    known_svcs = {c.split("_")[0] for c in data.columns if c != "time"}
+
     # == PROCESS ==
     func = globals()[args.method]
 
     try:
-        st = datetime.now()
-
         out = func(
             data,
             inject_time,
@@ -389,221 +505,49 @@ def process(data_path):
             n_iter=num_node,
             args=run_args,
         )
-        root_causes = out.get("ranks")
-        # print("==============")
-        # print(f"{data_path=}")
-        # print(root_causes[:5])
+        root_causes = out.get("ranks") or []
         dump_json(filename=rp, data={0: root_causes})
+
+        ranks = _normalise_ranks(root_causes, known_svcs)
+        row = {
+            "dataset":    args.dataset,
+            "fault_type": f"{service}_{metric}",
+            "run":        case,
+            "root_cause": service,
+            "split":      "test",
+            "model":      args.method,
+            "ac1":  _acc_at_k(ranks, service, 1),
+            "ac3":  _acc_at_k(ranks, service, 3),
+            "ac5":  _acc_at_k(ranks, service, 5),
+            "avg5": _avg_at_5(ranks, service),
+        }
+        for i in range(1, 11):
+            row[f"pred_{i}"] = ranks[i - 1] if len(ranks) >= i else ""
+        return row
+
     except Exception as e:
-        raise e
-        print(f"{args.method=} failed on {data_path=}")
-        print(e)
-        rp = join(result_path, f"{service}_{metric}_{case}_failed.json")
-        with open(rp, "w") as f:
+        print(f"{args.method=} failed on {data_path=}: {e}")
+        rp_fail = join(result_path, f"{service}_{metric}_{case}_failed.json")
+        with open(rp_fail, "w") as f:
             json.dump({"error": str(e)}, f)
+        return None
 
 
 start_time = datetime.now()
+_base_out_dir.mkdir(parents=True, exist_ok=True)
+_logger = _build_logger(_base_out_dir / f"{args.dataset}_{args.method}.log")
 
+all_rows = []
 for data_path in tqdm(sorted(data_paths)):
-    process(data_path)
+    row = process(data_path)
+    if row is not None:
+        all_rows.append(row)
 
 end_time = datetime.now()
 time_taken = end_time - start_time
-avg_speed = round(time_taken.total_seconds() / len(data_paths), 2)
+avg_speed = round(time_taken.total_seconds() / max(len(data_paths), 1), 2)
 
 
-# ======== EVALUTION ===========
-rps = glob.glob(join(result_path, "*.json"))
-services = sorted(list(set([basename(x).split("_")[0] for x in rps])))
-faults = sorted(list(set([basename(x).split("_")[1] for x in rps])))
-
-eval_data = {
-    "service-fault": [],
-    "top_1_service": [],
-    "top_3_service": [],
-    "top_5_service": [],
-    "avg@5_service": [],
-    "top_1_metric": [],
-    "top_3_metric": [],
-    "top_5_metric": [],
-    "avg@5_metric": [],
-}
-
-s_evaluator_all = Evaluator()
-f_evaluator_all = Evaluator()
-s_evaluator_cpu = Evaluator()
-f_evaluator_cpu = Evaluator()
-s_evaluator_mem = Evaluator()
-f_evaluator_mem = Evaluator()
-s_evaluator_lat = Evaluator()
-f_evaluator_lat = Evaluator()
-s_evaluator_loss = Evaluator()
-f_evaluator_loss = Evaluator()
-s_evaluator_io = Evaluator()
-f_evaluator_io = Evaluator()
-s_evaluator_socket = Evaluator()
-f_evaluator_socket = Evaluator()
-
-for service in services:
-    for fault in faults:
-        s_evaluator = Evaluator()
-        f_evaluator = Evaluator()
-
-        for rp in rps:
-            s, m = basename(rp).split("_")[:2]
-            if s != service or m != fault:
-                continue  # ignore
-
-            data = load_json(rp)
-            if "error" in data:
-                continue  # ignore
-
-            for i, ranks in data.items():
-                s_ranks = [
-                    Node(x.split("_")[0].replace("-db", ""), "unknown") for x in ranks
-                ]
-                # remove duplication
-                old_s_ranks = s_ranks.copy()
-                s_ranks = (
-                    [old_s_ranks[0]]
-                    + [
-                        old_s_ranks[i]
-                        for i in range(1, len(old_s_ranks))
-                        if old_s_ranks[i] not in old_s_ranks[:i]
-                    ]
-                    if old_s_ranks
-                    else []
-                )
-
-                f_ranks = []
-                for x in ranks:
-                    try:
-                        f_ranks.append(Node(x.split("_")[0], x.split("_")[1]))
-                    except:
-                        print(x)
-                        continue
-
-                s_evaluator.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                f_evaluator.add_case(ranks=f_ranks, answer=Node(service, fault))
-
-                if fault == "cpu":
-                    s_evaluator_cpu.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_cpu.add_case(ranks=f_ranks, answer=Node(service, fault))
-
-                    s_evaluator_all.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, fault))
-
-                elif fault == "mem":
-                    s_evaluator_mem.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_mem.add_case(ranks=f_ranks, answer=Node(service, fault))
-
-                    s_evaluator_all.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, fault))
-
-                elif fault == "delay":
-                    s_evaluator_lat.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_lat.add_case(
-                        ranks=f_ranks, answer=Node(service, "latency")
-                    )
-
-                    s_evaluator_all.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_all.add_case(
-                        ranks=f_ranks, answer=Node(service, "latency")
-                    )
-
-                elif fault == "loss":
-                    s_evaluator_loss.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_loss.add_case(
-                        ranks=f_ranks, answer=Node(service, "latency")
-                    )
-
-                    s_evaluator_all.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_all.add_case(
-                        ranks=f_ranks, answer=Node(service, "latency")
-                    )
-
-                elif fault == "disk":
-                    s_evaluator_io.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_io.add_case(
-                        ranks=f_ranks, answer=Node(service, "diskio")
-                    )
-
-                    s_evaluator_all.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_all.add_case(
-                        ranks=f_ranks, answer=Node(service, "diskio")
-                    )
-                elif fault == "socket":
-                    s_evaluator_socket.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_socket.add_case(
-                        ranks=f_ranks, answer=Node(service, "socket")
-                    )
-
-                    s_evaluator_all.add_case(
-                        ranks=s_ranks, answer=Node(service, "unknown")
-                    )
-                    f_evaluator_all.add_case(
-                        ranks=f_ranks, answer=Node(service, "socket")
-                    )
-
-        eval_data["service-fault"].append(f"{service}_{fault}")
-        eval_data["top_1_service"].append(s_evaluator.accuracy(1))
-        eval_data["top_3_service"].append(s_evaluator.accuracy(3))
-        eval_data["top_5_service"].append(s_evaluator.accuracy(5))
-        eval_data["avg@5_service"].append(s_evaluator.average(5))
-        eval_data["top_1_metric"].append(f_evaluator.accuracy(1))
-        eval_data["top_3_metric"].append(f_evaluator.accuracy(3))
-        eval_data["top_5_metric"].append(f_evaluator.accuracy(5))
-        eval_data["avg@5_metric"].append(f_evaluator.average(5))
-
-
-print("--- Evaluation results ---")
-for name, s_evaluator, f_evaluator in [
-    ("cpu", s_evaluator_cpu, f_evaluator_cpu),
-    ("mem", s_evaluator_mem, f_evaluator_mem),
-    ("io", s_evaluator_io, f_evaluator_io),
-    ("socket", s_evaluator_socket, f_evaluator_socket),
-    ("delay", s_evaluator_lat, f_evaluator_lat),
-    ("loss", s_evaluator_loss, f_evaluator_loss),
-]:
-    eval_data["service-fault"].append(f"overall_{name}")
-    eval_data["top_1_service"].append(s_evaluator.accuracy(1))
-    eval_data["top_3_service"].append(s_evaluator.accuracy(3))
-    eval_data["top_5_service"].append(s_evaluator.accuracy(5))
-    eval_data["avg@5_service"].append(s_evaluator.average(5))
-    eval_data["top_1_metric"].append(f_evaluator.accuracy(1))
-    eval_data["top_3_metric"].append(f_evaluator.accuracy(3))
-    eval_data["top_5_metric"].append(f_evaluator.accuracy(5))
-    eval_data["avg@5_metric"].append(f_evaluator.average(5))
-
-    if name == "io":
-        name = "disk"
-
-    if s_evaluator.average(5) is not None:
-        print(f"Avg@5-{name.upper()}:".ljust(12), round(s_evaluator.average(5), 2))
-
-
-print("---")
-print("Avg speed:", avg_speed)
+# ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) ===========
+save_results(all_rows, _base_out_dir, [args.dataset], _logger, args=args)
+_logger.info(f"Avg speed: {avg_speed}s/case | Total time: {time_taken}")
