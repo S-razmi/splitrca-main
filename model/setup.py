@@ -4,7 +4,19 @@ import warnings
 import torch
 from torch.utils.data import DataLoader
 
-from model.models import NodeLocalModel, NodeDummyModel, NodeTCNModel, GlobalFedRCA, GlobalTCNFedRCA, NodeGRUModel, GlobalGRUFedRCA, NodeXLSTMModel, GlobalXLSTMFedRCA, NodeTransformerModel, GlobalTransformerFedRCA
+from model.models import (
+    NodeLocalModel,
+    NodeDummyModel,
+    NodeTCNModel,
+    GlobalFedRCA,
+    GlobalTCNFedRCA,
+    NodeGRUModel,
+    GlobalGRUFedRCA,
+    NodeXLSTMModel,
+    GlobalXLSTMFedRCA,
+    NodeTransformerModel,
+    GlobalTransformerFedRCA,
+)
 from model.server import Server
 from model.client import RCAClient
 from utils.dataset import SequenceDataset
@@ -14,6 +26,7 @@ from utils.misc import (
     collate_sequence,
     normalize_dataset,
     get_split_report,
+    preprocess_dataset_like_baseline,
 )
 
 warnings.filterwarnings("ignore")
@@ -41,7 +54,12 @@ def prepare_datasets(
         print(f"⚠️ Skipping {dataset_dir}, not found")
         return {}
 
-    dataset = SequenceDataset(dataset_dir, from_cache=from_cache, input_freq=input_freq, exclude_features=exclude_features)
+    dataset = SequenceDataset(
+        dataset_dir,
+        from_cache=from_cache,
+        input_freq=input_freq,
+        exclude_features=exclude_features,
+    )
     if len(dataset) == 0:
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}
@@ -53,8 +71,14 @@ def prepare_datasets(
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
 
-    train_ds, val_ds, test_ds = normalize_dataset(
-        train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size=normalization_window_size
+    train_ds, val_ds, test_ds = preprocess_dataset_like_baseline(
+        train_ds,
+        val_ds,
+        test_ds,
+        use_logs,
+        use_traces,
+        use_metrics,
+        window_size=normalization_window_size,
     )
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
