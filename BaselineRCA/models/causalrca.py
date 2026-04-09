@@ -1,3 +1,4 @@
+import logging
 import math
 import time
 import warnings
@@ -11,12 +12,14 @@ from torch.optim import lr_scheduler
 
 warnings.filterwarnings("ignore")
 
+logger = logging.getLogger(__name__)
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.autograd import Variable
 
-from BaselineRCA.utils.time_series import preprocess, drop_constant
+from BaselineRCA.utils.time_series import preprocess, drop_constant, drop_near_constant
 
 _EPS = 1e-10
 
@@ -64,7 +67,7 @@ class MLPEncoder(nn.Module):  # NOTE
 
     def forward(self, inputs):
         if torch.sum(self.adj_A != self.adj_A):
-            print("nan error \n")
+            logger.warning("nan error in MLPEncoder.adj_A")
 
         # to amplify the value of A and accelerate convergence.
         adj_A1 = torch.sinh(3.0 * self.adj_A)
@@ -335,10 +338,10 @@ def causalrca(
         anomal_metric = anomal_metric[intersect]
         metric = pd.concat([normal_metric, anomal_metric], axis=0, ignore_index=True)
         data = metric
-        print(f"{normal_metric.shape=}")
-        print(f"{anomal_metric.shape=}")
-        print(f"{metric.shape=}")
-        print("with metric", data.shape)
+        logger.debug(f"{normal_metric.shape=}")
+        logger.debug(f"{anomal_metric.shape=}")
+        logger.debug(f"{metric.shape=}")
+        logger.debug("with metric %s", data.shape)
 
         # == logts ==
         logts = drop_constant(logts)
@@ -346,10 +349,10 @@ def causalrca(
         anomal_logts = logts[logts["time"] >= inject_time].drop(columns=["time"])
         log = pd.concat([normal_logts, anomal_logts], axis=0, ignore_index=True)
         data = pd.concat([data, log], axis=1)
-        print(f"{normal_logts.shape=}")
-        print(f"{anomal_logts.shape=}")
-        print(f"{log.shape=}")
-        print("with log", data.shape)
+        logger.debug(f"{normal_logts.shape=}")
+        logger.debug(f"{anomal_logts.shape=}")
+        logger.debug(f"{log.shape=}")
+        logger.debug("with log %s", data.shape)
         data.to_csv("debug_withlog.csv", index=False)
 
         # print(f"{normalize=} {addup=}")
@@ -405,8 +408,8 @@ def causalrca(
         intersect = [x for x in normal_metric.columns if x in anomal_metric.columns]
         normal_metric = normal_metric[intersect]
         anomal_metric = anomal_metric[intersect]
-        metric = pd.concat([normal_metric, anomal_metric], axis=0, ignore_index=True)
-        data = metric
+        data = pd.concat([normal_metric, anomal_metric], axis=0, ignore_index=True)
+
         # data = preprocess(
         #     data=data,
         #     dataset=dataset,
@@ -551,7 +554,7 @@ def causalrca(
             )
 
             if torch.sum(output != output):
-                print("nan error\n")
+                logger.warning("nan error in output")
 
             target = data
             preds = output
@@ -596,7 +599,7 @@ def causalrca(
             myA.data = stau(myA.data, CONFIG.tau_A * lr)
 
             if torch.sum(origin_A != origin_A):
-                print("nan error\n")
+                logger.warning("nan error in origin_A")
 
             # compute metrics
             graph = origin_A.data.clone().cpu().numpy()
@@ -669,13 +672,22 @@ def causalrca(
                         best_epoch = epoch
                         best_MSE_graph = graph
 
-                    if (epoch + 1) % _epoch_log_interval == 0 or epoch == CONFIG.epochs - 1:
+                    if (
+                        epoch + 1
+                    ) % _epoch_log_interval == 0 or epoch == CONFIG.epochs - 1:
                         elapsed = time.time() - start_time
-                        print(
-                            f"[CausalRCA] k={step_k+1}/{k_max_iter} c_A_iter={c_A_iter}"
-                            f" epoch={epoch+1}/{CONFIG.epochs}"
-                            f" ELBO={ELBO_loss:.4f} NLL={NLL_loss:.4f} MSE={MSE_loss:.4f}"
-                            f" elapsed={elapsed:.1f}s"
+                        logger.info(
+                            "[CausalRCA] k=%d/%d c_A_iter=%d epoch=%d/%d"
+                            " ELBO=%.4f NLL=%.4f MSE=%.4f elapsed=%.1fs",
+                            step_k + 1,
+                            k_max_iter,
+                            c_A_iter,
+                            epoch + 1,
+                            CONFIG.epochs,
+                            ELBO_loss,
+                            NLL_loss,
+                            MSE_loss,
+                            elapsed,
                         )
 
                 if ELBO_loss > 2 * best_ELBO_loss:
@@ -694,10 +706,14 @@ def causalrca(
             h_A_old = h_A_new.item()
             lambda_A += c_A * h_A_new.item()
             elapsed = time.time() - start_time
-            print(
-                f"[CausalRCA] k={step_k+1}/{k_max_iter} done"
-                f" h_A={h_A_new.item():.2e} c_A={c_A:.2e} lambda_A={lambda_A:.4f}"
-                f" elapsed={elapsed:.1f}s"
+            logger.info(
+                "[CausalRCA] k=%d/%d done h_A=%.2e c_A=%.2e lambda_A=%.4f elapsed=%.1fs",
+                step_k + 1,
+                k_max_iter,
+                h_A_new.item(),
+                c_A,
+                lambda_A,
+                elapsed,
             )
 
             if h_A_new.item() <= h_tol:
@@ -709,7 +725,7 @@ def causalrca(
         graph[np.abs(graph) < 0.3] = 0
 
     except KeyboardInterrupt:
-        print("Done!")
+        logger.info("[CausalRCA] interrupted by user")
 
     adj = graph
     adj = np.abs(adj.T)
@@ -756,4 +772,4 @@ if __name__ == "__main__":
     data = pd.concat([normal_df, anomalous_df], ignore_index=True)
 
     output = causalrca(data, inject_time=None, dataset="ob")
-    print(output)
+    logger.info("causalrca output: %s", output)
