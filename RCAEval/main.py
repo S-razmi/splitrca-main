@@ -52,7 +52,12 @@ def _fault_type(fault_id: str) -> str:
     return fault_id.rsplit("_", 1)[-1]
 
 
-def _split_data_paths(data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO, min_train_size=SPLIT_MIN_TRAIN):
+def _split_data_paths(
+    data_paths,
+    seed=SPLIT_SEED,
+    train_ratio=SPLIT_TRAIN_RATIO,
+    min_train_size=SPLIT_MIN_TRAIN,
+):
     """Return (train_paths, val_paths, test_paths) using the same algorithm as
     get_fault_type_splits() in utils/misc.py."""
     rng = random.Random(seed)
@@ -96,16 +101,21 @@ def _split_data_paths(data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
     leftovers = [exp for exps in remaining.values() for exp in exps]
     rng.shuffle(leftovers)
     for exp in leftovers:
-        defns = [("train", target_train - len(train_exps)),
-                 ("val",   target_val   - len(val_exps)),
-                 ("test",  target_test  - len(test_exps))]
+        defns = [
+            ("train", target_train - len(train_exps)),
+            ("val", target_val - len(val_exps)),
+            ("test", target_test - len(test_exps)),
+        ]
         defns.sort(key=lambda x: x[1], reverse=True)
-        {"train": train_exps, "val": val_exps, "test": test_exps}[defns[0][0]].append(exp)
+        {"train": train_exps, "val": val_exps, "test": test_exps}[defns[0][0]].append(
+            exp
+        )
 
     def _collect(exps):
         return [p for exp in exps for p in exp_to_paths[exp]]
 
     return _collect(train_exps), _collect(val_exps), _collect(test_exps)
+
 
 from RCAEval.io.time_series import drop_constant, drop_time, preprocess
 from RCAEval.utility import (
@@ -163,9 +173,7 @@ except ImportError:
 
 def parse_args():
     parser = argparse.ArgumentParser(description="RCAEval evaluation")
-    parser.add_argument(
-        "--method", type=str, help="Choose a method.", default="microcause"
-    )
+    parser.add_argument("--method", type=str, help="Choose a method.", default="baro")
     parser.add_argument(
         "--dataset",
         type=str,
@@ -216,18 +224,18 @@ _DATA_ROOT = join(_PROJECT_ROOT, "data")
 
 DATASET_MAP = {
     "online-boutique": join(_DATA_ROOT, "online-boutique"),
-    "sock-shop-1":     join(_DATA_ROOT, "sock-shop-1"),
-    "sock-shop-2":     join(_DATA_ROOT, "sock-shop-2"),
-    "train-ticket":    join(_DATA_ROOT, "train-ticket"),
-    "re1-ob":          join(_DATA_ROOT, "RE1-OB"),
-    "re1-ss":          join(_DATA_ROOT, "RE1-SS"),
-    "re1-tt":          join(_DATA_ROOT, "RE1-TT"),
-    "re2-ob":          join(_DATA_ROOT, "RE2-OB"),
-    "re2-ss":          join(_DATA_ROOT, "RE2-SS"),
-    "re2-tt":          join(_DATA_ROOT, "RE2-TT"),
-    "re3-ob":          join(_DATA_ROOT, "RE3-OB"),
-    "re3-ss":          join(_DATA_ROOT, "RE3-SS"),
-    "re3-tt":          join(_DATA_ROOT, "RE3-TT"),
+    "sock-shop-1": join(_DATA_ROOT, "sock-shop-1"),
+    "sock-shop-2": join(_DATA_ROOT, "sock-shop-2"),
+    "train-ticket": join(_DATA_ROOT, "train-ticket"),
+    "re1-ob": join(_DATA_ROOT, "RE1-OB"),
+    "re1-ss": join(_DATA_ROOT, "RE1-SS"),
+    "re1-tt": join(_DATA_ROOT, "RE1-TT"),
+    "re2-ob": join(_DATA_ROOT, "RE2-OB"),
+    "re2-ss": join(_DATA_ROOT, "RE2-SS"),
+    "re2-tt": join(_DATA_ROOT, "RE2-TT"),
+    "re3-ob": join(_DATA_ROOT, "RE3-OB"),
+    "re3-ss": join(_DATA_ROOT, "RE3-SS"),
+    "re3-tt": join(_DATA_ROOT, "RE3-TT"),
 }
 dataset = DATASET_MAP[args.dataset]
 
@@ -253,7 +261,9 @@ else:
     # Apply the same train/val/test split as the main training pipeline
     # so that evaluation is only over the held-out test cases.
     data_paths = sorted(data_paths)
-    _, _, data_paths = _split_data_paths(data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO)
+    _, _, data_paths = _split_data_paths(
+        data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
+    )
     print(
         f"[split] seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO} → "
         f"{len(data_paths)} test paths"
@@ -268,14 +278,14 @@ output_path = "output"
 result_path = join(output_path, "results")
 os.makedirs(result_path, exist_ok=True)
 
-_base_out_dir = Path(_PROJECT_ROOT) / "outputs"
-
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 def _build_logger(log_path: Path) -> logging.Logger:
     logger = logging.getLogger("rcaeval")
     logger.setLevel(logging.DEBUG)
-    fmt = logging.Formatter("%(asctime)s  %(levelname)-7s  %(message)s", datefmt="%H:%M:%S")
+    fmt = logging.Formatter(
+        "%(asctime)s  %(levelname)-7s  %(message)s", datefmt="%H:%M:%S"
+    )
     ch = logging.StreamHandler(sys.stdout)
     ch.setLevel(logging.INFO)
     ch.setFormatter(fmt)
@@ -319,11 +329,20 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
 
     from prettytable import PrettyTable
 
-    df = pd.DataFrame(all_rows).rename(columns={
-        "ac1": "AC@1", "ac3": "AC@3", "ac5": "AC@5", "avg5": "Avg@5",
-        "fault_type": "Fault Type", "root_cause": "Root Cause",
-        "dataset": "Dataset", "run": "Run", "model": "Model", "split": "Split",
-    })
+    df = pd.DataFrame(all_rows).rename(
+        columns={
+            "ac1": "AC@1",
+            "ac3": "AC@3",
+            "ac5": "AC@5",
+            "avg5": "Avg@5",
+            "fault_type": "Fault Type",
+            "root_cause": "Root Cause",
+            "dataset": "Dataset",
+            "run": "Run",
+            "model": "Model",
+            "split": "Split",
+        }
+    )
 
     pred_cols = [f"pred_{i}" for i in range(1, 11)]
 
@@ -333,7 +352,7 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
             if sub.empty:
                 continue
 
-            combo_dir = base_out_dir / f"{ds_name}_{model_name}_baseline"
+            combo_dir = base_out_dir
             combo_dir.mkdir(parents=True, exist_ok=True)
 
             # detailed.csv
@@ -349,21 +368,38 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                 lines = [f"[{label}]\n"]
                 ot = PrettyTable()
                 ot.field_names = ["Model", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
-                ot.add_row([
-                    model_name.upper(), len(sdf),
-                    f"{sdf['AC@1'].mean():.4f}", f"{sdf['AC@3'].mean():.4f}",
-                    f"{sdf['AC@5'].mean():.4f}", f"{sdf['Avg@5'].mean():.4f}",
-                ])
+                ot.add_row(
+                    [
+                        model_name.upper(),
+                        len(sdf),
+                        f"{sdf['AC@1'].mean():.4f}",
+                        f"{sdf['AC@3'].mean():.4f}",
+                        f"{sdf['AC@5'].mean():.4f}",
+                        f"{sdf['Avg@5'].mean():.4f}",
+                    ]
+                )
                 lines.append(str(ot) + "\n")
                 ft_table = PrettyTable()
-                ft_table.field_names = ["Fault Type", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                ft_table.field_names = [
+                    "Fault Type",
+                    "Samples",
+                    "AC@1",
+                    "AC@3",
+                    "AC@5",
+                    "Avg@5",
+                ]
                 for ftype in sorted(sdf["Fault Type"].unique()):
                     fs = sdf[sdf["Fault Type"] == ftype]
-                    ft_table.add_row([
-                        ftype, len(fs),
-                        f"{fs['AC@1'].mean():.4f}", f"{fs['AC@3'].mean():.4f}",
-                        f"{fs['AC@5'].mean():.4f}", f"{fs['Avg@5'].mean():.4f}",
-                    ])
+                    ft_table.add_row(
+                        [
+                            ftype,
+                            len(fs),
+                            f"{fs['AC@1'].mean():.4f}",
+                            f"{fs['AC@3'].mean():.4f}",
+                            f"{fs['AC@5'].mean():.4f}",
+                            f"{fs['Avg@5'].mean():.4f}",
+                        ]
+                    )
                 lines.append("[Per-Fault Type]\n" + str(ft_table) + "\n")
                 return "\n".join(lines)
 
@@ -384,7 +420,9 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                         continue
                     f.write(_split_section(f"{sp.capitalize()} Split Results", sp_sub))
 
-            logger.info(f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}")
+            logger.info(
+                f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}"
+            )
 
 
 def process(data_path):
@@ -422,16 +460,28 @@ def process(data_path):
     # while dropping infra nodes (gke-*, loadgenerator, redis, etc.).
     if "RE2-TT" in data_path or "train-ticket" in data_path or "fse-tt" in data_path:
         _svc_base = _TT_SERVICE_BASE
-    elif "RE2-SS" in data_path or "sock-shop" in data_path or "fse-ss" in data_path or "my-sock-shop" in data_path:
+    elif (
+        "RE2-SS" in data_path
+        or "sock-shop" in data_path
+        or "fse-ss" in data_path
+        or "my-sock-shop" in data_path
+    ):
         _svc_base = _SS_SERVICE_BASE
-    elif "RE2-OB" in data_path or "online-boutique" in data_path or "fse-ob" in data_path:
+    elif (
+        "RE2-OB" in data_path or "online-boutique" in data_path or "fse-ob" in data_path
+    ):
         _svc_base = _OB_SERVICE_BASE
     else:
         _svc_base = None
 
     if _svc_base is not None:
-        data = data[[c for c in data.columns
-                     if c == "time" or c.split("_")[0].rsplit("-", 1)[0] in _svc_base]]
+        data = data[
+            [
+                c
+                for c in data.columns
+                if c == "time" or c.split("_")[0].rsplit("-", 1)[0] in _svc_base
+            ]
+        ]
 
     # handle inf
     data = data.replace([np.inf, -np.inf], np.nan)
@@ -490,6 +540,10 @@ def process(data_path):
 
     known_svcs = {c.split("_")[0] for c in data.columns if c != "time"}
 
+    _logger.info(
+        f"[{args.dataset}] Fault: {service}_{metric} | Run: {case} | Root Cause: {service}"
+    )
+
     # == PROCESS ==
     func = globals()[args.method]
 
@@ -510,23 +564,30 @@ def process(data_path):
 
         ranks = _normalise_ranks(root_causes, known_svcs)
         row = {
-            "dataset":    args.dataset,
+            "dataset": args.dataset,
             "fault_type": f"{service}_{metric}",
-            "run":        case,
+            "run": case,
             "root_cause": service,
-            "split":      "test",
-            "model":      args.method,
-            "ac1":  _acc_at_k(ranks, service, 1),
-            "ac3":  _acc_at_k(ranks, service, 3),
-            "ac5":  _acc_at_k(ranks, service, 5),
+            "split": "test",
+            "model": args.method,
+            "ac1": _acc_at_k(ranks, service, 1),
+            "ac3": _acc_at_k(ranks, service, 3),
+            "ac5": _acc_at_k(ranks, service, 5),
             "avg5": _avg_at_5(ranks, service),
         }
         for i in range(1, 11):
             row[f"pred_{i}"] = ranks[i - 1] if len(ranks) >= i else ""
+
+        _logger.info(
+            f"  -> {args.method.upper():<12} | Pred: {row['pred_1']} | "
+            f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
+        )
         return row
 
     except Exception as e:
-        print(f"{args.method=} failed on {data_path=}: {e}")
+        _logger.warning(
+            f"  -> {args.method.upper()} FAILED on {service}_{metric}/{case}: {e}"
+        )
         rp_fail = join(result_path, f"{service}_{metric}_{case}_failed.json")
         with open(rp_fail, "w") as f:
             json.dump({"error": str(e)}, f)
@@ -534,8 +595,18 @@ def process(data_path):
 
 
 start_time = datetime.now()
+_run_tag = f"{args.dataset}_{args.method}_baseline"
+_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+_base_out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / _timestamp
 _base_out_dir.mkdir(parents=True, exist_ok=True)
-_logger = _build_logger(_base_out_dir / f"{args.dataset}_{args.method}.log")
+_logger = _build_logger(_base_out_dir / "run.log")
+
+_logger.info(f"Output directory : {_base_out_dir}")
+_logger.info(f"Dataset          : {args.dataset}")
+_logger.info(f"Method           : {args.method}")
+_logger.info(
+    f"Test cases       : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
+)
 
 all_rows = []
 for data_path in tqdm(sorted(data_paths)):

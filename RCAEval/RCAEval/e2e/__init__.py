@@ -1,5 +1,6 @@
 import os
 import warnings
+
 warnings.filterwarnings("ignore")
 
 import numpy as np
@@ -20,21 +21,27 @@ from RCAEval.utility import is_py310, is_py312
 
 def rca(func):
     """RCA Wrapper to tolerate the case when the RCA algorithm fails."""
+
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except Exception as e:
             from RCAEval.io.time_series import preprocess
-            data = preprocess(data=args[0], dataset=kwargs.get("dataset"), dk_select_useful=False)
+
+            data = preprocess(
+                data=args[0], dataset=kwargs.get("dataset"), dk_select_useful=False
+            )
             dummy = data.columns.to_list()
             return {"adj": [], "node_names": dummy, "ranks": dummy}
+
     return wrapper
 
+
 if is_py310() or is_py312():
-    try:
-        from .causalai import causalai
-    except Exception as e:
-        pass
+    # try:
+    #     from .causalai import causalai
+    # except Exception as e:
+    #     pass
     from .baro import baro, mmbaro, mmnsigma
     from .causalrca import causalrca
     from .circa import circa
@@ -71,7 +78,9 @@ def dummy(data, inject_time=None, dataset=None, *args, **kwargs):
         root_causes:
     """
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     cols = data.columns.to_list()
@@ -85,7 +94,15 @@ def dummy(data, inject_time=None, dataset=None, *args, **kwargs):
     return {"adj": adj, "ranks": root_causes}
 
 
-def nsigma(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomalies=None, **kwargs):
+def nsigma(
+    data,
+    inject_time=None,
+    dataset=None,
+    num_loop=None,
+    sli=None,
+    anomalies=None,
+    **kwargs,
+):
     if anomalies is None:
         normal_df = data[data["time"] < inject_time]
         anomal_df = data[data["time"] >= inject_time]
@@ -95,11 +112,15 @@ def nsigma(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomal
         anomal_df = data.tail(len(data) - anomalies[0])
 
     normal_df = preprocess(
-        data=normal_df, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=normal_df,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     anomal_df = preprocess(
-        data=anomal_df, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=anomal_df,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     # intersect
@@ -127,11 +148,14 @@ def nsigma(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomal
     }
 
 
-
-
-
 def e_diagnosis(
-    data, inject_time=None, dataset=None, num_loop=None, sli=None, anomalies=None, **kwargs
+    data,
+    inject_time=None,
+    dataset=None,
+    num_loop=None,
+    sli=None,
+    anomalies=None,
+    **kwargs,
 ):
     from pyrca.analyzers.epsilon_diagnosis import EpsilonDiagnosis
 
@@ -150,11 +174,15 @@ def e_diagnosis(
         print(f"{len(normal_df)=} {len(anomal_df)=}")
 
     normal_df = preprocess(
-        data=normal_df, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=normal_df,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     anomal_df = preprocess(
-        data=anomal_df, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=anomal_df,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     # intersect
@@ -180,7 +208,15 @@ def e_diagnosis(
     }
 
 
-def ht(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomalies=None, **kwargs):
+def ht(
+    data,
+    inject_time=None,
+    dataset=None,
+    num_loop=None,
+    sli=None,
+    anomalies=None,
+    **kwargs,
+):
     from pyrca.analyzers.ht import HT, HTConfig
     from pyrca.graphs.causal.fges import FGES, FGESConfig
     from pyrca.graphs.causal.pc import PC
@@ -197,11 +233,15 @@ def ht(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomalies=
 
     # preprocess data
     normal_df = preprocess(
-        data=normal_df, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=normal_df,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     anomal_df = preprocess(
-        data=anomal_df, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=anomal_df,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     intersects = [x for x in normal_df.columns if x in anomal_df.columns]
@@ -250,7 +290,3 @@ def ht(data, inject_time=None, dataset=None, num_loop=None, sli=None, anomalies=
         "node_names": normal_df.columns.to_list(),
         "ranks": ranks,
     }
-
-
-
-
