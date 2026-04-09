@@ -14,24 +14,30 @@ def process_fedrca(args):
     processed_root = Path(args.processed_dir)
     all_dirs = [
         tb
-        for phase in sorted(processed_root.iterdir()) if phase.is_dir()
-        for tb in sorted(phase.iterdir()) if tb.is_dir()
+        for phase in sorted(processed_root.iterdir())
+        if phase.is_dir()
+        for tb in sorted(phase.iterdir())
+        if tb.is_dir()
     ]
     if args.data_group != ["all"]:
         all_dirs = [d for d in all_dirs if d.name in args.data_group]
 
     if not all_dirs:
-        print(f"⚠️  No datasets found under '{args.processed_dir}' matching {args.data_group}")
+        print(
+            f"⚠️  No datasets found under '{args.processed_dir}' matching {args.data_group}"
+        )
         return
 
     print(f"\n📂 Found {len(all_dirs)} dataset(s): {[d.name for d in all_dirs]}\n")
 
     # Create ONE shared output folder for the whole run
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = os.path.join(args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}")
+    out_dir = os.path.join(
+        args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}"
+    )
     os.makedirs(out_dir, exist_ok=True)
 
-     # --- Process each dataset independently ---
+    # --- Process each dataset independently ---
     for dataset_dir in all_dirs:
         print(f"\n{'='*60}")
         print(f"  Dataset: {dataset_dir.name}")
@@ -40,19 +46,19 @@ def process_fedrca(args):
         # 1. Load + split + normalise this one dataset
         exclude_features = [
             # 'trace-lat-p95',
-            'trace-in-edge-cv',
+            "trace-in-edge-cv",
             #  'trace-lat-p99',
-            'trace-out-edge-reqcount',
-            'trace-in-edge-reqcount',
+            "trace-out-edge-reqcount",
+            "trace-in-edge-reqcount",
             #  'trace-lat-mean',
-            'trace-in-edge-p95',
-            'trace-cp-ratio',
+            "trace-in-edge-p95",
+            "trace-cp-ratio",
             #  'trace-reqcount',
-            'trace-out-edge-cv',
-            'trace-cp-contribution',
+            "trace-out-edge-cv",
+            "trace-cp-contribution",
             #  'trace-lat-cv',
-            'trace-out-edge-p95',
-            ]
+            "trace-out-edge-p95",
+        ]
         if exclude_features:
             print(f"  🚫 Excluding features: {exclude_features}")
 
@@ -77,9 +83,15 @@ def process_fedrca(args):
         clients, server, _ = setup_devices(dataset, args)
 
         # 3. Train + evaluate (shared output folder, tagged with dataset name)
-        run_env(clients, server, args.num_rounds, args.local_epoch, args,
-                out_dir=out_dir, dataset=dataset_dir.name)
-
+        run_env(
+            clients,
+            server,
+            args.num_rounds,
+            args.local_epoch,
+            args,
+            out_dir=out_dir,
+            dataset=dataset_dir.name,
+        )
 
 
 if __name__ == "__main__":
@@ -94,7 +106,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--enable_fl",
         type=bool,
-        default=True,
+        default=False,
         help="enable federated learning;",
     )
 
@@ -135,16 +147,22 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=['RE2-TT','RE3-TT'],
+        default=["RE2-SS"],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=10
     )
     parser.add_argument(
-        "--normalization_window_size", help="Window size for historical graphs", type=int, default=30
+        "--normalization_window_size",
+        help="Window size for historical graphs",
+        type=int,
+        default=30,
     )
     parser.add_argument(
-        "--input_freq", help="Input frequency for preprocessing", type=str, default="15s"
+        "--input_freq",
+        help="Input frequency for preprocessing",
+        type=str,
+        default="15s",
     )
     parser.add_argument(
         "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
@@ -159,14 +177,15 @@ if __name__ == "__main__":
         "--use_traces", help="include traces in input", type=bool, default=True
     )
 
-    parser.add_argument(
-        "--from_cache", help="use cached data", type=bool, default=True
-    )
+    parser.add_argument("--from_cache", help="use cached data", type=bool, default=True)
     parser.add_argument(
         "--baseline_samples", help="Number of baseline samples", type=int, default=3
     )
     parser.add_argument(
-        "--threshold_multiplier", help="Temperature for evaluation", type=float, default=1.4
+        "--threshold_multiplier",
+        help="Temperature for evaluation",
+        type=float,
+        default=1.4,
     )
     parser.add_argument(
         "--consecutive_anomaly_steps",
@@ -187,10 +206,16 @@ if __name__ == "__main__":
         default=0.2,
     )
     parser.add_argument(
-        "--save_weights", action="store_true", help="Save the best weights based on validation F1.", default=True
+        "--save_weights",
+        action="store_true",
+        help="Save the best weights based on validation F1.",
+        default=True,
     )
     parser.add_argument(
-        "--load_weights", type=str, default=None, help="Path to weights file to load. If provided, skips training."
+        "--load_weights",
+        type=str,
+        default=None,
+        help="Path to weights file to load. If provided, skips training.",
     )
     # ---- TCN-specific hyper-parameters (only used when --model tcn) ----------
     parser.add_argument(
@@ -227,16 +252,28 @@ if __name__ == "__main__":
         "--xlstm_layers", type=int, default=1, help="Number of layers in xLSTM."
     )
     parser.add_argument(
-        "--xlstm_dropout", type=float, default=0.1, help="Dropout probability for xLSTM."
+        "--xlstm_dropout",
+        type=float,
+        default=0.1,
+        help="Dropout probability for xLSTM.",
     )
     parser.add_argument(
-        "--transformer_layers", type=int, default=1, help="Number of layers in Transformer."
+        "--transformer_layers",
+        type=int,
+        default=1,
+        help="Number of layers in Transformer.",
     )
     parser.add_argument(
-        "--transformer_nhead", type=int, default=4, help="Number of attention heads in Transformer."
+        "--transformer_nhead",
+        type=int,
+        default=4,
+        help="Number of attention heads in Transformer.",
     )
     parser.add_argument(
-        "--transformer_dropout", type=float, default=0.1, help="Dropout for Transformer."
+        "--transformer_dropout",
+        type=float,
+        default=0.1,
+        help="Dropout for Transformer.",
     )
     try:
         args = parser.parse_args()
