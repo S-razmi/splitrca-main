@@ -111,7 +111,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=7, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -120,7 +120,7 @@ if __name__ == "__main__":
         "--lr", type=float, default=0.01, help="learning rate for inner solver;"
     )
     parser.add_argument(
-        "--hidden", type=int, default=16, help="Number of hidden units."
+        "--hidden", type=int, default=64, help="Number of hidden units."
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
 
@@ -147,16 +147,16 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-SS"],
+        default=["RE2-TT"],
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=10
+        "--window_size", help="Window size for historical graphs", type=int, default=3
     )
     parser.add_argument(
         "--normalization_window_size",
         help="Window size for historical graphs",
         type=int,
-        default=30,
+        default=27,
     )
     parser.add_argument(
         "--input_freq",
@@ -185,7 +185,7 @@ if __name__ == "__main__":
         "--threshold_multiplier",
         help="Temperature for evaluation",
         type=float,
-        default=1.4,
+        default=1.12,
     )
     parser.add_argument(
         "--consecutive_anomaly_steps",
@@ -197,19 +197,25 @@ if __name__ == "__main__":
         "--rca_lookback",
         help="Number of steps before the first detected anomaly to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
-        default=2,
+        default=1,
     )
     parser.add_argument(
         "--pagerank_alpha",
         help="Teleport probability for PageRank ranking.",
         type=float,
-        default=0.2,
+        default=0.22,
     )
     parser.add_argument(
         "--save_weights",
         action="store_true",
         help="Save the best weights based on validation F1.",
         default=True,
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        default=True,
+        help="After training, load best weights and evaluate on the test split.",
     )
     parser.add_argument(
         "--load_weights",

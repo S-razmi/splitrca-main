@@ -86,6 +86,11 @@ def run_env(
 
     best_val_f1 = -1.0
 
+    # Pre-compute the path so we can reload it after training
+    _weights_dir = "weights"
+    _weight_filename = f"best_weights_{dataset}.pt" if dataset else "best_weights.pt"
+    best_weights_path = os.path.join(_weights_dir, _weight_filename)
+
     # -----------------------------------------------------------
     # Main Communication Loop
     # -----------------------------------------------------------
@@ -303,13 +308,117 @@ def run_env(
                 combined_val_score = (w_val_ad_f1 + w_val_avg_5) / 2.0
                 if combined_val_score > best_val_f1:
                     best_val_f1 = combined_val_score
-                    weights_dir = "weights"
-                    os.makedirs(weights_dir, exist_ok=True)
-                    weight_filename = f"best_weights_{dataset}.pt" if dataset else "best_weights.pt"
-                    save_path = os.path.join(weights_dir, weight_filename)
-                    print(f"Validation score (F1 + Avg@5)/2 improved to {best_val_f1:.4f}. Saving weights to {save_path}")
+                    os.makedirs(_weights_dir, exist_ok=True)
+                    print(f"Validation score (F1 + Avg@5)/2 improved to {best_val_f1:.4f}. Saving weights to {best_weights_path}")
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
-                        torch.save({"aggregated_node_weights": server.aggregated_node_weights}, save_path)
+                        torch.save({"aggregated_node_weights": server.aggregated_node_weights}, best_weights_path)
                     else:
                         client_weights = {client.id: client.get_public_weights() for client in clients}
-                        torch.save(client_weights, save_path)
+                        torch.save(client_weights, best_weights_path)
+
+    # -----------------------------------------------------------
+    # Post-Training: Test Evaluation (only when --test is set)
+    # -----------------------------------------------------------
+    if not getattr(args, "test", False):
+        return
+
+    # Load best weights before testing
+    if getattr(args, "save_weights", False) and not getattr(args, "load_weights", "") and os.path.exists(best_weights_path):
+        print(f"\nLoading best weights from {best_weights_path} for test evaluation...")
+        try:
+            saved = torch.load(best_weights_path, map_location=args.device)
+            if "aggregated_node_weights" in saved:
+                for client in clients:
+                    client.set_public_weights(saved["aggregated_node_weights"])
+            else:
+                for client in clients:
+                    if client.id in saved:
+                        client.set_public_weights(saved[client.id])
+            print("Best weights loaded successfully.")
+        except Exception as e:
+            print(f"Warning: failed to load best weights for test evaluation: {e}")
+
+    print(f"\n{'='*75}")
+    print(f"{ds_tag}TEST EVALUATION")
+    print(f"{'='*75}")
+
+    test_metrics = {
+        "ids": [],
+        "sizes": [],
+        "test_rec_loss": [],
+        "test_ad_f1": [],
+        "test_ad_prec": [],
+        "test_ad_rec": [],
+        "test_avg_5": [],
+    }
+
+    for client in clients:
+        test_results = client.evaluate(
+            loader_name="test",
+            baseline_samples=args.baseline_samples,
+            threshold_multiplier=args.threshold_multiplier,
+            consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+            rca_lookback=args.rca_lookback,
+            pagerank_alpha=args.pagerank_alpha,
+            log_file=log_file,
+            csv_file=eval_csv,
+            save_dir=out_dir,
+        )
+        test_metrics["ids"].append(client.id)
+        test_metrics["sizes"].append(client.train_size)
+        test_metrics["test_rec_loss"].append(test_results["val_rec_loss"])
+        test_metrics["test_ad_f1"].append(test_results["ad_f1_score"])
+        test_metrics["test_ad_prec"].append(test_results["ad_prec_score"])
+        test_metrics["test_ad_rec"].append(test_results["ad_rec_score"])
+        test_metrics["test_avg_5"].append(test_results["rca_acc"][3])
+
+        print(
+            f"  Client {client.id} ({client.name}):\n"
+            f"    Test | Recon: {test_results['val_rec_loss']:.4f} | "
+            f"AD F1: {test_results['ad_f1_score']:.4f} "
+            f"(Prec: {test_results['ad_prec_score']:.4f}, Rec: {test_results['ad_rec_score']:.4f}) | "
+            f"AC@1 {test_results['rca_acc'][0]:.2f}, Avg@5 {test_results['rca_acc'][3]:.2f}"
+        )
+
+    total_test_samples = sum(test_metrics["sizes"])
+
+    def weighted_avg_test(key):
+        if not test_metrics[key] or total_test_samples == 0:
+            return 0.0
+        return sum(v * s for v, s in zip(test_metrics[key], test_metrics["sizes"])) / total_test_samples
+
+    w_test_rec_loss = weighted_avg_test("test_rec_loss")
+    w_test_ad_f1    = weighted_avg_test("test_ad_f1")
+    w_test_ad_prec  = weighted_avg_test("test_ad_prec")
+    w_test_ad_rec   = weighted_avg_test("test_ad_rec")
+    w_test_avg_5    = weighted_avg_test("test_avg_5")
+
+    print("-" * 75)
+    print(f"TEST Summary | Total Samples: {total_test_samples}")
+    print(f"Reconstruction Loss : {w_test_rec_loss:.4f}")
+    print(f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f})")
+    print(f"RCA Avg@5           : {w_test_avg_5:.4f}")
+    print("-" * 75)
+
+    test_log_msg = (
+        f"\n{'='*70}\n"
+        f"{ds_tag}TEST RESULTS (best weights)\n"
+        f"  RecLoss={w_test_rec_loss:.4f}  "
+        f"AD_F1={w_test_ad_f1:.4f}  "
+        f"AD_Prec={w_test_ad_prec:.4f}  "
+        f"AD_Rec={w_test_ad_rec:.4f}  "
+        f"RCA_Avg5={w_test_avg_5:.4f}\n"
+        f"{'='*70}\n"
+    )
+    with open(log_file, "a") as f:
+        f.write(test_log_msg)
+
+    test_summary_df = pd.DataFrame({
+        "round":         ["test"],
+        "test_rec_loss": [w_test_rec_loss],
+        "test_ad_f1":    [w_test_ad_f1],
+        "test_ad_prec":  [w_test_ad_prec],
+        "test_ad_rec":   [w_test_ad_rec],
+        "test_avg5":     [w_test_avg_5],
+    })
+    test_summary_df.to_csv(log_csv, mode="a", header=False, index=False)
