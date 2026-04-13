@@ -152,6 +152,8 @@ if is_py312():
         ntlr_randomwalk,
         pc_pagerank,
         pc_randomwalk,
+        pdiagnose,
+        rcd,
         run,
         tracerca,
     )
@@ -173,7 +175,20 @@ except ImportError:
 
 def parse_args():
     parser = argparse.ArgumentParser(description="RCAEval evaluation")
-    parser.add_argument("--method", type=str, help="Choose a method.", default="baro")
+    parser.add_argument(
+        "--method",
+        type=str,
+        help="Choose a method.",
+        default="nsigma",
+        choices=[
+            "baro", "causalrca", "circa", "cloudranger", "cmlp_pagerank",
+            "dummy", "e_diagnosis", "easyrca", "fci_pagerank", "fci_randomwalk",
+            "ges_pagerank", "granger_pagerank", "granger_randomwalk",
+            "lingam_pagerank", "lingam_randomwalk", "micro_diag", "microcause",
+            "microrank", "mscred", "nsigma", "ntlr_pagerank", "ntlr_randomwalk",
+            "pc_pagerank", "pc_randomwalk", "pdiagnose", "rcd", "run", "tracerca",
+        ],
+    )
     parser.add_argument(
         "--dataset",
         type=str,
@@ -208,6 +223,12 @@ def parse_args():
         "--test",
         action="store_true",
         help="Perform smoke test on certain methods without fully run on all data",
+    )
+    parser.add_argument(
+        "--resume-dir",
+        type=str,
+        default=None,
+        help="Resume from a previous run's output directory (skips already-completed samples)",
     )
     args = parser.parse_args()
 
@@ -596,10 +617,32 @@ def process(data_path):
 
 start_time = datetime.now()
 _run_tag = f"{args.dataset}_{args.method}_baseline"
-_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-_base_out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / _timestamp
+
+if args.resume_dir is not None:
+    _base_out_dir = Path(args.resume_dir)
+    if not _base_out_dir.exists():
+        raise FileNotFoundError(f"Resume directory not found: {_base_out_dir}")
+else:
+    _timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    _base_out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / _timestamp
+
 _base_out_dir.mkdir(parents=True, exist_ok=True)
 _logger = _build_logger(_base_out_dir / "run.log")
+
+_rows_jsonl = _base_out_dir / "rows.jsonl"
+
+# ── Load previously completed rows when resuming ─────────────────────────────
+_completed_keys: set[str] = set()
+all_rows: list[dict] = []
+if _rows_jsonl.exists():
+    with open(_rows_jsonl, "r", encoding="utf-8") as _f:
+        for _line in _f:
+            _line = _line.strip()
+            if _line:
+                _r = json.loads(_line)
+                all_rows.append(_r)
+                _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
+    _logger.info(f"Resuming: loaded {len(all_rows)} previously completed rows.")
 
 _logger.info(f"Output directory : {_base_out_dir}")
 _logger.info(f"Dataset          : {args.dataset}")
@@ -608,15 +651,31 @@ _logger.info(
     f"Test cases       : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
 )
 
-all_rows = []
-for data_path in tqdm(sorted(data_paths)):
+_sorted_paths = sorted(data_paths)
+_skipped = 0
+for data_path in tqdm(_sorted_paths):
+    # Determine the sample key to check against completed set
+    _svc, _met = basename(dirname(dirname(data_path))).split("_")
+    _case = basename(dirname(data_path))
+    _sample_key = f"{_svc}_{_met}_{_case}"
+    if _sample_key in _completed_keys:
+        _skipped += 1
+        continue
+
     row = process(data_path)
     if row is not None:
         all_rows.append(row)
+        _completed_keys.add(_sample_key)
+        # Save immediately so progress survives a wallclock kill
+        with open(_rows_jsonl, "a", encoding="utf-8") as _f:
+            _f.write(json.dumps(row) + "\n")
+
+if _skipped:
+    _logger.info(f"Skipped {_skipped} already-completed samples.")
 
 end_time = datetime.now()
 time_taken = end_time - start_time
-avg_speed = round(time_taken.total_seconds() / max(len(data_paths), 1), 2)
+avg_speed = round(time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2)
 
 
 # ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) ===========

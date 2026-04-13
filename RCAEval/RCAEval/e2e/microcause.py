@@ -2207,7 +2207,9 @@ def microcause(
                 method="pearson",
             )
             # For a valid transition probability, use absolute correlation values.
-            return abs(float(ret.r))
+            # partial_corr returns NaN when covariates are collinear or degenerate.
+            r = abs(float(ret.r))
+            return 0.0 if np.isnan(r) else r
 
         # Calculate the parent nodes set.
         pa_set = {}
@@ -2267,6 +2269,7 @@ def microcause(
                 else:
                     Q[i, i] = 0
 
+        Q = np.nan_to_num(Q, nan=0.0)
         l = []
         for i in np.sum(Q, axis=1):
             if i > 0:
@@ -2305,16 +2308,21 @@ def microcause(
     pcmci, pcmci_res = run_pcmci(np_data, pc_alpha=0.1, verbosity=0)
 
     def get_links(pcmci, results, alpha_level=0.01):
-        pcmci_links = pcmci.return_significant_links(
-            results["p_matrix"],
-            results["val_matrix"],
+        graph = pcmci.get_graph_from_pmatrix(
+            p_matrix=results["p_matrix"],
             alpha_level=alpha_level,
-            include_lagzero_links=False,
+            tau_min=0,
+            tau_max=10,
+        )
+        link_dict = pcmci.return_parents_dict(
+            graph=graph,
+            val_matrix=results["val_matrix"],
+            include_lagzero_parents=False,
         )
         g = nx.DiGraph()
         for i in range(len(node_names)):
             g.add_node(i)
-        for n, links in pcmci_links["link_dict"].items():
+        for n, links in link_dict.items():
             for l in links:
                 g.add_edge(n, l[0])
         return g
