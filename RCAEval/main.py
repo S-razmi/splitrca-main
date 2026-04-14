@@ -586,7 +586,7 @@ def process(data_path):
         ranks = _normalise_ranks(root_causes, known_svcs)
         row = {
             "dataset": args.dataset,
-            "fault_type": f"{service}_{metric}",
+            "fault_type": metric,
             "run": case,
             "root_cause": service,
             "split": "test",
