@@ -577,6 +577,16 @@ class RCAClient:
         rca_glob_5 = np.mean(all_ac5) if all_ac5 else 0.0
         rca_avg = np.mean([rca_glob_1, rca_glob_3, rca_glob_5])
 
+        # Macro Avg@5: simple average of per-fault-type Avg@5 values
+        fault_avg5_list = []
+        for f_type, stats in per_fault_stats.items():
+            if f_type != "Normal" and stats['sample_ac1']:
+                ft_ac1 = np.mean(stats['sample_ac1'])
+                ft_ac3 = np.mean(stats['sample_ac3'])
+                ft_ac5 = np.mean(stats['sample_ac5'])
+                fault_avg5_list.append(np.mean([ft_ac1, ft_ac3, ft_ac5]))
+        rca_macro_avg = np.mean(fault_avg5_list) if fault_avg5_list else 0.0
+
         # --- Table Generation ---
         fault_rows = []
         normal_rows = []
@@ -661,6 +671,7 @@ class RCAClient:
             "ad_prec_score": ad_prec,
             "ad_rec_score": ad_rec,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
+            "rca_macro_avg5": rca_macro_avg,
         }
 
     def get_public_weights(self):
