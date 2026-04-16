@@ -247,13 +247,13 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                 pagerank_alpha=args.pagerank_alpha,
             )
             ad_f1 = eval_res["ad_f1_score"]
-            rca_avg5 = eval_res['rca_acc'][-1]
+            rca_avg5 = eval_res['rca_macro_avg5']
             objective_value = (ad_f1 + rca_avg5) / 2.0
 
             print(
                 f"\n[Trial {trial.number}] "
                 f"Weighted Val AD-F1 = {ad_f1:.4f} | "
-                f"Weighted RCA Avg@5 = {rca_avg5:.4f} | "
+                f"Weighted RCA Macro-Avg@5 = {rca_avg5:.4f} | "
                 f"Objective = {objective_value:.4f} | "
                 f"Params: { {k: v for k, v in hp.items()} }"
             )

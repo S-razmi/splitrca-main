@@ -4,6 +4,8 @@ import pickle
 from datetime import datetime
 import torch
 from pathlib import Path
+
+
 def run_env(
     clients,
     server,
@@ -31,12 +33,12 @@ def run_env(
     os.makedirs(out_dir, exist_ok=True)
 
     ds_tag = f"[{dataset}] " if dataset else ""
-    log_file         = f"{out_dir}/training_log.txt"
-    log_csv          = f"{out_dir}/training_log.csv"
-    eval_csv         = f"{out_dir}/evaluation_details.csv"
+    log_file = f"{out_dir}/training_log.txt"
+    log_csv = f"{out_dir}/training_log.csv"
+    eval_csv = f"{out_dir}/evaluation_details.csv"
     fingerprints_file = f"{out_dir}/fault_fingerprints.pkl"
-    csv_file         = f"{out_dir}/results.csv"
-    report_file      = f"{out_dir}/training_report.txt"
+    csv_file = f"{out_dir}/results.csv"
+    report_file = f"{out_dir}/training_report.txt"
 
     # --- Write split-sample report for this dataset ---
     # Each client carries the split_report produced by prepare_datasets.
@@ -53,13 +55,17 @@ def run_env(
     with open(log_file, "a") as f:
         if not header_written:
             f.write("=" * 70 + "\n")
-            f.write(f"Experiment started : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(
+                f"Experiment started : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            )
             f.write("Arguments:\n")
             args_dict = vars(args)
             for k, v in sorted(args_dict.items()):
                 f.write(f"  {k}: {v}\n")
             f.write("=" * 70 + "\n\n")
-        f.write(f"--- {ds_tag}FedRCA Training — Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch} ---\n\n")
+        f.write(
+            f"--- {ds_tag}FedRCA Training — Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch} ---\n\n"
+        )
 
     # Initial Sync: Send initialized global weights to all clients
     if args.enable_fl:
@@ -144,11 +150,13 @@ def run_env(
                 "val_ad_prec_score": [],
                 "val_ad_rec_score": [],
                 "val_avg_5": [],
+                "val_macro_avg_5": [],
                 "train_eval_rec_loss": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
                 "train_ad_rec_score": [],
                 "train_avg_5": [],
+                "train_macro_avg_5": [],
             }
 
             all_round_fingerprints = {}
@@ -162,27 +170,27 @@ def run_env(
                     train_loss = 0.0
 
                 eval_results = client.evaluate(
-                    loader_name="val", 
-                    baseline_samples=args.baseline_samples, 
-                    threshold_multiplier=args.threshold_multiplier, 
+                    loader_name="val",
+                    baseline_samples=args.baseline_samples,
+                    threshold_multiplier=args.threshold_multiplier,
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     rca_lookback=args.rca_lookback,
                     pagerank_alpha=args.pagerank_alpha,
-                    log_file=log_file, 
+                    log_file=log_file,
                     csv_file=eval_csv,
-                    save_dir = out_dir
+                    save_dir=out_dir,
                 )
-                
+
                 train_eval_results = client.evaluate(
-                    loader_name="train", 
-                    baseline_samples=args.baseline_samples, 
-                    threshold_multiplier=args.threshold_multiplier, 
+                    loader_name="train",
+                    baseline_samples=args.baseline_samples,
+                    threshold_multiplier=args.threshold_multiplier,
                     consecutive_anomaly_steps=args.consecutive_anomaly_steps,
                     rca_lookback=args.rca_lookback,
                     pagerank_alpha=args.pagerank_alpha,
-                    log_file=log_file, 
+                    log_file=log_file,
                     csv_file=eval_csv,
-                    save_dir = out_dir
+                    save_dir=out_dir,
                 )
 
                 # NEW: Collect fingerprints
@@ -199,18 +207,26 @@ def run_env(
                 metrics["val_ad_prec_score"].append(eval_results["ad_prec_score"])
                 metrics["val_ad_rec_score"].append(eval_results["ad_rec_score"])
                 metrics["val_avg_5"].append(eval_results["rca_acc"][3])
+                metrics["val_macro_avg_5"].append(eval_results["rca_macro_avg5"])
 
-                metrics["train_eval_rec_loss"].append(train_eval_results["val_rec_loss"])
+                metrics["train_eval_rec_loss"].append(
+                    train_eval_results["val_rec_loss"]
+                )
                 metrics["train_ad_f1_score"].append(train_eval_results["ad_f1_score"])
-                metrics["train_ad_prec_score"].append(train_eval_results["ad_prec_score"])
+                metrics["train_ad_prec_score"].append(
+                    train_eval_results["ad_prec_score"]
+                )
                 metrics["train_ad_rec_score"].append(train_eval_results["ad_rec_score"])
                 metrics["train_avg_5"].append(train_eval_results["rca_acc"][3])
+                metrics["train_macro_avg_5"].append(
+                    train_eval_results["rca_macro_avg5"]
+                )
 
                 print(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f}\n"
-                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | AC@1 {eval_results['rca_acc'][0]:.2f}, Avg@5 {eval_results['rca_acc'][3]:.2f}\n"
-                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | AC@1 {train_eval_results['rca_acc'][0]:.2f}, Avg@5 {train_eval_results['rca_acc'][3]:.2f}"
+                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | AC@1 {eval_results['rca_acc'][0]:.2f}, Avg@5 {eval_results['rca_acc'][3]:.2f} (Macro {eval_results['rca_macro_avg5']:.2f})\n"
+                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | AC@1 {train_eval_results['rca_acc'][0]:.2f}, Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f})"
                 )
 
             total_samples = sum(metrics["sizes"])
@@ -229,12 +245,14 @@ def run_env(
             w_val_ad_prec = weighted_avg("val_ad_prec_score")
             w_val_ad_rec = weighted_avg("val_ad_rec_score")
             w_val_avg_5 = weighted_avg("val_avg_5")
-            
+            w_val_macro_avg_5 = weighted_avg("val_macro_avg_5")
+
             w_train_eval_rec_loss = weighted_avg("train_eval_rec_loss")
             w_train_ad_f1 = weighted_avg("train_ad_f1_score")
             w_train_ad_prec = weighted_avg("train_ad_prec_score")
             w_train_ad_rec = weighted_avg("train_ad_rec_score")
             w_train_avg_5 = weighted_avg("train_avg_5")
+            w_train_macro_avg_5 = weighted_avg("train_macro_avg_5")
 
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
@@ -246,6 +264,12 @@ def run_env(
             )
             print(
                 f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f})"
+            )
+            print(
+                f"RCA Val  : Avg@5={w_val_avg_5:.4f} (micro)  Macro-Avg@5={w_val_macro_avg_5:.4f}"
+            )
+            print(
+                f"RCA Train: Avg@5={w_train_avg_5:.4f} (micro)  Macro-Avg@5={w_train_macro_avg_5:.4f}"
             )
             print("-" * 75)
 
@@ -302,18 +326,27 @@ def run_env(
             )
 
             # ----------------------------------------------------
-            # Save Weights if Better 
+            # Save Weights if Better
             # ----------------------------------------------------
-            if getattr(args, "save_weights", False) and not getattr(args, "load_weights", ""):
-                combined_val_score = (w_val_ad_f1 + w_val_avg_5) / 2.0
+            if getattr(args, "save_weights", False) and not getattr(
+                args, "load_weights", ""
+            ):
+                combined_val_score = (w_val_ad_f1 + w_val_macro_avg_5) / 2.0
                 if combined_val_score > best_val_f1:
                     best_val_f1 = combined_val_score
                     os.makedirs(_weights_dir, exist_ok=True)
-                    print(f"Validation score (F1 + Avg@5)/2 improved to {best_val_f1:.4f}. Saving weights to {best_weights_path}")
+                    print(
+                        f"Validation score (F1 + Macro-Avg@5)/2 improved to {best_val_f1:.4f}. Saving weights to {best_weights_path}"
+                    )
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
-                        torch.save({"aggregated_node_weights": server.aggregated_node_weights}, best_weights_path)
+                        torch.save(
+                            {"aggregated_node_weights": server.aggregated_node_weights},
+                            best_weights_path,
+                        )
                     else:
-                        client_weights = {client.id: client.get_public_weights() for client in clients}
+                        client_weights = {
+                            client.id: client.get_public_weights() for client in clients
+                        }
                         torch.save(client_weights, best_weights_path)
 
     # -----------------------------------------------------------
@@ -323,7 +356,11 @@ def run_env(
         return
 
     # Load best weights before testing
-    if getattr(args, "save_weights", False) and not getattr(args, "load_weights", "") and os.path.exists(best_weights_path):
+    if (
+        getattr(args, "save_weights", False)
+        and not getattr(args, "load_weights", "")
+        and os.path.exists(best_weights_path)
+    ):
         print(f"\nLoading best weights from {best_weights_path} for test evaluation...")
         try:
             saved = torch.load(best_weights_path, map_location=args.device)
@@ -350,6 +387,7 @@ def run_env(
         "test_ad_prec": [],
         "test_ad_rec": [],
         "test_avg_5": [],
+        "test_macro_avg_5": [],
     }
 
     for client in clients:
@@ -371,13 +409,14 @@ def run_env(
         test_metrics["test_ad_prec"].append(test_results["ad_prec_score"])
         test_metrics["test_ad_rec"].append(test_results["ad_rec_score"])
         test_metrics["test_avg_5"].append(test_results["rca_acc"][3])
+        test_metrics["test_macro_avg_5"].append(test_results["rca_macro_avg5"])
 
         print(
             f"  Client {client.id} ({client.name}):\n"
             f"    Test | Recon: {test_results['val_rec_loss']:.4f} | "
             f"AD F1: {test_results['ad_f1_score']:.4f} "
             f"(Prec: {test_results['ad_prec_score']:.4f}, Rec: {test_results['ad_rec_score']:.4f}) | "
-            f"AC@1 {test_results['rca_acc'][0]:.2f}, Avg@5 {test_results['rca_acc'][3]:.2f}"
+            f"AC@1 {test_results['rca_acc'][0]:.2f}, Avg@5 {test_results['rca_acc'][3]:.2f} (Macro {test_results['rca_macro_avg5']:.2f})"
         )
 
     total_test_samples = sum(test_metrics["sizes"])
@@ -385,19 +424,26 @@ def run_env(
     def weighted_avg_test(key):
         if not test_metrics[key] or total_test_samples == 0:
             return 0.0
-        return sum(v * s for v, s in zip(test_metrics[key], test_metrics["sizes"])) / total_test_samples
+        return (
+            sum(v * s for v, s in zip(test_metrics[key], test_metrics["sizes"]))
+            / total_test_samples
+        )
 
     w_test_rec_loss = weighted_avg_test("test_rec_loss")
-    w_test_ad_f1    = weighted_avg_test("test_ad_f1")
-    w_test_ad_prec  = weighted_avg_test("test_ad_prec")
-    w_test_ad_rec   = weighted_avg_test("test_ad_rec")
-    w_test_avg_5    = weighted_avg_test("test_avg_5")
+    w_test_ad_f1 = weighted_avg_test("test_ad_f1")
+    w_test_ad_prec = weighted_avg_test("test_ad_prec")
+    w_test_ad_rec = weighted_avg_test("test_ad_rec")
+    w_test_avg_5 = weighted_avg_test("test_avg_5")
+    w_test_macro_avg_5 = weighted_avg_test("test_macro_avg_5")
 
     print("-" * 75)
     print(f"TEST Summary | Total Samples: {total_test_samples}")
     print(f"Reconstruction Loss : {w_test_rec_loss:.4f}")
-    print(f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f})")
-    print(f"RCA Avg@5           : {w_test_avg_5:.4f}")
+    print(
+        f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f})"
+    )
+    print(f"RCA Avg@5 (micro)   : {w_test_avg_5:.4f}")
+    print(f"RCA Avg@5 (macro)   : {w_test_macro_avg_5:.4f}")
     print("-" * 75)
 
     test_log_msg = (
@@ -407,18 +453,22 @@ def run_env(
         f"AD_F1={w_test_ad_f1:.4f}  "
         f"AD_Prec={w_test_ad_prec:.4f}  "
         f"AD_Rec={w_test_ad_rec:.4f}  "
-        f"RCA_Avg5={w_test_avg_5:.4f}\n"
+        f"RCA_Avg5={w_test_avg_5:.4f}  "
+        f"RCA_MacroAvg5={w_test_macro_avg_5:.4f}\n"
         f"{'='*70}\n"
     )
     with open(log_file, "a") as f:
         f.write(test_log_msg)
 
-    test_summary_df = pd.DataFrame({
-        "round":         ["test"],
-        "test_rec_loss": [w_test_rec_loss],
-        "test_ad_f1":    [w_test_ad_f1],
-        "test_ad_prec":  [w_test_ad_prec],
-        "test_ad_rec":   [w_test_ad_rec],
-        "test_avg5":     [w_test_avg_5],
-    })
+    test_summary_df = pd.DataFrame(
+        {
+            "round": ["test"],
+            "test_rec_loss": [w_test_rec_loss],
+            "test_ad_f1": [w_test_ad_f1],
+            "test_ad_prec": [w_test_ad_prec],
+            "test_ad_rec": [w_test_ad_rec],
+            "test_avg5": [w_test_avg_5],
+            "test_macro_avg5": [w_test_macro_avg_5],
+        }
+    )
     test_summary_df.to_csv(log_csv, mode="a", header=False, index=False)
