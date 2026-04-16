@@ -1,44 +1,48 @@
 """
 To debug regex: https://www.debuggex.com/
 """
-import pytest 
+
+import pytest
 from tempfile import TemporaryFile, NamedTemporaryFile
-from RCAEval.logparser import LogTemplate
+from rca_eval.logparser import LogTemplate
 
 
-@pytest.mark.parametrize("pattern, no_matches, matches", [
-    (
-        "received ad request (context_words=[<*>])",
-        ["abc", "received ad", "ad request (context_words=[])"],
-        [
-            "received ad request (context_words=[clothing])",
-            "received ad request (context_words=[clothing, shoes])",
-            "received ad request (context_words=[123])"
-        ]
-    ),
-    (
-        "SEVERE: Exception while executing runnable <*>",
-        ["SEVERE: Exception while executing runnable", "abc", ""],
-        [
-            "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@7d71091e",
-            "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@293e648c"
-        ]
-    ),
-])
+@pytest.mark.parametrize(
+    "pattern, no_matches, matches",
+    [
+        (
+            "received ad request (context_words=[<*>])",
+            ["abc", "received ad", "ad request (context_words=[])"],
+            [
+                "received ad request (context_words=[clothing])",
+                "received ad request (context_words=[clothing, shoes])",
+                "received ad request (context_words=[123])",
+            ],
+        ),
+        (
+            "SEVERE: Exception while executing runnable <*>",
+            ["SEVERE: Exception while executing runnable", "abc", ""],
+            [
+                "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@7d71091e",
+                "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@293e648c",
+            ],
+        ),
+    ],
+)
 def test_load_and_match_template(pattern, no_matches, matches):
     template = LogTemplate(template=pattern)
-    
+
     # Test strings that should NOT match
     for no_match in no_matches:
         assert not template.is_match(no_match)
-    
+
     # Test strings that should match
     for match in matches:
         assert template.is_match(match)
 
 
 def test_load_multiple_templates():
-    temfile = TemporaryFile(mode='w+')
+    temfile = TemporaryFile(mode="w+")
     temfile.write(
         "# This is a comment\n"
         "received ad request (context_words=[<*>])\n"
@@ -54,7 +58,7 @@ def test_load_multiple_templates():
 
 
 def test_file_matching():
-    template_file = NamedTemporaryFile(mode='w+', suffix=".txt")
+    template_file = NamedTemporaryFile(mode="w+", suffix=".txt")
     template_file.write(
         "# This is a comment\n"
         "received ad request (context_words=[<*>])\n"
@@ -62,7 +66,7 @@ def test_file_matching():
     )
     template_file.seek(0)
 
-    log_file = TemporaryFile(mode='w+', suffix=".log")
+    log_file = TemporaryFile(mode="w+", suffix=".log")
     log_file.write(
         "received ad request (context_words=[clothing])\n"
         "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@7d71091e\n"
@@ -79,28 +83,22 @@ def test_file_matching():
     # df should have two columns ('log', and 'event type'), each rows = each log with the correspndin template
     assert df.shape[0] == 4
     assert df.shape[1] == 2
-    assert df.columns.tolist() == ['log', 'event type']
-    assert df.iloc[0]['log'] == "received ad request (context_words=[clothing])"
-    assert df.iloc[0]['event type'] == "received ad request (context_words=[<*>])"
-
+    assert df.columns.tolist() == ["log", "event type"]
+    assert df.iloc[0]["log"] == "received ad request (context_words=[clothing])"
+    assert df.iloc[0]["event type"] == "received ad request (context_words=[<*>])"
 
 
 def test_detect_multiple_template():
     """one log may match multiple templates, we need to detect this case"""
-    template_file = NamedTemporaryFile(mode='w+', suffix=".txt")
-    template_file.write(
-        "template 1 <*>\n"
-        "<*> template 2\n"
-    )
+    template_file = NamedTemporaryFile(mode="w+", suffix=".txt")
+    template_file.write("template 1 <*>\n" "<*> template 2\n")
     template_file.seek(0)
 
-    log_file = TemporaryFile(mode='w+')
+    log_file = TemporaryFile(mode="w+")
     log_file.write(
-        "received ad request (context_words=[clothing])\n"
-        "template 1 template 2\n"
+        "received ad request (context_words=[clothing])\n" "template 1 template 2\n"
     )
     log_file.seek(0)
-
 
     output = LogTemplate.is_duplicate(
         template_file=template_file.name,
@@ -112,7 +110,7 @@ def test_detect_multiple_template():
 
 def test_completeness():
     """ensure all logs are matched"""
-    template_file = NamedTemporaryFile(mode='w+', suffix=".txt")
+    template_file = NamedTemporaryFile(mode="w+", suffix=".txt")
     template_file.write(
         "# This is a comment\n"
         "received ad request (context_words=[<*>])\n"
@@ -120,7 +118,7 @@ def test_completeness():
     )
     template_file.seek(0)
 
-    log_file1 = NamedTemporaryFile(mode='w+', suffix=".log")
+    log_file1 = NamedTemporaryFile(mode="w+", suffix=".log")
     log_file1.write(
         "received ad request (context_words=[clothing])\n"
         "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@7d71091e\n"
@@ -135,7 +133,7 @@ def test_completeness():
     )
     assert output == False
 
-    log_file2 = NamedTemporaryFile(mode='w+')
+    log_file2 = NamedTemporaryFile(mode="w+")
     log_file2.write(
         "received ad request (context_words=[clothing])\n"
         "SEVERE: Exception while executing runnable io.grpc.internal.ServerImpl$JumpToApplicationThreadServerStreamListener$1HalfClosed@7d71091e\n"
@@ -148,6 +146,7 @@ def test_completeness():
         log_file=log_file2.name,
     )
     assert output == True
+
 
 def test_from_toml():
     templates = LogTemplate.load_templates_from_toml("tests/data/carts.toml")

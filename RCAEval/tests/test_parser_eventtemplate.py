@@ -1,91 +1,62 @@
-import pytest 
+import pytest
 from tempfile import TemporaryFile, NamedTemporaryFile
-from RCAEval.logparser import EventTemplate
+from rca_eval.logparser import EventTemplate
 
 
-@pytest.mark.parametrize("pattern, keyset, logkeyset", [
-    (
-        {
-            "key-a": {
-                "key-b": {
-                    "key-c": ""
-                }
+@pytest.mark.parametrize(
+    "pattern, keyset, logkeyset",
+    [
+        (
+            {"key-a": {"key-b": {"key-c": ""}}, "key-d": ""},
+            {"key-a", "key-a.key-b", "key-a.key-b.key-c", "key-d"},
+            set(),
+        ),
+        (
+            {
+                "key-a": {"key-b": {"key-c": {"key-d": "", "key-e": "UserId=<:ID:>"}}},
+                "key-e": "This is a log",
             },
-            "key-d": ""
-        }, 
-        {
-            "key-a",
-            "key-a.key-b",
-            "key-a.key-b.key-c",
-            "key-d"
-        },
-        set()
-     ),
-    (
-        {
-            "key-a": {
-                "key-b": {
-                    "key-c": {
-                        "key-d": "",
-                        "key-e": "UserId=<:ID:>"
-                    }
-                }
+            {
+                "key-a",
+                "key-a.key-b",
+                "key-a.key-b.key-c",
+                "key-a.key-b.key-c.key-d",
+                "key-a.key-b.key-c.key-e",
+                "key-e",
             },
-            "key-e": "This is a log"
-        },
-        {
-            "key-a",
-            "key-a.key-b",
-            "key-a.key-b.key-c",
-            "key-a.key-b.key-c.key-d",
-            "key-a.key-b.key-c.key-e",
-            "key-e"
-        },
-        {
-            "key-e",
-            "key-a.key-b.key-c.key-e"
-        }
-    ),
-])
+            {"key-e", "key-a.key-b.key-c.key-e"},
+        ),
+    ],
+)
 def test_find_key(pattern, keyset, logkeyset):
     e = EventTemplate(pattern)
     assert e.keyset == keyset
     assert e.logkeyset == logkeyset
 
 
-@pytest.mark.parametrize("pattern, no_matches, matches", [
-    (
-        {
-            "key-a": "",
-            "key-b": ""
-        },
-        [
-            {
-                "key-a": "value-a",
-                "key-c": "value-c"
-            }
-        ],
-        [
-            {
-                "key-a": "value-a",
-                "key-b": "value-b"
-            }
-        ]
-    ),
-])
+@pytest.mark.parametrize(
+    "pattern, no_matches, matches",
+    [
+        (
+            {"key-a": "", "key-b": ""},
+            [{"key-a": "value-a", "key-c": "value-c"}],
+            [{"key-a": "value-a", "key-b": "value-b"}],
+        ),
+    ],
+)
 def test_load_and_match_template(pattern, no_matches, matches):
     template = EventTemplate(pattern)
-    
+
     # Test strings that should NOT match
     for no_match in no_matches:
         assert not template.is_match(no_match)
-    
+
     # Test strings that should match
     for match in matches:
         assert template.is_match(match)
 
 
-#def test_load_multiple_templates():
+# def test_load_multiple_templates():
 #    temfile = TemporaryFile(mode='w+')
 #    temfile.write(
 #        "# This is a comment\n"
@@ -101,7 +72,7 @@ def test_load_and_match_template(pattern, no_matches, matches):
 #    assert templates[1].template == "SEVERE: Exception while executing runnable <*>"
 #
 #
-#def test_file_matching():
+# def test_file_matching():
 #    template_file = NamedTemporaryFile(mode='w+', suffix=".txt")
 #    template_file.write(
 #        "# This is a comment\n"
@@ -133,7 +104,7 @@ def test_load_and_match_template(pattern, no_matches, matches):
 #
 #
 #
-#def test_detect_multiple_template():
+# def test_detect_multiple_template():
 #    """one log may match multiple templates, we need to detect this case"""
 #    template_file = NamedTemporaryFile(mode='w+', suffix=".txt")
 #    template_file.write(
@@ -158,7 +129,7 @@ def test_load_and_match_template(pattern, no_matches, matches):
 #    assert output == True
 #
 #
-#def test_completeness():
+# def test_completeness():
 #    """ensure all logs are matched"""
 #    template_file = NamedTemporaryFile(mode='w+', suffix=".txt")
 #    template_file.write(
@@ -197,7 +168,7 @@ def test_load_and_match_template(pattern, no_matches, matches):
 #    )
 #    assert output == True
 #
-#def test_from_toml():
+# def test_from_toml():
 #    templates = LogTemplate.load_templates_from_toml("tests/data/carts.toml")
 #
 #    log = """2024-01-18 16:31:07.450  WARN [carts,,,] 1 --- [tion/x-thrift})] z.r.AsyncReporter$BoundedAsyncReporter   : Dropped 2 spans due to UnknownHostException(zipkin)"""

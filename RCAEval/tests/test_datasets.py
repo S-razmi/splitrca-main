@@ -1,4 +1,5 @@
 """Tests."""
+
 import os
 import shutil
 from os import path
@@ -11,17 +12,15 @@ import pandas as pd
 import pytest
 import tempfile
 
-from RCAEval.utility import (
+from rca_eval.utility import (
     download_re1ob_dataset,
     download_re1ss_dataset,
     download_re1tt_dataset,
     download_re1_dataset,
-    
     download_re2ob_dataset,
     download_re2ss_dataset,
     download_re2tt_dataset,
     download_re2_dataset,
-    
     download_re3ob_dataset,
     download_re3ss_dataset,
     download_re3tt_dataset,
@@ -29,19 +28,22 @@ from RCAEval.utility import (
 )
 
 
-@pytest.mark.parametrize("func", [
-    download_re1ob_dataset,
-    download_re1ss_dataset,
-    download_re1tt_dataset,
-    download_re1_dataset,
-    # download_re2ob_dataset,
-    # download_re2ss_dataset,
-    # download_re2tt_dataset,
-    # download_re2_dataset,
-    download_re3ob_dataset,
-    download_re3ss_dataset,
-    download_re3tt_dataset,
-])
+@pytest.mark.parametrize(
+    "func",
+    [
+        download_re1ob_dataset,
+        download_re1ss_dataset,
+        download_re1tt_dataset,
+        download_re1_dataset,
+        # download_re2ob_dataset,
+        # download_re2ss_dataset,
+        # download_re2tt_dataset,
+        # download_re2_dataset,
+        download_re3ob_dataset,
+        download_re3ss_dataset,
+        download_re3tt_dataset,
+    ],
+)
 def test_download_dataset(func: Callable):
     """Test download dataset."""
     local_path = tempfile.NamedTemporaryFile().name

@@ -1,4 +1,5 @@
 """Tests."""
+
 import os
 import shutil
 from os import path
@@ -13,17 +14,27 @@ import tempfile
 
 
 def test_rq2_script():
-    command = ["python", "main-ase.py", "--method", "baro", "--dataset", "online-boutique", "--test"]
+    command = [
+        "python",
+        "main-ase.py",
+        "--method",
+        "baro",
+        "--dataset",
+        "online-boutique",
+        "--test",
+    ]
     result = subprocess.run(command, capture_output=True, text=True)
 
     # Check if the script ran successfully
-    assert result.returncode == 0, f"Script failed with return code {result.returncode}\nOutput: {result.stdout}\nError: {result.stderr}"
+    assert (
+        result.returncode == 0
+    ), f"Script failed with return code {result.returncode}\nOutput: {result.stdout}\nError: {result.stderr}"
 
 
 def test_basic():
     # You can put the code here to a file named test.py
-    from RCAEval.e2e.baro import baro
-    from RCAEval.utility import download_data, read_data
+    from rca_eval.e2e.baro import baro
+    from rca_eval.utility import download_data, read_data
 
     # download a sample data to data.csv
     download_data()

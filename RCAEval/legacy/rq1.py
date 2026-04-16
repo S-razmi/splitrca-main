@@ -18,12 +18,12 @@ from causallearn.graph.GeneralGraph import GeneralGraph
 from causallearn.score.LocalScoreFunction import local_score_BIC
 from tqdm import tqdm
 
-from RCAEval.benchmark.evaluation import Evaluator
-from RCAEval.benchmark.metrics import F1, SHD, F1_Skeleton
-from RCAEval.classes.graph import MemoryGraph, Node
-from RCAEval.graph_heads import finalize_directed_adj
-from RCAEval.io.time_series import drop_constant, drop_extra, drop_time
-from RCAEval.utility import (
+from rca_eval.benchmark.evaluation import Evaluator
+from rca_eval.benchmark.metrics import F1, SHD, F1_Skeleton
+from rca_eval.classes.graph import MemoryGraph, Node
+from rca_eval.graph_heads import finalize_directed_adj
+from rca_eval.io.time_series import drop_constant, drop_extra, drop_time
+from rca_eval.utility import (
     dump_json,
     download_syn_rcd_dataset,
     download_syn_circa_dataset,
@@ -33,23 +33,23 @@ from RCAEval.utility import (
 )
 
 
-
 if is_py310():
     from causallearn.search.ConstraintBased.FCI import fci
     from causallearn.search.ConstraintBased.PC import pc
     from causallearn.search.FCMBased.lingam import DirectLiNGAM, ICALiNGAM, VARLiNGAM
     from causallearn.search.ScoreBased.GES import ges
     from causallearn.utils.cit import chisq, fisherz, gsq, kci, mv_fisherz
-    from RCAEval.graph_construction.granger import granger
-    from RCAEval.graph_construction.pcmci import pcmci
-    from RCAEval.graph_construction.cmlp import cmlp
+    from rca_eval.graph_construction.granger import granger
+    from rca_eval.graph_construction.pcmci import pcmci
+    from rca_eval.graph_construction.cmlp import cmlp
+
     try:
-        from RCAEval.graph_construction.dag_gnn import dag_gnn
-        from RCAEval.graph_construction.dag_gnn import notears_low_rank as ntlr
-        from RCAEval.graph_construction.notears import notears
+        from rca_eval.graph_construction.dag_gnn import dag_gnn
+        from rca_eval.graph_construction.dag_gnn import notears_low_rank as ntlr
+        from rca_eval.graph_construction.notears import notears
     except Exception as e:
         print(e)
-    
+
 AVAILABLE_METHODS = sorted(
     [
         "pc",
@@ -70,18 +70,38 @@ AVAILABLE_METHODS = sorted(
 def parse_args():
     parser = argparse.ArgumentParser(description="RCAEval evaluation")
     # for data
-    parser.add_argument("--dataset", type=str, default="data", help="Choose a dataset.",
-        choices=["circa10", "circa50", "rcd10", "rcd50", "causil10", "causil50"])
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="data",
+        help="Choose a dataset.",
+        choices=["circa10", "circa50", "rcd10", "rcd50", "causil10", "causil50"],
+    )
     parser.add_argument("--method", type=str, help="Method name")
-    parser.add_argument("--length", type=int, default=None, help="length of time series")
-    parser.add_argument("--test", action="store_true", help="Perform smoke test on certain methods without fully run")
+    parser.add_argument(
+        "--length", type=int, default=None, help="length of time series"
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Perform smoke test on certain methods without fully run",
+    )
     args = parser.parse_args()
 
     if args.method not in globals():
         raise ValueError(f"{args.method=} not defined. Available: {AVAILABLE_METHODS}")
 
-    if args.dataset not in ["circa10", "circa50", "rcd10", "rcd50", "causil10", "causil50"]:
-        print(f"{args.dataset=} not defined. Available: circa10, circa50, rcd10, rcd50, causil10, causil50")
+    if args.dataset not in [
+        "circa10",
+        "circa50",
+        "rcd10",
+        "rcd50",
+        "causil10",
+        "causil50",
+    ]:
+        print(
+            f"{args.dataset=} not defined. Available: circa10, circa50, rcd10, rcd50, causil10, causil50"
+        )
         exit()
 
     return args
@@ -103,10 +123,9 @@ DATASET_MAP = {
     "causil10": "data/syn_causil/10",
     "causil50": "data/syn_causil/50",
     "rcd10": "data/syn_rcd/10",
-    "rcd50": "data/syn_rcd/50"
+    "rcd50": "data/syn_rcd/50",
 }
 dataset = DATASET_MAP[args.dataset]
-
 
 
 output_path = TemporaryDirectory().name
@@ -195,7 +214,6 @@ def evaluate():
     print(f"SHD:  {math.floor(avg_shd)}")
 
 
-
 def process(data_path):
     if "circa" in data_path:
         num_node = int(basename(dirname(dirname(dirname(dirname(data_path))))))
@@ -212,12 +230,11 @@ def process(data_path):
         graph_idx = int(basename(dirname(dirname(dirname(data_path)))))
         case_idx = int(basename(dirname(data_path)))
 
-    if "circa" in data_path: 
+    if "circa" in data_path:
         data = pd.read_csv(data_path, header=None)
         data.header = list(map(str, range(0, data.shape[1])))
     else:
         data = pd.read_csv(data_path)
-
 
     # == PROCESS ==
     data = data.fillna(method="ffill")
@@ -266,7 +283,9 @@ def process(data_path):
         elif args.method == "ntlr":
             adj = ntlr(pd.DataFrame(np_data))
         else:
-            raise ValueError(f"{args.method=} not defined. Available: {AVAILABLE_METHODS}")
+            raise ValueError(
+                f"{args.method=} not defined. Available: {AVAILABLE_METHODS}"
+            )
 
         if "circa" in data_path:
             est_graph = MemoryGraph.from_adj(

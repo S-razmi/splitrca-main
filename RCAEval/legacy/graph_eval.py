@@ -18,13 +18,13 @@ from causallearn.graph.GeneralGraph import GeneralGraph
 from causallearn.score.LocalScoreFunction import local_score_BIC
 from tqdm import tqdm
 
-from RCAEval.benchmark.evaluation import Evaluator
-from RCAEval.benchmark.metrics import F1, SHD, F1_Skeleton
-from RCAEval.classes.graph import MemoryGraph, Node
-from RCAEval.graph_heads import finalize_directed_adj
-from RCAEval.io.time_series import drop_constant, drop_extra, drop_time
-from RCAEval.utility import dump_json, is_py310, load_json
-from RCAEval.utility.visualization import draw_adj, draw_digraph, draw_mem_graph
+from rca_eval.benchmark.evaluation import Evaluator
+from rca_eval.benchmark.metrics import F1, SHD, F1_Skeleton
+from rca_eval.classes.graph import MemoryGraph, Node
+from rca_eval.graph_heads import finalize_directed_adj
+from rca_eval.io.time_series import drop_constant, drop_extra, drop_time
+from rca_eval.utility import dump_json, is_py310, load_json
+from rca_eval.utility.visualization import draw_adj, draw_digraph, draw_mem_graph
 
 if is_py310():
     from causallearn.search.ConstraintBased.FCI import fci
@@ -32,16 +32,17 @@ if is_py310():
     from causallearn.search.FCMBased.lingam import DirectLiNGAM, ICALiNGAM, VARLiNGAM
     from causallearn.search.ScoreBased.GES import ges
     from causallearn.utils.cit import chisq, fisherz, gsq, kci, mv_fisherz
-    from RCAEval.graph_construction.granger import granger
-    from RCAEval.graph_construction.pcmci import pcmci
-    from RCAEval.graph_construction.cmlp import cmlp
+    from rca_eval.graph_construction.granger import granger
+    from rca_eval.graph_construction.pcmci import pcmci
+    from rca_eval.graph_construction.cmlp import cmlp
+
     try:
-        from RCAEval.graph_construction.dag_gnn import dag_gnn
-        from RCAEval.graph_construction.dag_gnn import notears_low_rank as ntlr
-        from RCAEval.graph_construction.notears import notears
+        from rca_eval.graph_construction.dag_gnn import dag_gnn
+        from rca_eval.graph_construction.dag_gnn import notears_low_rank as ntlr
+        from rca_eval.graph_construction.notears import notears
     except Exception as e:
         print(e)
-    
+
 
 AVAILABLE_METHODS = sorted(
     [
@@ -92,7 +93,6 @@ def score_g(Data, G, parameters=None):
             # remove X from list ['X6', 'X10']
             PA = [int(p[1:]) - 1 for p in PA]
 
-
         delta_score = local_score_BIC(Data, i, PA, parameters)
 
         # delta_score is nan, ignore
@@ -106,22 +106,36 @@ def score_g(Data, G, parameters=None):
 def parse_args():
     parser = argparse.ArgumentParser(description="RCAEval evaluation")
     # for data
-    parser.add_argument("-i", "--input-path", type=str, default="data", help="path to data")
     parser.add_argument(
-        "-o", "--output-path", type=str, default="output", help="for results and reports"
+        "-i", "--input-path", type=str, default="data", help="path to data"
+    )
+    parser.add_argument(
+        "-o",
+        "--output-path",
+        type=str,
+        default="output",
+        help="for results and reports",
     )
     # length
-    parser.add_argument("--length", type=int, default=None, help="length of time series")
+    parser.add_argument(
+        "--length", type=int, default=None, help="length of time series"
+    )
 
     # for method
-    parser.add_argument("-m", "--model", type=str, default="pc_pagerank", help="func name")
-    parser.add_argument("-t", "--test", type=str, default=None, help="granger test or pc test")
+    parser.add_argument(
+        "-m", "--model", type=str, default="pc_pagerank", help="func name"
+    )
+    parser.add_argument(
+        "-t", "--test", type=str, default=None, help="granger test or pc test"
+    )
     parser.add_argument("-a", "--alpha", type=float, default=0.05)
     parser.add_argument("--tau", type=float, default=3)
     parser.add_argument("--stable", action="store_true")
 
     # for evaluation
-    parser.add_argument("-w", "--worker-num", type=int, default=1, help="number of workers")
+    parser.add_argument(
+        "-w", "--worker-num", type=int, default=1, help="number of workers"
+    )
     parser.add_argument("--iter-num", type=int, default=1)
     parser.add_argument("--eval-step", type=int, default=None)
     parser.add_argument("--bic", action="store_true")
@@ -173,7 +187,9 @@ elif args.large is True:
 # ==== PREPARE PATHS ====
 if args.tuning is True:
     scale = "small" if args.small else "large"
-    art_name = f"{basename(args.input_path)}_{args.model.replace('_', '-')}_tuning_{scale}"
+    art_name = (
+        f"{basename(args.input_path)}_{args.model.replace('_', '-')}_tuning_{scale}"
+    )
 else:
     art_name = f"{basename(args.input_path)}_l{args.length}_{args.model.replace('_', '-')}_stable-{args.stable}_{args.test}_{args.alpha}"
 
@@ -192,7 +208,9 @@ dump_json(filename=join(output_path, "args.json"), data=vars(args))
 
 
 # ==== PROCESS TO GENERATE JSON ====
-data_paths = list(glob.glob(os.path.join(args.input_path, "**/data.csv"), recursive=True))
+data_paths = list(
+    glob.glob(os.path.join(args.input_path, "**/data.csv"), recursive=True)
+)
 
 
 def evaluate():
@@ -430,7 +448,9 @@ def process(data_path):
 
                 indep_test, alpha, stable = best_config
                 # write down best param
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{indep_test=}_{alpha=}_{stable=}")
 
                 # train the graph using whole data and best config
@@ -456,7 +476,9 @@ def process(data_path):
                 adj = G.graph
 
                 bic = score_g(eval_data, G)
-                with open(join(result_path, f"{graph_idx}_{case_idx}_bic.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_bic.txt"), "w"
+                ) as f:
                     f.write(f"{bic}")
 
             else:
@@ -514,7 +536,9 @@ def process(data_path):
 
                 # write down best param
                 indep_test, alpha, stable = best_config
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{indep_test=}_{alpha=}_{stable=}")
 
                 # train the graph using whole data and best config
@@ -529,7 +553,9 @@ def process(data_path):
                 )[0]
                 adj = G.graph
                 bic = score_g(eval_data, G)
-                with open(join(result_path, f"{graph_idx}_{case_idx}_bic.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_bic.txt"), "w"
+                ) as f:
                     f.write(f"{bic}")
 
             elif args.bic is True:
@@ -543,7 +569,9 @@ def process(data_path):
                 )[0]
                 adj = G.graph
                 bic = score_g(eval_data, G)
-                with open(join(result_path, f"{graph_idx}_{case_idx}_bic.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_bic.txt"), "w"
+                ) as f:
                     f.write(f"{bic}")
 
             else:
@@ -578,7 +606,9 @@ def process(data_path):
                         print(f"{graph_idx}_{case_idx}: {best_bic=}, {best_config=}")
 
                 # write down best param
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{best_config=}")
 
                 model = ICALiNGAM(max_iter=best_config)
@@ -615,7 +645,9 @@ def process(data_path):
                         print(f"{graph_idx}_{case_idx}: {best_bic=}, {best_measure=}")
 
                 # write down best param
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{best_measure=}")
 
                 model = DirectLiNGAM(measure=best_measure)
@@ -646,12 +678,17 @@ def process(data_path):
                 maxP_list = np.linspace(1, train_data.shape[1] // 2, 4, dtype=int)
                 lambda_list = np.linspace(0, 1, 4)
 
-                configs = list(itertools.product(score_func_list, maxP_list, lambda_list))
+                configs = list(
+                    itertools.product(score_func_list, maxP_list, lambda_list)
+                )
 
                 for score_func, maxP, lambd in configs:
                     print(f"{score_func=}, {maxP=}, {lambd=}")
                     record = ges(
-                        train_data, score_func=score_func, maxP=maxP, parameters={"lambda": lambd}
+                        train_data,
+                        score_func=score_func,
+                        maxP=maxP,
+                        parameters={"lambda": lambd},
                     )
                     adj = record["G"].graph
 
@@ -663,12 +700,17 @@ def process(data_path):
                         print(f"{graph_idx}_{case_idx}: {best_bic=}, {best_config=}")
 
                 # write down best param
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{best_config=}")
 
                 score_func, maxP, lambd = best_config
                 record = ges(
-                    np_data, score_func=score_func, maxP=maxP, parameters={"lambda": lambd}
+                    np_data,
+                    score_func=score_func,
+                    maxP=maxP,
+                    parameters={"lambda": lambd},
                 )
                 adj = record["G"].graph
 
@@ -677,7 +719,13 @@ def process(data_path):
                 adj = record["G"].graph
 
         elif args.model == "granger":
-            assert args.test in [None, "ssr_ftest", "ssr_chi2test", "lrtest", "params_ftest"]
+            assert args.test in [
+                None,
+                "ssr_ftest",
+                "ssr_chi2test",
+                "lrtest",
+                "params_ftest",
+            ]
 
             if args.tuning is True:  # tuning mode, ignore args.test and alpha
                 # we have test, alpha, tau
@@ -697,16 +745,23 @@ def process(data_path):
                 for test, p_val, tau in configs:
                     print(f"{test=} {p_val=} {tau=}")
                     adj = granger(
-                        pd.DataFrame(train_data), test=test, maxlag=tau, p_val_threshold=p_val
+                        pd.DataFrame(train_data),
+                        test=test,
+                        maxlag=tau,
+                        p_val_threshold=p_val,
                     )
 
                     # convert adj to GeneralGraph
                     # add 1, since causallearn CausaGraph also do so, minus later in score_g function
-                    G = GeneralGraph(nodes=[f"X{i + 1}" for i in range(np_data.shape[1])])
+                    G = GeneralGraph(
+                        nodes=[f"X{i + 1}" for i in range(np_data.shape[1])]
+                    )
                     for row_idx in range(len(adj)):
                         for col_idx in range(len(adj)):
                             if adj[row_idx, col_idx] == 1:
-                                G.add_directed_edge(f"X{col_idx + 1}", f"X{row_idx + 1}")
+                                G.add_directed_edge(
+                                    f"X{col_idx + 1}", f"X{row_idx + 1}"
+                                )
 
                     bic = score_g(eval_data, G)
                     if bic < best_bic:
@@ -716,14 +771,20 @@ def process(data_path):
 
                 # write down best param
                 test, p_val, tau = best_config
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{test=}_{p_val=}_{tau=}")
 
                 # train the graph using whole data and best config
-                adj = granger(pd.DataFrame(np_data), test=test, maxlag=tau, p_val_threshold=p_val)
+                adj = granger(
+                    pd.DataFrame(np_data), test=test, maxlag=tau, p_val_threshold=p_val
+                )
 
             else:
-                adj = granger(data, test=args.test, maxlag=args.tau, p_val_threshold=args.alpha)
+                adj = granger(
+                    data, test=args.test, maxlag=args.tau, p_val_threshold=args.alpha
+                )
 
         elif args.model == "pcmci":
             if args.tuning is True:
@@ -751,7 +812,9 @@ def process(data_path):
 
                 # write down best param
                 alpha, tau = best_config
-                with open(join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w") as f:
+                with open(
+                    join(result_path, f"{graph_idx}_{case_idx}_best_config.txt"), "w"
+                ) as f:
                     f.write(f"{alpha=}_{tau=}")
 
                 adj = pcmci(pd.DataFrame(np_data), tau_max=tau, alpha=alpha)
@@ -769,7 +832,9 @@ def process(data_path):
             adj = dag_gnn(pd.DataFrame(np_data))
 
         else:
-            raise ValueError(f"{args.model=} not defined. Available: {AVAILABLE_METHODS}")
+            raise ValueError(
+                f"{args.model=} not defined. Available: {AVAILABLE_METHODS}"
+            )
 
         # for CIRCA
         if "_circa" in data_path:

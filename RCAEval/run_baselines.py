@@ -48,6 +48,26 @@ SPLIT_TRAIN_RATIO = 0.2
 SPLIT_MIN_TRAIN = 2
 
 
+_PROJECT_ROOT = dirname(dirname(abspath(__file__)))
+_DATA_ROOT = join(_PROJECT_ROOT, "data")
+
+DATASET_MAP = {
+    "online-boutique": join(_DATA_ROOT, "online-boutique"),
+    "sock-shop-1": join(_DATA_ROOT, "sock-shop-1"),
+    "sock-shop-2": join(_DATA_ROOT, "sock-shop-2"),
+    "train-ticket": join(_DATA_ROOT, "train-ticket"),
+    "re1-ob": join(_DATA_ROOT, "RE1-OB"),
+    "re1-ss": join(_DATA_ROOT, "RE1-SS"),
+    "re1-tt": join(_DATA_ROOT, "RE1-TT"),
+    "re2-ob": join(_DATA_ROOT, "RE2-OB"),
+    "re2-ss": join(_DATA_ROOT, "RE2-SS"),
+    "re2-tt": join(_DATA_ROOT, "RE2-TT"),
+    "re3-ob": join(_DATA_ROOT, "RE3-OB"),
+    "re3-ss": join(_DATA_ROOT, "RE3-SS"),
+    "re3-tt": join(_DATA_ROOT, "RE3-TT"),
+}
+
+
 def _fault_type(fault_id: str) -> str:
     return fault_id.rsplit("_", 1)[-1]
 
@@ -117,8 +137,8 @@ def _split_data_paths(
     return _collect(train_exps), _collect(val_exps), _collect(test_exps)
 
 
-from RCAEval.io.time_series import drop_constant, drop_time, preprocess
-from RCAEval.utility import (
+from rca_eval.io.time_series import drop_constant, drop_time, preprocess
+from rca_eval.utility import (
     dump_json,
     is_py38,
     is_py312,
@@ -127,7 +147,7 @@ from RCAEval.utility import (
 
 
 if is_py312():
-    from RCAEval.e2e import (
+    from rca_eval.e2e import (
         baro,
         causalrca,
         circa,
@@ -159,7 +179,7 @@ if is_py312():
     )
 
 elif is_py38():
-    from RCAEval.e2e import dummy, e_diagnosis, ht, rcd, mmrcd
+    from rca_eval.e2e import dummy, e_diagnosis, ht, rcd, mmrcd
 else:
     print("Please use Python 3.8 or 3.12")
     exit(1)
@@ -168,7 +188,7 @@ try:
     import torch
 
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-    from RCAEval.e2e.causalrca import causalrca
+    from rca_eval.e2e.causalrca import causalrca
 except ImportError:
     pass
 
@@ -181,12 +201,34 @@ def parse_args():
         help="Choose a method.",
         default="nsigma",
         choices=[
-            "baro", "causalrca", "circa", "cloudranger", "cmlp_pagerank",
-            "dummy", "e_diagnosis", "easyrca", "fci_pagerank", "fci_randomwalk",
-            "ges_pagerank", "granger_pagerank", "granger_randomwalk",
-            "lingam_pagerank", "lingam_randomwalk", "micro_diag", "microcause",
-            "microrank", "mscred", "nsigma", "ntlr_pagerank", "ntlr_randomwalk",
-            "pc_pagerank", "pc_randomwalk", "pdiagnose", "rcd", "run", "tracerca",
+            "baro",
+            "causalrca",
+            "circa",
+            "cloudranger",
+            "cmlp_pagerank",
+            "dummy",
+            "e_diagnosis",
+            "easyrca",
+            "fci_pagerank",
+            "fci_randomwalk",
+            "ges_pagerank",
+            "granger_pagerank",
+            "granger_randomwalk",
+            "lingam_pagerank",
+            "lingam_randomwalk",
+            "micro_diag",
+            "microcause",
+            "microrank",
+            "mscred",
+            "nsigma",
+            "ntlr_pagerank",
+            "ntlr_randomwalk",
+            "pc_pagerank",
+            "pc_randomwalk",
+            "pdiagnose",
+            "rcd",
+            "run",
+            "tracerca",
         ],
     )
     parser.add_argument(
@@ -238,68 +280,6 @@ def parse_args():
     return args
 
 
-args = parse_args()
-
-_PROJECT_ROOT = dirname(dirname(abspath(__file__)))
-_DATA_ROOT = join(_PROJECT_ROOT, "data")
-
-DATASET_MAP = {
-    "online-boutique": join(_DATA_ROOT, "online-boutique"),
-    "sock-shop-1": join(_DATA_ROOT, "sock-shop-1"),
-    "sock-shop-2": join(_DATA_ROOT, "sock-shop-2"),
-    "train-ticket": join(_DATA_ROOT, "train-ticket"),
-    "re1-ob": join(_DATA_ROOT, "RE1-OB"),
-    "re1-ss": join(_DATA_ROOT, "RE1-SS"),
-    "re1-tt": join(_DATA_ROOT, "RE1-TT"),
-    "re2-ob": join(_DATA_ROOT, "RE2-OB"),
-    "re2-ss": join(_DATA_ROOT, "RE2-SS"),
-    "re2-tt": join(_DATA_ROOT, "RE2-TT"),
-    "re3-ob": join(_DATA_ROOT, "RE3-OB"),
-    "re3-ss": join(_DATA_ROOT, "RE3-SS"),
-    "re3-tt": join(_DATA_ROOT, "RE3-TT"),
-}
-dataset = DATASET_MAP[args.dataset]
-
-
-# prepare input paths
-data_paths = list(glob.glob(os.path.join(dataset, "**/data.csv"), recursive=True))
-if not data_paths:
-    data_paths = list(
-        glob.glob(os.path.join(dataset, "**/simple_metrics.csv"), recursive=True)
-    )
-# new_data_paths = []
-# for p in data_paths:
-#     if os.path.exists(p.replace("data.csv", "simple_data.csv")):
-#         new_data_paths.append(p.replace("data.csv", "simple_data.csv"))
-#     elif os.path.exists(p.replace("data.csv", "simple_metrics.csv")):
-#         new_data_paths.append(p.replace("data.csv", "simple_metrics.csv"))
-#     else:
-#         new_data_paths.append(p)
-# data_paths = new_data_paths
-if args.test is True:
-    data_paths = data_paths[:2]
-else:
-    # Apply the same train/val/test split as the main training pipeline
-    # so that evaluation is only over the held-out test cases.
-    data_paths = sorted(data_paths)
-    _, _, data_paths = _split_data_paths(
-        data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
-    )
-    print(
-        f"[split] seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO} → "
-        f"{len(data_paths)} test paths"
-    )
-
-
-# prepare output paths
-from tempfile import TemporaryDirectory
-
-# output_path = TemporaryDirectory().name
-output_path = "output"
-result_path = join(output_path, "results")
-os.makedirs(result_path, exist_ok=True)
-
-
 # ── Logging ───────────────────────────────────────────────────────────────────
 def _build_logger(log_path: Path) -> logging.Logger:
     logger = logging.getLogger("rcaeval")
@@ -325,6 +305,10 @@ def _acc_at_k(ranks, gt, k):
 
 def _avg_at_5(ranks, gt):
     return float(np.mean([_acc_at_k(ranks, gt, k) for k in range(1, 6)]))
+
+
+# Methods that perform their own anomaly detection and return ad_* keys
+_AD_METHODS = {"baro", "pdiagnose"}
 
 
 def _col_to_service(col):
@@ -377,18 +361,26 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
             combo_dir.mkdir(parents=True, exist_ok=True)
 
             # detailed.csv
+            ad_cols = [c for c in ["ad_detected", "ad_delay_s"] if c in sub.columns]
             csv_cols = (
                 ["Dataset", "Split", "Fault Type", "Run", "Root Cause"]
                 + [c for c in pred_cols if c in sub.columns]
                 + ["AC@1", "AC@3", "AC@5", "Avg@5"]
+                + ad_cols
             )
             sub[csv_cols].to_csv(combo_dir / "detailed.csv", index=False)
 
             # summary.txt
             def _split_section(label, sdf):
                 lines = [f"[{label}]\n"]
+                fault_kind = sdf["Fault Type"].str.rsplit("_", n=1).str[-1]
+                ft_avg5_values = [
+                    sdf[fault_kind == ftype]["Avg@5"].mean()
+                    for ftype in fault_kind.unique()
+                ]
+                macro_avg5 = float(np.mean(ft_avg5_values)) if ft_avg5_values else 0.0
                 ot = PrettyTable()
-                ot.field_names = ["Model", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                ot.field_names = ["Model", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5 (micro)", "Avg@5 (macro)"]
                 ot.add_row(
                     [
                         model_name.upper(),
@@ -397,6 +389,7 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                         f"{sdf['AC@3'].mean():.4f}",
                         f"{sdf['AC@5'].mean():.4f}",
                         f"{sdf['Avg@5'].mean():.4f}",
+                        f"{macro_avg5:.4f}",
                     ]
                 )
                 lines.append(str(ot) + "\n")
@@ -409,8 +402,8 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                     "AC@5",
                     "Avg@5",
                 ]
-                for ftype in sorted(sdf["Fault Type"].unique()):
-                    fs = sdf[sdf["Fault Type"] == ftype]
+                for ftype in sorted(fault_kind.unique()):
+                    fs = sdf[fault_kind == ftype]
                     ft_table.add_row(
                         [
                             ftype,
@@ -440,6 +433,34 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                     if sp_sub.empty:
                         continue
                     f.write(_split_section(f"{sp.capitalize()} Split Results", sp_sub))
+
+                # Anomaly detection report (only when the method produces AD metrics)
+                if "ad_detected" in sub.columns:
+                    f.write("\n[Anomaly Detection Metrics]\n")
+                    ad_table = PrettyTable()
+                    ad_table.field_names = [
+                        "Split",
+                        "Samples",
+                        "Detection Rate",
+                        "Mean Delay (s)",
+                        "Median Delay (s)",
+                    ]
+
+                    def _ad_row(label, sdf):
+                        n_total = len(sdf)
+                        n_det = int(sdf["ad_detected"].sum())
+                        det_rate = n_det / n_total if n_total > 0 else float("nan")
+                        delays = sdf["ad_delay_s"].dropna() if "ad_delay_s" in sdf.columns else pd.Series(dtype=float)
+                        mean_delay = f"{delays.mean():.1f}" if len(delays) > 0 else "N/A"
+                        med_delay = f"{delays.median():.1f}" if len(delays) > 0 else "N/A"
+                        ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay])
+
+                    _ad_row("Overall", sub)
+                    for sp in ("train", "val", "test"):
+                        sp_sub = sub[sub["Split"] == sp]
+                        if not sp_sub.empty:
+                            _ad_row(sp.capitalize(), sp_sub)
+                    f.write(str(ad_table) + "\n")
 
             logger.info(
                 f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}"
@@ -586,7 +607,7 @@ def process(data_path):
         ranks = _normalise_ranks(root_causes, known_svcs)
         row = {
             "dataset": args.dataset,
-            "fault_type": metric,
+            "fault_type": f"{service}_{metric}",
             "run": case,
             "root_cause": service,
             "split": "test",
@@ -598,6 +619,18 @@ def process(data_path):
         }
         for i in range(1, 11):
             row[f"pred_{i}"] = ranks[i - 1] if len(ranks) >= i else ""
+
+        # Anomaly detection metrics (only for methods that perform AD)
+        if args.method in _AD_METHODS:
+            ad_detected = out.get("ad_detected", False)
+            ad_detected_time = out.get("ad_detected_time")
+            ad_delay_s = (
+                float(ad_detected_time) - float(inject_time)
+                if (ad_detected and ad_detected_time is not None)
+                else float("nan")
+            )
+            row["ad_detected"] = int(ad_detected)
+            row["ad_delay_s"] = ad_delay_s
 
         _logger.info(
             f"  -> {args.method.upper():<12} | Pred: {row['pred_1']} | "
@@ -615,69 +648,106 @@ def process(data_path):
         return None
 
 
-start_time = datetime.now()
-_run_tag = f"{args.dataset}_{args.method}_baseline"
+def main():
+    global args, result_path, _logger
 
-if args.resume_dir is not None:
-    _base_out_dir = Path(args.resume_dir)
-    if not _base_out_dir.exists():
-        raise FileNotFoundError(f"Resume directory not found: {_base_out_dir}")
-else:
-    _timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    _base_out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / _timestamp
+    args = parse_args()
 
-_base_out_dir.mkdir(parents=True, exist_ok=True)
-_logger = _build_logger(_base_out_dir / "run.log")
+    dataset = DATASET_MAP[args.dataset]
 
-_rows_jsonl = _base_out_dir / "rows.jsonl"
+    # prepare input paths
+    data_paths = list(glob.glob(os.path.join(dataset, "**/data.csv"), recursive=True))
+    if not data_paths:
+        data_paths = list(
+            glob.glob(os.path.join(dataset, "**/simple_metrics.csv"), recursive=True)
+        )
+    if args.test is True:
+        data_paths = data_paths[:2]
+    else:
+        # Apply the same train/val/test split as the main training pipeline
+        # so that evaluation is only over the held-out test cases.
+        data_paths = sorted(data_paths)
+        _, _, data_paths = _split_data_paths(
+            data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
+        )
+        print(
+            f"[split] seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO} → "
+            f"{len(data_paths)} test paths"
+        )
 
-# ── Load previously completed rows when resuming ─────────────────────────────
-_completed_keys: set[str] = set()
-all_rows: list[dict] = []
-if _rows_jsonl.exists():
-    with open(_rows_jsonl, "r", encoding="utf-8") as _f:
-        for _line in _f:
-            _line = _line.strip()
-            if _line:
-                _r = json.loads(_line)
-                all_rows.append(_r)
-                _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
-    _logger.info(f"Resuming: loaded {len(all_rows)} previously completed rows.")
+    # prepare output paths
+    output_path = "output"
+    result_path = join(output_path, "results")
+    os.makedirs(result_path, exist_ok=True)
 
-_logger.info(f"Output directory : {_base_out_dir}")
-_logger.info(f"Dataset          : {args.dataset}")
-_logger.info(f"Method           : {args.method}")
-_logger.info(
-    f"Test cases       : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
-)
+    start_time = datetime.now()
+    _run_tag = f"{args.dataset}_{args.method}_baseline"
 
-_sorted_paths = sorted(data_paths)
-_skipped = 0
-for data_path in tqdm(_sorted_paths):
-    # Determine the sample key to check against completed set
-    _svc, _met = basename(dirname(dirname(data_path))).split("_")
-    _case = basename(dirname(data_path))
-    _sample_key = f"{_svc}_{_met}_{_case}"
-    if _sample_key in _completed_keys:
-        _skipped += 1
-        continue
+    if args.resume_dir is not None:
+        _base_out_dir = Path(args.resume_dir)
+        if not _base_out_dir.exists():
+            raise FileNotFoundError(f"Resume directory not found: {_base_out_dir}")
+    else:
+        _timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        _base_out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / _timestamp
 
-    row = process(data_path)
-    if row is not None:
-        all_rows.append(row)
-        _completed_keys.add(_sample_key)
-        # Save immediately so progress survives a wallclock kill
-        with open(_rows_jsonl, "a", encoding="utf-8") as _f:
-            _f.write(json.dumps(row) + "\n")
+    _base_out_dir.mkdir(parents=True, exist_ok=True)
+    _logger = _build_logger(_base_out_dir / "run.log")
 
-if _skipped:
-    _logger.info(f"Skipped {_skipped} already-completed samples.")
+    _rows_jsonl = _base_out_dir / "rows.jsonl"
 
-end_time = datetime.now()
-time_taken = end_time - start_time
-avg_speed = round(time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2)
+    # ── Load previously completed rows when resuming ─────────────────────────
+    _completed_keys: set[str] = set()
+    all_rows: list[dict] = []
+    if _rows_jsonl.exists():
+        with open(_rows_jsonl, "r", encoding="utf-8") as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if _line:
+                    _r = json.loads(_line)
+                    all_rows.append(_r)
+                    _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
+        _logger.info(f"Resuming: loaded {len(all_rows)} previously completed rows.")
+
+    _logger.info(f"Output directory : {_base_out_dir}")
+    _logger.info(f"Dataset          : {args.dataset}")
+    _logger.info(f"Method           : {args.method}")
+    _logger.info(
+        f"Test cases       : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
+    )
+
+    _sorted_paths = sorted(data_paths)
+    _skipped = 0
+    for data_path in tqdm(_sorted_paths):
+        # Determine the sample key to check against completed set
+        _svc, _met = basename(dirname(dirname(data_path))).split("_")
+        _case = basename(dirname(data_path))
+        _sample_key = f"{_svc}_{_met}_{_case}"
+        if _sample_key in _completed_keys:
+            _skipped += 1
+            continue
+
+        row = process(data_path)
+        if row is not None:
+            all_rows.append(row)
+            _completed_keys.add(_sample_key)
+            # Save immediately so progress survives a wallclock kill
+            with open(_rows_jsonl, "a", encoding="utf-8") as _f:
+                _f.write(json.dumps(row) + "\n")
+
+    if _skipped:
+        _logger.info(f"Skipped {_skipped} already-completed samples.")
+
+    end_time = datetime.now()
+    time_taken = end_time - start_time
+    avg_speed = round(
+        time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2
+    )
+
+    # ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) =====
+    save_results(all_rows, _base_out_dir, [args.dataset], _logger, args=args)
+    _logger.info(f"Avg speed: {avg_speed}s/case | Total time: {time_taken}")
 
 
-# ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) ===========
-save_results(all_rows, _base_out_dir, [args.dataset], _logger, args=args)
-_logger.info(f"Avg speed: {avg_speed}s/case | Total time: {time_taken}")
+if __name__ == "__main__":
+    main()

@@ -15,15 +15,15 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from RCAEval.benchmark.evaluation import Evaluator
-from RCAEval.classes.graph import Node
+from rca_eval.benchmark.evaluation import Evaluator
+from rca_eval.classes.graph import Node
 
-from RCAEval.io.time_series import drop_constant, drop_time, preprocess
-from RCAEval.utility import dump_json, is_py310, load_json
-from RCAEval.utility.visualization import draw_adj
+from rca_eval.io.time_series import drop_constant, drop_time, preprocess
+from rca_eval.utility import dump_json, is_py310, load_json
+from rca_eval.utility.visualization import draw_adj
 
 if is_py310():
-    from RCAEval.e2e import ( 
+    from rca_eval.e2e import (
         # here
         # causalai,
         circa,
@@ -52,13 +52,14 @@ if is_py310():
 
     baro = robust_scaler
 else:
-    from RCAEval.e2e import dummy, e_diagnosis, ht, rcd
+    from rca_eval.e2e import dummy, e_diagnosis, ht, rcd
 
 try:
     import torch
+
     # prevent the program see gpu
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-    from RCAEval.e2e.causalrca import causalrca
+    from rca_eval.e2e.causalrca import causalrca
 except ImportError:
     print("causalrca not available")
 
@@ -89,7 +90,6 @@ def get_anomalous_metrics(data, inject_time=None, alpha=0.1):
     return anomalous
 
 
-
 AVAILABLE_METHODS = sorted(
     [
         "causalrca",
@@ -112,17 +112,27 @@ AVAILABLE_METHODS = sorted(
 def parse_args():
     parser = argparse.ArgumentParser(description="RCAEval evaluation")
     # for data
-    parser.add_argument("-i", "--input-path", type=str, default="data", help="path to data")
     parser.add_argument(
-        "-o", "--output-path", type=str, default="output", help="for results and reports"
+        "-i", "--input-path", type=str, default="data", help="path to data"
     )
-    parser.add_argument("--length", type=int, default=2000, help="data points, in minutes")
+    parser.add_argument(
+        "-o",
+        "--output-path",
+        type=str,
+        default="output",
+        help="for results and reports",
+    )
+    parser.add_argument(
+        "--length", type=int, default=2000, help="data points, in minutes"
+    )
     parser.add_argument(
         "--ad-delay", type=int, default=0, help="anomaly detetction delay, in second"
     )
 
     # for method
-    parser.add_argument("-m", "--model", type=str, default="pc_pagerank", help="func name")
+    parser.add_argument(
+        "-m", "--model", type=str, default="pc_pagerank", help="func name"
+    )
     parser.add_argument("--bocpd", action="store_true", help="use bocpd")
     parser.add_argument("--nsigma", action="store_true", help="use nsigma ad")
     parser.add_argument("--birch", action="store_true", help="use birch ad")
@@ -137,7 +147,9 @@ def parse_args():
     parser.add_argument("--n-iter", type=int, default=1)
 
     # for evaluation
-    parser.add_argument("-w", "--worker-num", type=int, default=1, help="number of workers")
+    parser.add_argument(
+        "-w", "--worker-num", type=int, default=1, help="number of workers"
+    )
     parser.add_argument("--iter-num", type=int, default=1)
 
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -197,9 +209,11 @@ dump_json(filename=join(output_path, "args.json"), data=vars(args))
 
 
 # ==== PROCESS TO GENERATE JSON ====
-data_paths = list(glob.glob(os.path.join(args.input_path, "**/data.csv"), recursive=True))
+data_paths = list(
+    glob.glob(os.path.join(args.input_path, "**/data.csv"), recursive=True)
+)
 new_data_paths = []
-for p in data_paths: 
+for p in data_paths:
     if os.path.exists(p.replace("data.csv", "simple_data.csv")):
         new_data_paths.append(p.replace("data.csv", "simple_data.csv"))
     else:
@@ -221,7 +235,7 @@ def process(data_path):
     run_args = argparse.Namespace()
     run_args.root_path = os.getcwd()
     run_args.data_path = data_path
-    
+
     # convert length from minutes to seconds
     data_length = args.length * 60 // 2
 
@@ -391,7 +405,6 @@ def process(data_path):
     ranks_dict = {}
     out = None
 
-    
     try:
         for i in range(args.iter_num):
             st = datetime.now()
@@ -412,14 +425,20 @@ def process(data_path):
             s_ranks = [i.split("_")[0] for i in root_causes]
             service_ranks = (
                 [s_ranks[0]]
-                + [s_ranks[i] for i in range(1, len(s_ranks)) if s_ranks[i] not in s_ranks[:i]]
+                + [
+                    s_ranks[i]
+                    for i in range(1, len(s_ranks))
+                    if s_ranks[i] not in s_ranks[:i]
+                ]
                 if s_ranks
                 else []
             )
 
             ranks_dict[i] = root_causes
 
-            with open(join(result_path, f"{service}_{metric}_{case}_{i}_time_taken.txt"), "w") as f:
+            with open(
+                join(result_path, f"{service}_{metric}_{case}_{i}_time_taken.txt"), "w"
+            ) as f:
                 tt = datetime.now() - st
                 tt = tt - timedelta(microseconds=tt.microseconds)
                 f.write(f"Time taken: {tt}")
@@ -499,7 +518,9 @@ for service in services:
                 continue  # ignore
 
             for i, ranks in data.items():
-                s_ranks = [Node(x.split("_")[0].replace("-db", ""), "unknown") for x in ranks]
+                s_ranks = [
+                    Node(x.split("_")[0].replace("-db", ""), "unknown") for x in ranks
+                ]
                 # remove duplication
                 old_s_ranks = s_ranks.copy()
                 s_ranks = (
@@ -522,42 +543,76 @@ for service in services:
                 f_evaluator.add_case(ranks=f_ranks, answer=Node(service, fault))
 
                 if fault == "cpu":
-                    s_evaluator_cpu.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
+                    s_evaluator_cpu.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
                     f_evaluator_cpu.add_case(ranks=f_ranks, answer=Node(service, fault))
 
-                    s_evaluator_all.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
+                    s_evaluator_all.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
                     f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, fault))
 
                 elif fault == "mem":
-                    s_evaluator_mem.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
+                    s_evaluator_mem.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
                     f_evaluator_mem.add_case(ranks=f_ranks, answer=Node(service, fault))
 
-                    s_evaluator_all.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
+                    s_evaluator_all.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
                     f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, fault))
 
                 elif fault == "delay":
-                    s_evaluator_lat.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                    f_evaluator_lat.add_case(ranks=f_ranks, answer=Node(service, "latency"))
+                    s_evaluator_lat.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
+                    f_evaluator_lat.add_case(
+                        ranks=f_ranks, answer=Node(service, "latency")
+                    )
 
-                    s_evaluator_all.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                    f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, "latency"))
+                    s_evaluator_all.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
+                    f_evaluator_all.add_case(
+                        ranks=f_ranks, answer=Node(service, "latency")
+                    )
 
                 elif fault == "loss":
-                    s_evaluator_loss.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                    f_evaluator_loss.add_case(ranks=f_ranks, answer=Node(service, "latency"))
+                    s_evaluator_loss.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
+                    f_evaluator_loss.add_case(
+                        ranks=f_ranks, answer=Node(service, "latency")
+                    )
 
-                    s_evaluator_all.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                    f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, "latency"))
+                    s_evaluator_all.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
+                    f_evaluator_all.add_case(
+                        ranks=f_ranks, answer=Node(service, "latency")
+                    )
 
                 elif fault == "disk":
-                    s_evaluator_io.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                    f_evaluator_io.add_case(ranks=f_ranks, answer=Node(service, "latency"))
+                    s_evaluator_io.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
+                    f_evaluator_io.add_case(
+                        ranks=f_ranks, answer=Node(service, "latency")
+                    )
 
-                    s_evaluator_all.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
-                    f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, "latency"))
+                    s_evaluator_all.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
+                    f_evaluator_all.add_case(
+                        ranks=f_ranks, answer=Node(service, "latency")
+                    )
 
                 if "rca_" in args.input_path:
-                    s_evaluator_all.add_case(ranks=s_ranks, answer=Node(service, "unknown"))
+                    s_evaluator_all.add_case(
+                        ranks=s_ranks, answer=Node(service, "unknown")
+                    )
                     # print(fault)
                     f_evaluator_all.add_case(ranks=f_ranks, answer=Node(service, fault))
         eval_data["service-fault"].append(f"{service}_{fault}")
@@ -576,7 +631,7 @@ if "rca_" in args.input_path:
     print(round(f_evaluator_all.average(5), 2))
 
 else:
-#### THIS ONE IS FOR REAL DATASET ####
+    #### THIS ONE IS FOR REAL DATASET ####
     for name, s_evaluator, f_evaluator in [
         ("cpu", s_evaluator_cpu, f_evaluator_cpu),
         ("mem", s_evaluator_mem, f_evaluator_mem),
@@ -599,9 +654,7 @@ else:
             name = "disk"
 
         if s_evaluator.average(5) is not None:
-            print( f"s_{name}:", round(s_evaluator.average(5), 2))
-
-
+            print(f"s_{name}:", round(s_evaluator.average(5), 2))
 
     report_df = pd.DataFrame(eval_data)
     report_df.to_excel(report_path, index=False)
@@ -612,5 +665,3 @@ else:
     top3 = round(s_evaluator.accuracy(3), 2)
     avg5 = round(s_evaluator.average(5), 2)
     # print(f"service: {top1=} {top3=} {avg5=}")
-
-
