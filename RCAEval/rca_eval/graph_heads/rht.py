@@ -1,6 +1,7 @@
 """
 Causal Inference-based Root Cause Analysis (CIRCA)
 """
+
 import logging
 from abc import ABC
 from datetime import timedelta
@@ -14,9 +15,9 @@ from sklearn.linear_model import LinearRegression
 from sklearn.linear_model._base import LinearModel
 from sklearn.preprocessing import StandardScaler
 
-from RCAEval.classes.data import CaseData, MemoryDataLoader
-from RCAEval.classes.graph import Graph, MemoryGraph, Node
-from RCAEval.graph_heads.random_walk import Score, Scorer
+from rca_eval.classes.data import CaseData, MemoryDataLoader
+from rca_eval.classes.graph import Graph, MemoryGraph, Node
+from rca_eval.graph_heads.random_walk import Score, Scorer
 
 
 def zscore(train_y: np.ndarray, test_y: np.ndarray) -> np.ndarray:
@@ -76,7 +77,9 @@ class DecomposableScorer(Scorer):
         series = data.load_data(graph, current)
         candidates = list(series.keys()) if scores is None else list(scores.keys())
 
-        results = self._score(candidates=candidates, series=series, graph=graph, data=data)
+        results = self._score(
+            candidates=candidates, series=series, graph=graph, data=data
+        )
 
         if scores is None:
             return results
@@ -118,7 +121,9 @@ class Regressor(ABC):
         if len(train_x) == 0:
             return self._zscore(train_y=train_y, test_y=test_y)
         try:
-            return self._score(train_x=train_x, test_x=test_x, train_y=train_y, test_y=test_y)
+            return self._score(
+                train_x=train_x, test_x=test_x, train_y=train_y, test_y=test_y
+            )
         except ValueError as err:
             self._logger.warning(err, exc_info=True)
             return self._zscore(train_y=train_y, test_y=test_y)
@@ -252,7 +257,8 @@ class DAScorer(Scorer):
         scores: Dict[Node, Score] = None,
     ) -> Dict[Node, Score]:
         sorted_nodes = [
-            {node for node in nodes if node in scores} for nodes in graph.topological_sort
+            {node for node in nodes if node in scores}
+            for nodes in graph.topological_sort
         ]
         # 0. Set topological rank
         for index, nodes in enumerate(sorted_nodes):
@@ -305,7 +311,11 @@ def rht(
     node_names = data.columns.to_list()
 
     # == prepare the graph
-    nodes = [Node(name.split("_")[0], name.split("_")[1]) for name in node_names if name != "time"]
+    nodes = [
+        Node(name.split("_")[0], name.split("_")[1])
+        for name in node_names
+        if name != "time"
+    ]
     graph = nx.DiGraph()
 
     # convert adj to edges
@@ -359,10 +369,15 @@ def rht(
     mem_data_loader = MemoryDataLoader(out_data)
 
     data = CaseData(
-        data_loader=mem_data_loader, sli=sli, detect_time=inject_time, interval=timedelta(seconds=1)
+        data_loader=mem_data_loader,
+        sli=sli,
+        detect_time=inject_time,
+        interval=timedelta(seconds=1),
     )
 
-    scores = scorer.score(graph=mem_graph, data=data, current=inject_time + 300, scores=scores)
+    scores = scorer.score(
+        graph=mem_graph, data=data, current=inject_time + 300, scores=scores
+    )
     scores = sorted(scores.items(), key=lambda item: item[1].key, reverse=True)
     output = []
     for item in scores:

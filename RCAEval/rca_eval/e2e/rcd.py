@@ -1,16 +1,19 @@
 import time
 import warnings
-warnings.filterwarnings("ignore")
 
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
 import pandas as pd
-from causallearn.utils.cit import chisq
+from causallearn.utils.cit import CIT, chisq
 from causallearn.utils.PCUtils import SkeletonDiscovery
 from sklearn.preprocessing import KBinsDiscretizer
 
-from RCAEval.io.time_series import drop_extra, convert_mem_mb, drop_constant, drop_time, preprocess
+from rca_eval.io.time_series import drop_extra
+
+warnings.filterwarnings("ignore")
+plt.style.use("fivethirtyeight")
+
 
 # =========== UTILS.py ====================
 # Note: Some of the functions defined here are only used for data
@@ -29,6 +32,35 @@ def drop_constant(df):
     return df.loc[:, (df != df.iloc[0]).any()]
 
 
+# Only used for sock-shop and real outage datasets
+def preprocess_sock_shop(n_df, a_df, per, dk_select_useful=False):
+    _process = lambda df: _select_lat(_scale_down_mem(_rm_time(df)), per)
+
+    n_df = _process(n_df)
+    a_df = _process(a_df)
+
+    n_df = drop_constant(n_df)
+    a_df = drop_constant(a_df)
+
+    n_df, a_df = _match_columns(n_df, a_df)
+
+    df = add_fnode_and_concat(n_df, a_df)
+
+    if dk_select_useful is True:
+        df = _select_useful_cols(df)
+
+    n_df = df[df[F_NODE] == "0"].drop(columns=[F_NODE])
+    a_df = df[df[F_NODE] == "1"].drop(columns=[F_NODE])
+
+    return (n_df, a_df)
+
+
+def load_datasets(normal, anomalous):
+    normal_df = pd.read_csv(normal)
+    anomalous_df = pd.read_csv(anomalous)
+    return (normal_df, anomalous_df)
+
+
 def add_fnode_and_concat(normal_df, anomalous_df):
     normal_df[F_NODE] = "0"
     anomalous_df[F_NODE] = "1"
@@ -37,34 +69,21 @@ def add_fnode_and_concat(normal_df, anomalous_df):
 
 # Run PC (only the skeleton phase) on the given dataset.
 # The last column of the data *must* be the F-node
-def run_pc(data, alpha, localized=False, labels={}, mi=[], verbose=VERBOSE):
-    if labels == {}:
-        labels = {i: name for i, name in enumerate(data.columns)}
-
+def run_pc(
+    data, alpha, localized=False, labels={}, mi=[], verbose=VERBOSE
+):  # noqa: localized ignored, local_skeleton_discovery removed in current causallearn
     np_data = data.to_numpy()
-    if localized:
-        f_node = np_data.shape[1] - 1
-        # Localized PC
-        cg = SkeletonDiscovery.local_skeleton_discovery(
-            np_data,
-            f_node,
-            alpha,
-            indep_test=CI_TEST,
-            mi=mi,
-            labels=labels,
-            verbose=verbose,
-        )
-    else:
-        cg = SkeletonDiscovery.skeleton_discovery(
-            np_data,
-            alpha,
-            indep_test=CI_TEST,
-            background_knowledge=None,
-            stable=False,
-            verbose=verbose,
-            labels=labels,
-            show_progress=False,
-        )
+    cit = CIT(np_data, method=CI_TEST)
+    cg = SkeletonDiscovery.skeleton_discovery(
+        np_data,
+        alpha,
+        indep_test=cit,
+        background_knowledge=None,
+        stable=False,
+        verbose=verbose,
+        node_names=list(data.columns),
+        show_progress=False,
+    )
 
     cg.to_nx_graph()
     return cg
@@ -77,6 +96,14 @@ def get_fnode_child(G):
 def save_graph(graph, file):
     nx.draw_networkx(graph)
     plt.savefig(file)
+
+
+def pc_with_fnode(
+    normal_df, anomalous_df, alpha, bins=None, localized=False, verbose=VERBOSE
+):
+    data = _preprocess_for_fnode(normal_df, anomalous_df, bins)
+    cg = run_pc(data, alpha, localized=localized, verbose=verbose)
+    return cg.nx_graph
 
 
 # Equivelant to \Psi-PC from the main paper
@@ -134,15 +161,10 @@ def run_psi_pc(
     i_to_labels = {i: name for i, name in enumerate(data.columns)}
     labels_to_i = {name: i for i, name in enumerate(data.columns)}
 
-    _preprocess_mi = lambda l: [labels_to_i.get(i) for i in l]  # noqa
-    _postprocess_mi = lambda l: [i_to_labels.get(i) for i in list(filter(None, l))]  # noqa
-    processed_mi = _preprocess_mi(mi)
     _run_pc = lambda alpha: run_pc(
         data,
         alpha,
         localized=localized,
-        mi=processed_mi,
-        labels=i_to_labels,
         verbose=verbose,
     )
 
@@ -151,7 +173,6 @@ def run_psi_pc(
     for i in np.arange(_alpha, ALPHA_LIMIT, ALPHA_STEP):
         cg = _run_pc(i)
         G = cg.nx_graph
-        no_ci += cg.no_ci_tests
 
         if G is None:
             continue
@@ -161,13 +182,22 @@ def run_psi_pc(
         if len(new_neigh) == 0:
             continue
         else:
-            f_p_values = cg.p_values[-1][[labels_to_i.get(key) for key in new_neigh]]
+            f_node_idx = len(data.columns) - 1
+            f_p_values = np.array(
+                [
+                    min(
+                        cg.ci_test(f_node_idx, labels_to_i[key], list(s))
+                        for s in (cg.sepset[f_node_idx][labels_to_i[key]] or [()])
+                    )
+                    for key in new_neigh
+                ]
+            )
             rc += _order_neighbors(new_neigh, f_p_values)
 
         if len(rc) == min_nodes:
             break
 
-    return (rc, G, _postprocess_mi(cg.mi), no_ci)
+    return (rc, G, [], no_ci)
 
 
 def _order_neighbors(neigh, p_values):
@@ -379,7 +409,9 @@ def run_multi_phase(normal_df, anomalous_df, gamma, localized, bins, verbose):
             verbose,
         )
         if verbose:
-            print(f"Level-{i}: variables {len(f_child_union)} | time {time.time() - start}")
+            print(
+                f"Level-{i}: variables {len(f_child_union)} | time {time.time() - start}"
+            )
         i += 1
         mi_union += mi
         # Phase-1 with only one level
@@ -408,7 +440,7 @@ def run_multi_phase(normal_df, anomalous_df, gamma, localized, bins, verbose):
     return rc
 
 
-def mmrcd(
+def rcd(
     data,
     inject_time,
     dk_select_useful=False,
@@ -420,39 +452,43 @@ def mmrcd(
     seed=None,
     **kwargs,
 ):
-    metric = data["metric"]
-    # logs = data["logs"]
-    logts = data["logts"]
-    # traces = data["traces"]
-    traces_err = data["tracets_err"]
-    traces_lat = data["tracets_lat"]
-
-    # === metric ===
-    normal_metric = metric[metric["time"] < inject_time]
-    anomal_metric = metric[metric["time"] >= inject_time]
+    normal_df = data[data["time"] < inject_time]
+    anomal_df = data[data["time"] >= inject_time]
 
     if dk_select_useful is True:
-        normal_metric = drop_extra(normal_metric)
-        anomal_metric = drop_extra(anomal_metric)
+        normal_df = drop_extra(normal_df)
+        anomal_df = drop_extra(anomal_df)
 
+    # if dataset == real outages:
+    if dataset == "sock-shop":
+        normal_df, anomal_df = preprocess_sock_shop(
+            normal_df, anomal_df, 90, dk_select_useful
+        )
+    elif dataset is not None:
+        from rca_eval.io.time_series import (
+            convert_mem_mb,
+            drop_constant,
+            drop_time,
+            preprocess,
+        )
 
-    normal_metric = drop_constant(convert_mem_mb(drop_time(normal_metric)))
-    anomal_metric = drop_constant(convert_mem_mb(drop_time(anomal_metric)))
+        normal_df = drop_constant(convert_mem_mb(drop_time(normal_df)))
+        anomal_df = drop_constant(convert_mem_mb(drop_time(anomal_df)))
 
-    normal_metric, anomal_metric = _match_columns(normal_metric, anomal_metric)
+        normal_df, anomal_df = _match_columns(normal_df, anomal_df)
 
-    df = add_fnode_and_concat(normal_metric, anomal_metric)
-    if dk_select_useful is True:
-        df = _select_useful_cols(df)
+        df = add_fnode_and_concat(normal_df, anomal_df)
+        if dk_select_useful is True:
+            df = _select_useful_cols(df)
 
-    normal_metric = df[df[F_NODE] == "0"].drop(columns=[F_NODE])
-    anomal_metric = df[df[F_NODE] == "1"].drop(columns=[F_NODE])
+        normal_df = df[df[F_NODE] == "0"].drop(columns=[F_NODE])
+        anomal_df = df[df[F_NODE] == "1"].drop(columns=[F_NODE])
 
     if seed is not None:
         np.random.seed(seed)
 
-    rc = run_multi_phase(normal_metric, anomal_metric, gamma, localized, bins, verbose)
-    # print(rc[:5])
+    rc = run_multi_phase(normal_df, anomal_df, gamma, localized, bins, verbose)
+    # return rc
     return {
         "ranks": rc,
     }

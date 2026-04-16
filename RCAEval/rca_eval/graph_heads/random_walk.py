@@ -6,8 +6,8 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 
-from RCAEval.classes.data import CaseData
-from RCAEval.classes.graph import Graph, MemoryGraph, Node
+from rca_eval.classes.data import CaseData
+from rca_eval.classes.graph import Graph, MemoryGraph, Node
 
 
 def _times(num: int, multiplier: int = 10) -> int:
@@ -177,7 +177,9 @@ class RandomWalkScorer(Scorer):
                 matrix[node] = 1 / size
         return matrix
 
-    def _walk(self, start: Node, num_loop: int, matrix: pd.DataFrame) -> Dict[Node, int]:
+    def _walk(
+        self, start: Node, num_loop: int, matrix: pd.DataFrame
+    ) -> Dict[Node, int]:
         node: Node = start
         counter = defaultdict(int)
         for _ in range(num_loop):
@@ -222,7 +224,9 @@ class SecondOrderRandomWalkScorer(RandomWalkScorer):
         super().__init__(**kwargs)
         self._beta = beta
 
-    def _walk(self, start: Node, num_loop: int, matrix: pd.DataFrame) -> Dict[Node, int]:
+    def _walk(
+        self, start: Node, num_loop: int, matrix: pd.DataFrame
+    ) -> Dict[Node, int]:
         node: Node = start
         node_pre: Node = start
         counter = defaultdict(int)
@@ -241,7 +245,9 @@ class SecondOrderRandomWalkScorer(RandomWalkScorer):
             if total_weight == 0:
                 node = self._rng.choice(candidates)
             else:
-                node = self._rng.choice(candidates, p=[weight / total_weight for weight in weights])
+                node = self._rng.choice(
+                    candidates, p=[weight / total_weight for weight in weights]
+                )
             counter[node] += 1
         return counter
 

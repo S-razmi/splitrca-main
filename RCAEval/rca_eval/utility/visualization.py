@@ -7,8 +7,8 @@ import pandas as pd
 from causallearn.graph.GraphClass import CausalGraph
 from causallearn.utils.GraphUtils import GraphUtils
 
-from RCAEval.classes.graph import MemoryGraph
-from RCAEval.io.time_series import drop_time
+from rca_eval.classes.graph import MemoryGraph
+from rca_eval.io.time_series import drop_time
 
 
 def customize_topological_generations(G):
@@ -124,7 +124,9 @@ def draw_graph(cg, labels=None):
     plt.show()
 
 
-def draw_adj(adj, node_names=None, filename=None, service=None, metric=None, figsize=None):
+def draw_adj(
+    adj, node_names=None, filename=None, service=None, metric=None, figsize=None
+):
     if node_names is None:
         node_names = [str(i) for i in range(len(adj))]
 
@@ -185,7 +187,9 @@ def draw_adj(adj, node_names=None, filename=None, service=None, metric=None, fig
     plt.close()
 
 
-def draw_mem_graph(mem_graph: MemoryGraph, filename=None, service=None, metric=None, figsize=None):
+def draw_mem_graph(
+    mem_graph: MemoryGraph, filename=None, service=None, metric=None, figsize=None
+):
     node_names = []
     for n in mem_graph.nodes:
         try:

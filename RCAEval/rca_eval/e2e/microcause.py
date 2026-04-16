@@ -15,11 +15,17 @@ from scipy.optimize import minimize
 from tigramite.independence_tests.parcorr import ParCorr
 from tigramite.pcmci import PCMCI
 
-from RCAEval.classes.graph import Graph, MemoryGraph, Node
-from RCAEval.graph_construction.pc import pc_default
-from RCAEval.graph_construction.pcmci import pcmci
-from RCAEval.graph_heads import finalize_directed_adj
-from RCAEval.io.time_series import drop_constant, drop_extra, drop_near_constant, drop_time, preprocess
+from rca_eval.classes.graph import Graph, MemoryGraph, Node
+from rca_eval.graph_construction.pc import pc_default
+from rca_eval.graph_construction.pcmci import pcmci
+from rca_eval.graph_heads import finalize_directed_adj
+from rca_eval.io.time_series import (
+    drop_constant,
+    drop_extra,
+    drop_near_constant,
+    drop_time,
+    preprocess,
+)
 
 # colors for plot
 deep_saffron = "#FF9933"
@@ -105,7 +111,10 @@ class SPOT:
             r = self.n - self.init_data.size
             if r > 0:
                 s += "Algorithm run : Yes\n"
-                s += "\t number of observations : %s (%.2f %%)\n" % (r, 100 * r / self.n)
+                s += "\t number of observations : %s (%.2f %%)\n" % (
+                    r,
+                    100 * r / self.n,
+                )
             else:
                 s += "\t number of peaks  : %s\n" % self.Nt
                 s += "\t extreme quantile : %s\n" % self.extreme_quantile
@@ -190,10 +199,14 @@ class SPOT:
         n_init = self.init_data.size
 
         S = np.sort(self.init_data)  # we sort X to get the empirical quantile
-        self.init_threshold = S[int(level * n_init)]  # t is fixed for the whole algorithm
+        self.init_threshold = S[
+            int(level * n_init)
+        ]  # t is fixed for the whole algorithm
 
         # initial peaks
-        self.peaks = self.init_data[self.init_data > self.init_threshold] - self.init_threshold
+        self.peaks = (
+            self.init_data[self.init_data > self.init_threshold] - self.init_threshold
+        )
         self.Nt = self.peaks.size
         self.n = n_init
 
@@ -210,7 +223,10 @@ class SPOT:
             print("\t" + chr(0x03B3) + " = " + str(g))
             print("\t" + chr(0x03C3) + " = " + str(s))
             print("\tL = " + str(l))
-            print("Extreme quantile (probability = %s): %s" % (self.proba, self.extreme_quantile))
+            print(
+                "Extreme quantile (probability = %s): %s"
+                % (self.proba, self.extreme_quantile)
+            )
 
         return
 
@@ -350,7 +366,11 @@ class SPOT:
         )
 
         right_zeros = SPOT._rootsFinder(
-            lambda t: w(self.peaks, t), lambda t: jac_w(self.peaks, t), (b, c), n_points, "regular"
+            lambda t: w(self.peaks, t),
+            lambda t: jac_w(self.peaks, t),
+            (b, c),
+            n_points,
+            "regular",
         )
 
         # all the possible roots
@@ -434,7 +454,9 @@ class SPOT:
                     alarm.append(i)
                 # otherwise we add it in the peaks
                 else:
-                    self.peaks = np.append(self.peaks, self.data[i] - self.init_threshold)
+                    self.peaks = np.append(
+                        self.peaks, self.data[i] - self.init_threshold
+                    )
                     self.Nt += 1
                     self.n += 1
                     # and we update the thresholds
@@ -581,7 +603,10 @@ class biSPOT:
             r = self.n - self.init_data.size
             if r > 0:
                 s += "Algorithm run : Yes\n"
-                s += "\t number of observations : %s (%.2f %%)\n" % (r, 100 * r / self.n)
+                s += "\t number of observations : %s (%.2f %%)\n" % (
+                    r,
+                    100 * r / self.n,
+                )
                 s += "\t triggered alarms : %s (%.2f %%)\n" % (
                     len(self.alarm),
                     100 * len(self.alarm) / self.n,
@@ -667,12 +692,17 @@ class biSPOT:
         n_init = self.init_data.size
 
         S = np.sort(self.init_data)  # we sort X to get the empirical quantile
-        self.init_threshold["up"] = S[int(0.98 * n_init)]  # t is fixed for the whole algorithm
-        self.init_threshold["down"] = S[int(0.02 * n_init)]  # t is fixed for the whole algorithm
+        self.init_threshold["up"] = S[
+            int(0.98 * n_init)
+        ]  # t is fixed for the whole algorithm
+        self.init_threshold["down"] = S[
+            int(0.02 * n_init)
+        ]  # t is fixed for the whole algorithm
 
         # initial peaks
         self.peaks["up"] = (
-            self.init_data[self.init_data > self.init_threshold["up"]] - self.init_threshold["up"]
+            self.init_data[self.init_data > self.init_threshold["up"]]
+            - self.init_threshold["up"]
         )
         self.peaks["down"] = -(
             self.init_data[self.init_data < self.init_threshold["down"]]
@@ -698,14 +728,23 @@ class biSPOT:
         form = "\t" + "%20s" + "%20.2f" + "%20.2f"
         if verbose:
             print("[done]")
-            print("\t" + "Parameters".rjust(ltab) + "Upper".rjust(ltab) + "Lower".rjust(ltab))
+            print(
+                "\t"
+                + "Parameters".rjust(ltab)
+                + "Upper".rjust(ltab)
+                + "Lower".rjust(ltab)
+            )
             print("\t" + "-" * ltab * 3)
             print(form % (chr(0x03B3), self.gamma["up"], self.gamma["down"]))
             print(form % (chr(0x03C3), self.sigma["up"], self.sigma["down"]))
             print(form % ("likelihood", l["up"], l["down"]))
             print(
                 form
-                % ("Extreme quantile", self.extreme_quantile["up"], self.extreme_quantile["down"])
+                % (
+                    "Extreme quantile",
+                    self.extreme_quantile["up"],
+                    self.extreme_quantile["down"],
+                )
             )
             print("\t" + "-" * ltab * 3)
         return
@@ -894,13 +933,17 @@ class biSPOT:
         if side == "up":
             r = self.n * self.proba / self.Nt[side]
             if gamma != 0:
-                return self.init_threshold["up"] + (sigma / gamma) * (pow(r, -gamma) - 1)
+                return self.init_threshold["up"] + (sigma / gamma) * (
+                    pow(r, -gamma) - 1
+                )
             else:
                 return self.init_threshold["up"] - sigma * log(r)
         elif side == "down":
             r = self.n * self.proba / self.Nt[side]
             if gamma != 0:
-                return self.init_threshold["down"] - (sigma / gamma) * (pow(r, -gamma) - 1)
+                return self.init_threshold["down"] - (sigma / gamma) * (
+                    pow(r, -gamma) - 1
+                )
             else:
                 return self.init_threshold["down"] + sigma * log(r)
         else:
@@ -976,7 +1019,8 @@ class biSPOT:
                 # otherwise we add it in the peaks
                 else:
                     self.peaks["down"] = np.append(
-                        self.peaks["down"], -(self.data[i] - self.init_threshold["down"])
+                        self.peaks["down"],
+                        -(self.data[i] - self.init_threshold["down"]),
                     )
                     self.Nt["down"] += 1
                     self.n += 1
@@ -1130,7 +1174,10 @@ class dSPOT:
             r = self.n - self.init_data.size
             if r > 0:
                 s += "Algorithm run : Yes\n"
-                s += "\t number of observations : %s (%.2f %%)\n" % (r, 100 * r / self.n)
+                s += "\t number of observations : %s (%.2f %%)\n" % (
+                    r,
+                    100 * r / self.n,
+                )
                 s += "\t triggered alarms : %s (%.2f %%)\n" % (
                     len(self.alarm),
                     100 * len(self.alarm) / self.n,
@@ -1218,7 +1265,9 @@ class dSPOT:
         T = self.init_data[self.depth :] - M[:-1]  # new variable
 
         S = np.sort(T)  # we sort X to get the empirical quantile
-        self.init_threshold = S[int(0.98 * n_init)]  # t is fixed for the whole algorithm
+        self.init_threshold = S[
+            int(0.98 * n_init)
+        ]  # t is fixed for the whole algorithm
 
         # initial peaks
         self.peaks = T[T > self.init_threshold] - self.init_threshold
@@ -1238,7 +1287,10 @@ class dSPOT:
             print("\t" + chr(0x03B3) + " = " + str(g))
             print("\t" + chr(0x03C3) + " = " + str(s))
             print("\tL = " + str(l))
-            print("Extreme quantile (probability = %s): %s" % (self.proba, self.extreme_quantile))
+            print(
+                "Extreme quantile (probability = %s): %s"
+                % (self.proba, self.extreme_quantile)
+            )
 
         return
 
@@ -1379,7 +1431,11 @@ class dSPOT:
 
         # right_zeros = SPOT._rootsFinder( lambda t: w(self.peaks, t), lambda t: jac_w(self.peaks, t), (b, c), n_points, "regular")
         right_zeros = SPOT._rootsFinder(
-            lambda t: w(self.peaks, t), lambda t: jac_w(self.peaks, t), (b, c), n_points, "random"
+            lambda t: w(self.peaks, t),
+            lambda t: jac_w(self.peaks, t),
+            (b, c),
+            n_points,
+            "random",
         )
 
         # all the possible roots
@@ -1467,7 +1523,9 @@ class dSPOT:
                     alarm.append(i)
                 # otherwise we add it in the peaks
                 else:
-                    self.peaks = np.append(self.peaks, self.data[i] - Mi - self.init_threshold)
+                    self.peaks = np.append(
+                        self.peaks, self.data[i] - Mi - self.init_threshold
+                    )
                     self.Nt += 1
                     self.n += 1
                     # and we update the thresholds
@@ -1479,7 +1537,9 @@ class dSPOT:
             # case where the value exceeds the initial threshold but not the alarm ones
             elif (self.data[i] - Mi) > self.init_threshold:
                 # we add it in the peaks
-                self.peaks = np.append(self.peaks, self.data[i] - Mi - self.init_threshold)
+                self.peaks = np.append(
+                    self.peaks, self.data[i] - Mi - self.init_threshold
+                )
                 self.Nt += 1
                 self.n += 1
                 # and we update the thresholds
@@ -1620,7 +1680,10 @@ class bidSPOT:
             r = self.n - self.init_data.size
             if r > 0:
                 s += "Algorithm run : Yes\n"
-                s += "\t number of observations : %s (%.2f %%)\n" % (r, 100 * r / self.n)
+                s += "\t number of observations : %s (%.2f %%)\n" % (
+                    r,
+                    100 * r / self.n,
+                )
                 s += "\t triggered alarms : %s (%.2f %%)\n" % (
                     len(self.alarm),
                     100 * len(self.alarm) / self.n,
@@ -1709,12 +1772,18 @@ class bidSPOT:
         T = self.init_data[self.depth :] - M[:-1]  # new variable
 
         S = np.sort(T)  # we sort T to get the empirical quantile
-        self.init_threshold["up"] = S[int(0.98 * n_init)]  # t is fixed for the whole algorithm
-        self.init_threshold["down"] = S[int(0.02 * n_init)]  # t is fixed for the whole algorithm
+        self.init_threshold["up"] = S[
+            int(0.98 * n_init)
+        ]  # t is fixed for the whole algorithm
+        self.init_threshold["down"] = S[
+            int(0.02 * n_init)
+        ]  # t is fixed for the whole algorithm
 
         # initial peaks
         self.peaks["up"] = T[T > self.init_threshold["up"]] - self.init_threshold["up"]
-        self.peaks["down"] = -(T[T < self.init_threshold["down"]] - self.init_threshold["down"])
+        self.peaks["down"] = -(
+            T[T < self.init_threshold["down"]] - self.init_threshold["down"]
+        )
         self.Nt["up"] = self.peaks["up"].size
         self.Nt["down"] = self.peaks["down"].size
         self.n = n_init
@@ -1735,14 +1804,23 @@ class bidSPOT:
         form = "\t" + "%20s" + "%20.2f" + "%20.2f"
         if verbose:
             print("[done]")
-            print("\t" + "Parameters".rjust(ltab) + "Upper".rjust(ltab) + "Lower".rjust(ltab))
+            print(
+                "\t"
+                + "Parameters".rjust(ltab)
+                + "Upper".rjust(ltab)
+                + "Lower".rjust(ltab)
+            )
             print("\t" + "-" * ltab * 3)
             print(form % (chr(0x03B3), self.gamma["up"], self.gamma["down"]))
             print(form % (chr(0x03C3), self.sigma["up"], self.sigma["down"]))
             print(form % ("likelihood", l["up"], l["down"]))
             print(
                 form
-                % ("Extreme quantile", self.extreme_quantile["up"], self.extreme_quantile["down"])
+                % (
+                    "Extreme quantile",
+                    self.extreme_quantile["up"],
+                    self.extreme_quantile["down"],
+                )
             )
             print("\t" + "-" * ltab * 3)
         return
@@ -1931,13 +2009,17 @@ class bidSPOT:
         if side == "up":
             r = self.n * self.proba / self.Nt[side]
             if gamma != 0:
-                return self.init_threshold["up"] + (sigma / gamma) * (pow(r, -gamma) - 1)
+                return self.init_threshold["up"] + (sigma / gamma) * (
+                    pow(r, -gamma) - 1
+                )
             else:
                 return self.init_threshold["up"] - sigma * log(r)
         elif side == "down":
             r = self.n * self.proba / self.Nt[side]
             if gamma != 0:
-                return self.init_threshold["down"] - (sigma / gamma) * (pow(r, -gamma) - 1)
+                return self.init_threshold["down"] - (sigma / gamma) * (
+                    pow(r, -gamma) - 1
+                )
             else:
                 return self.init_threshold["down"] + sigma * log(r)
         else:
@@ -1988,7 +2070,9 @@ class bidSPOT:
                     alarm.append(i)
                 # otherwise we add it in the peaks
                 else:
-                    self.peaks["up"] = np.append(self.peaks["up"], Ni - self.init_threshold["up"])
+                    self.peaks["up"] = np.append(
+                        self.peaks["up"], Ni - self.init_threshold["up"]
+                    )
                     self.Nt["up"] += 1
                     self.n += 1
                     # and we update the thresholds
@@ -2000,7 +2084,9 @@ class bidSPOT:
             # case where the value exceeds the initial threshold but not the alarm ones
             elif Ni > self.init_threshold["up"]:
                 # we add it in the peaks
-                self.peaks["up"] = np.append(self.peaks["up"], Ni - self.init_threshold["up"])
+                self.peaks["up"] = np.append(
+                    self.peaks["up"], Ni - self.init_threshold["up"]
+                )
                 self.Nt["up"] += 1
                 self.n += 1
                 # and we update the thresholds
@@ -2176,10 +2262,17 @@ def randomwalk(
 
 
 def microcause(
-    data: pd.DataFrame, inject_time=None, dataset=None, num_loop=None, sli=None, **kwargs
+    data: pd.DataFrame,
+    inject_time=None,
+    dataset=None,
+    num_loop=None,
+    sli=None,
+    **kwargs
 ):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
     np_data = data.to_numpy().astype(float)
     node_names = data.columns.to_list()
@@ -2301,7 +2394,9 @@ def microcause(
     def run_pcmci(data, pc_alpha=0.1, verbosity=0):
         dataframe = pp.DataFrame(data)
         cond_ind_test = ParCorr()
-        pcmci = PCMCI(dataframe=dataframe, cond_ind_test=cond_ind_test, verbosity=verbosity)
+        pcmci = PCMCI(
+            dataframe=dataframe, cond_ind_test=cond_ind_test, verbosity=verbosity
+        )
         pcmci_res = pcmci.run_pcmci(tau_max=10, pc_alpha=pc_alpha)
         return pcmci, pcmci_res
 
@@ -2338,13 +2433,18 @@ def microcause(
         #     max_vis_time = 1.0
         max_eta = np.max(eta)
         for n, vis in score_list:
-            gamma[n] = lambda_param * vis / max_vis_time + (1 - lambda_param) * eta[n] / max_eta
+            gamma[n] = (
+                lambda_param * vis / max_vis_time
+                + (1 - lambda_param) * eta[n] / max_eta
+            )
         return gamma
 
     gamma = get_gamma(vis_list, eta, lambda_param=0.5)
 
     score_list = sorted(
-        zip([(i + 1) for i in range(len(node_names))], gamma), key=lambda x: x[1], reverse=True
+        zip([(i + 1) for i in range(len(node_names))], gamma),
+        key=lambda x: x[1],
+        reverse=True,
     )
 
     """

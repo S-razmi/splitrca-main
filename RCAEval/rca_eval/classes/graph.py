@@ -5,8 +5,8 @@ from typing import Callable, Dict, List, Set, Union
 import networkx as nx
 import numpy as np
 
-from RCAEval.graph_heads import finalize_directed_adj
-from RCAEval.utility import dump_json, load_json
+from rca_eval.graph_heads import finalize_directed_adj
+from rca_eval.utility import dump_json, load_json
 
 
 def topological_sort(
@@ -23,7 +23,8 @@ def topological_sort(
         node: index for index, component in enumerate(components) for node in component
     }
     super_graph = {
-        index: {node2component[child] for node in component for child in graph[node]} - {index}
+        index: {node2component[child] for node in component for child in graph[node]}
+        - {index}
         for index, component in enumerate(components)
     }
     return [
@@ -123,7 +124,8 @@ class Graph(ABC):
     def str_edges(self) -> Set[tuple]:
         try:
             return [
-                (f"{i.entity}_{i.metric}", f"{j.entity}_{j.metric}") for i, j in self._graph.edges
+                (f"{i.entity}_{i.metric}", f"{j.entity}_{j.metric}")
+                for i, j in self._graph.edges
             ]
         except Exception:
             return self._graph.edges
@@ -170,7 +172,10 @@ class MemoryGraph(Graph):
     def dump(self, filename: str) -> bool:
         nodes: List[Node] = list(self._graph.nodes)
         node_indexes = {node: index for index, node in enumerate(nodes)}
-        edges = [(node_indexes[cause], node_indexes[effect]) for cause, effect in self._graph.edges]
+        edges = [
+            (node_indexes[cause], node_indexes[effect])
+            for cause, effect in self._graph.edges
+        ]
         try:
             data = dict(nodes=[node.asdict() for node in nodes], edges=edges)
         except Exception:
@@ -189,7 +194,9 @@ class MemoryGraph(Graph):
 
         graph = nx.DiGraph()
         graph.add_nodes_from(nodes)
-        graph.add_edges_from((nodes[cause], nodes[effect]) for cause, effect in data["edges"])
+        graph.add_edges_from(
+            (nodes[cause], nodes[effect]) for cause, effect in data["edges"]
+        )
         return MemoryGraph(graph)
 
     @classmethod

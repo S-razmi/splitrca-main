@@ -8,11 +8,17 @@ import pandas as pd
 import pingouin as pg
 from causallearn.search.ConstraintBased.PC import pc
 
-from RCAEval.classes.graph import Graph, MemoryGraph, Node
-from RCAEval.graph_construction.pc import pc_default
-from RCAEval.graph_construction.pcmci import pcmci
-from RCAEval.graph_heads import finalize_directed_adj
-from RCAEval.io.time_series import drop_constant, drop_extra, drop_near_constant, drop_time, preprocess
+from rca_eval.classes.graph import Graph, MemoryGraph, Node
+from rca_eval.graph_construction.pc import pc_default
+from rca_eval.graph_construction.pcmci import pcmci
+from rca_eval.graph_heads import finalize_directed_adj
+from rca_eval.io.time_series import (
+    drop_constant,
+    drop_extra,
+    drop_near_constant,
+    drop_time,
+    preprocess,
+)
 
 
 def calc_pearson(matrix, method="default", zero_diag=True):
@@ -67,7 +73,9 @@ def calc_pearson(matrix, method="default", zero_diag=True):
 
 
 # relatoRank
-def secondorder_randomwalk(M, epochs, start_node, label=[], walk_step=1000, print_trace=False):
+def secondorder_randomwalk(
+    M, epochs, start_node, label=[], walk_step=1000, print_trace=False
+):
     n = M.shape[0]
     score = np.zeros([n])
     for epoch in range(epochs):
@@ -152,10 +160,17 @@ def relaToRank(rela, access, rankPaces, frontend, beta=0.1, rho=0.3, print_trace
 
 
 def cloudranger(
-    data: pd.DataFrame, inject_time=None, dataset=None, num_loop=None, sli=None, **kwargs
+    data: pd.DataFrame,
+    inject_time=None,
+    dataset=None,
+    num_loop=None,
+    sli=None,
+    **kwargs
 ):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
     np_data = data.to_numpy()
     node_names = data.columns.to_list()
@@ -176,7 +191,9 @@ def cloudranger(
     rela = calc_pearson(np_data.T, method="numpy", zero_diag=False)
     dep_graph = finalize_directed_adj(adj).T
 
-    rank, P, M = relaToRank(rela, dep_graph, 10, sli, beta=beta, rho=rho, print_trace=False)
+    rank, P, M = relaToRank(
+        rela, dep_graph, 10, sli, beta=beta, rho=rho, print_trace=False
+    )
 
     ranks = []
     for r in rank:  # (10, 1032.)

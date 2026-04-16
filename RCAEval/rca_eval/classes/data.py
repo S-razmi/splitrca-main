@@ -6,7 +6,7 @@ from typing import Dict, Sequence, Set, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from RCAEval.classes.graph import Graph, Node
+from rca_eval.classes.graph import Graph, Node
 
 
 class DataLoader(ABC):
@@ -98,8 +98,12 @@ class DataLoader(ABC):
 
         # 2. Fill missing data points with fixed frequency
         data_frame = pd.DataFrame(data)
-        data_frame[0] = pd.to_datetime(data_frame[0], unit=kwargs.get("unit", "s"), utc=True)
-        data_frame: pd.DataFrame = data_frame.set_index(0).resample(interval, origin="start").mean()
+        data_frame[0] = pd.to_datetime(
+            data_frame[0], unit=kwargs.get("unit", "s"), utc=True
+        )
+        data_frame: pd.DataFrame = (
+            data_frame.set_index(0).resample(interval, origin="start").mean()
+        )
         data_frame.interpolate(method="time", limit_direction="both", inplace=True)
         data_frame.fillna(method="bfill", inplace=True)
 
@@ -212,7 +216,9 @@ class CaseData:
         """
         return self._test_window
 
-    def load_data(self, graph: Graph = None, current: float = None) -> Dict[Node, Sequence[float]]:
+    def load_data(
+        self, graph: Graph = None, current: float = None
+    ) -> Dict[Node, Sequence[float]]:
         """
         Parepare data
         """

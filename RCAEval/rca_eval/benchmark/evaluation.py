@@ -1,6 +1,6 @@
 from typing import List, Set, Sequence
-from RCAEval.classes.graph import Node
-from RCAEval.utility import dump_json, load_json
+from rca_eval.classes.graph import Node
+from rca_eval.utility import dump_json, load_json
 
 
 class Evaluator:
@@ -12,7 +12,7 @@ class Evaluator:
         self._ranks: List[List[Node]] = []
 
     def add_case(self, ranks: Sequence[Node], answer: Node):
-        self._ranks.append(ranks[: 5])
+        self._ranks.append(ranks[:5])
 
         service_ranks = [n.entity for n in ranks]
         service_answer = answer.entity

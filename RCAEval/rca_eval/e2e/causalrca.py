@@ -8,7 +8,7 @@ import pandas as pd
 import torch.optim as optim
 from sknetwork.ranking import PageRank
 from torch.optim import lr_scheduler
-from RCAEval.io.time_series import preprocess, drop_constant
+from rca_eval.io.time_series import preprocess, drop_constant
 
 warnings.filterwarnings("ignore")
 
@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.autograd import Variable
 
-from RCAEval.io.time_series import preprocess
+from rca_eval.io.time_series import preprocess
 
 _EPS = 1e-10
 

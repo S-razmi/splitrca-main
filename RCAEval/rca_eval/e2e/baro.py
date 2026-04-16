@@ -8,7 +8,7 @@ import pandas as pd
 from functools import partial
 from sklearn.preprocessing import RobustScaler, StandardScaler
 
-from RCAEval.io.time_series import (
+from rca_eval.io.time_series import (
     convert_mem_mb,
     drop_constant,
     drop_extra,
@@ -46,7 +46,7 @@ def bocpd(data):
         anomalies -- list of row indices where changepoints were detected.
                      Empty list if no changepoints found.
     """
-    from RCAEval.e2e._bocpd import (
+    from rca_eval.e2e._bocpd import (
         MultivariateT,
         constant_hazard,
         online_changepoint_detection,
@@ -124,6 +124,7 @@ def baro(
     # anomalies is provided (mirrors original BARO behaviour).
     # if anomalies is None and inject_time is None:
     detected = bocpd(data)
+    bocpd_detected = bool(detected)
     if detected:
         anomalies = detected
     else:
@@ -132,6 +133,12 @@ def baro(
             "Falling back to treating the last half of the data as anomalous."
         )
         anomalies = [len(data) // 2]
+
+    # Capture the detected anomaly time (Unix seconds) for reporting
+    ad_detected_time = None
+    if "time" in data.columns and anomalies:
+        idx = min(anomalies[0], len(data) - 1)
+        ad_detected_time = float(data["time"].iloc[idx])
 
     # if anomalies is None:
     #     normal_df = data[data["time"] < inject_time]
@@ -174,6 +181,8 @@ def baro(
     return {
         "node_names": normal_df.columns.to_list(),
         "ranks": ranks,
+        "ad_detected": bocpd_detected,
+        "ad_detected_time": ad_detected_time,
     }
 
 

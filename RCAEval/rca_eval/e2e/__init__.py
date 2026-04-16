@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import RobustScaler, StandardScaler
 
-from RCAEval.io.time_series import (
+from rca_eval.io.time_series import (
     convert_mem_mb,
     drop_constant,
     drop_extra,
@@ -16,7 +16,7 @@ from RCAEval.io.time_series import (
     preprocess,
     select_useful_cols,
 )
-from RCAEval.utility import is_py310, is_py312
+from rca_eval.utility import is_py310, is_py312
 
 
 def rca(func):
@@ -26,7 +26,7 @@ def rca(func):
         try:
             return func(*args, **kwargs)
         except Exception as e:
-            from RCAEval.io.time_series import preprocess
+            from rca_eval.io.time_series import preprocess
 
             data = preprocess(
                 data=args[0], dataset=kwargs.get("dataset"), dk_select_useful=False

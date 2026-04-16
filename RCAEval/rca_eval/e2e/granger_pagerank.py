@@ -1,6 +1,6 @@
-from RCAEval.graph_construction.granger import granger
-from RCAEval.graph_heads.page_rank import page_rank
-from RCAEval.io.time_series import (
+from rca_eval.graph_construction.granger import granger
+from rca_eval.graph_heads.page_rank import page_rank
+from rca_eval.io.time_series import (
     convert_mem_mb,
     drop_constant,
     drop_extra,
@@ -9,15 +9,17 @@ from RCAEval.io.time_series import (
     drop_time,
     select_useful_cols,
 )
-from RCAEval.e2e import rca
+from rca_eval.e2e import rca
 
 
 @rca
-def granger_pagerank(data, inject_time=None, dataset=None, num_loop=None, sli=None, **kwargs):
+def granger_pagerank(
+    data, inject_time=None, dataset=None, num_loop=None, sli=None, **kwargs
+):
     data = preprocess(
         data=data,
         dataset=dataset,
-        dk_select_useful=kwargs.get("dk_select_useful", False)
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     node_names = data.columns.to_list()

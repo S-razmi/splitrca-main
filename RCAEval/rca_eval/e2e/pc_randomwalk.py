@@ -1,16 +1,24 @@
-from RCAEval.graph_construction.fci import fci_default
-from RCAEval.graph_construction.granger import granger
-from RCAEval.graph_construction.lingam import DirectLiNGAM, ICALiNGAM
-from RCAEval.graph_construction.pc import pc_default
-from RCAEval.graph_heads.random_walk import random_walk
-from RCAEval.io.time_series import drop_constant, drop_extra, drop_near_constant, drop_time, preprocess
-from RCAEval.e2e import rca
+from rca_eval.graph_construction.fci import fci_default
+from rca_eval.graph_construction.granger import granger
+from rca_eval.graph_construction.lingam import DirectLiNGAM, ICALiNGAM
+from rca_eval.graph_construction.pc import pc_default
+from rca_eval.graph_heads.random_walk import random_walk
+from rca_eval.io.time_series import (
+    drop_constant,
+    drop_extra,
+    drop_near_constant,
+    drop_time,
+    preprocess,
+)
+from rca_eval.e2e import rca
 
 
 @rca
 def pc_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     node_names = data.columns.to_list()
@@ -33,9 +41,11 @@ def pc_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
 @rca
 def ntlr_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
-    from RCAEval.graph_construction.dag_gnn import notears_low_rank
+    from rca_eval.graph_construction.dag_gnn import notears_low_rank
 
     node_names = data.columns.to_list()
 
@@ -53,7 +63,9 @@ def ntlr_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs)
 @rca
 def fci_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     node_names = data.columns.to_list()
@@ -75,7 +87,9 @@ def fci_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
 @rca
 def lingam_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     node_names = data.columns.to_list()
@@ -97,11 +111,12 @@ def lingam_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwarg
     }
 
 
-
 @rca
 def granger_randomwalk(data, inject_time=None, dataset=None, n_iter=None, **kwargs):
     data = preprocess(
-        data=data, dataset=dataset, dk_select_useful=kwargs.get("dk_select_useful", False)
+        data=data,
+        dataset=dataset,
+        dk_select_useful=kwargs.get("dk_select_useful", False),
     )
 
     node_names = data.columns.to_list()

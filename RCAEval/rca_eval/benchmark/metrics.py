@@ -2,7 +2,7 @@ from itertools import combinations
 
 import networkx as nx
 
-from RCAEval.classes.graph import MemoryGraph, Node
+from rca_eval.classes.graph import MemoryGraph, Node
 
 
 def _has_both_edges(graph, x, y):
