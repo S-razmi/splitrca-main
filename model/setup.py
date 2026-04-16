@@ -71,7 +71,7 @@ def prepare_datasets(
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
 
-    train_ds, val_ds, test_ds = preprocess_dataset_like_baseline(
+    train_ds, val_ds, test_ds = normalize_dataset(
         train_ds,
         val_ds,
         test_ds,
