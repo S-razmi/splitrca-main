@@ -14,7 +14,6 @@ import json
 import os
 import sys
 import warnings
-from collections import defaultdict
 from datetime import datetime
 from os.path import abspath, basename, dirname, join
 from pathlib import Path
@@ -75,6 +74,12 @@ def parse_args():
         type=int,
         default=None,
         help="Cap val cases for faster tuning (default: use all).",
+    )
+    p.add_argument(
+        "--n_workers",
+        type=int,
+        default=1,
+        help="Number of parallel worker processes for scoring validation cases (default: 1).",
     )
     p.add_argument(
         "--out_dir", type=str, default=join(_SCRIPT_DIR, "outputs", "pdiagnose_tuning")
@@ -233,8 +238,6 @@ def build_objective(prepared_cases):
                 results.append(_score_case(case, hparams))
             except Exception as e:
                 print(f"Exception for {hparams}, {e}")
-                continue
-        # results = [ for case in prepared_cases]
 
         avg5 = float(np.mean([r["avg5"] for r in results]))
         ac1 = float(np.mean([r["ac1"] for r in results]))
@@ -263,18 +266,22 @@ def main():
     import optuna
 
     args = parse_args()
-    out_dir = (
-        Path(args.out_dir) / args.dataset / datetime.now().strftime("%Y%m%d_%H%M%S")
-    )
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_name = f"pdiagnose_tune_{args.dataset}_{run_id}"
+    out_dir = Path(args.out_dir) / run_name
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Store the Optuna DB inside the run folder unless the caller overrides it.
+    storage = args.storage or f"sqlite:///{out_dir / 'study.db'}"
 
     val_paths = _resolve_val_paths(args.dataset)
     if args.max_val_cases is not None:
         val_paths = val_paths[: args.max_val_cases]
     print(
         f"[tune] dataset={args.dataset} | val_cases={len(val_paths)} | "
-        f"n_trials={args.n_trials}"
+        f"n_trials={args.n_trials} | n_workers={args.n_workers}"
     )
+    print(f"[tune] run dir : {out_dir}")
 
     print("[tune] preparing validation cases (one-time I/O)...")
     prepared_cases = []
@@ -287,18 +294,19 @@ def main():
     if not prepared_cases:
         raise RuntimeError("[tune] no validation cases could be loaded — aborting.")
 
-    study_name = args.study_name or f"pdiagnose_{args.dataset}"
+    study_name = args.study_name or run_name
     sampler = optuna.samplers.TPESampler(seed=42)
     study = optuna.create_study(
         direction="maximize",
         study_name=study_name,
-        storage=args.storage,
+        storage=storage,
         sampler=sampler,
-        load_if_exists=args.storage is not None,
+        load_if_exists=True,
     )
     study.optimize(
         build_objective(prepared_cases),
         n_trials=args.n_trials,
+        n_jobs=args.n_workers,
         callbacks=[_trial_callback],
     )
 
