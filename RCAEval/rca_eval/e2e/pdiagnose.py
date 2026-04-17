@@ -29,7 +29,8 @@ def _analyze_traces(traces_path, t_detected_unix):
 
     Returns the service name string, or None if nothing is suspicious.
     """
-    traces = pd.read_csv(traces_path)
+    _TRACE_COLS = {"startTime", "duration", "operationName", "methodName", "serviceName"}
+    traces = pd.read_csv(traces_path, usecols=lambda c: c in _TRACE_COLS)
     if traces.empty or "duration" not in traces.columns:
         return None
 
@@ -60,26 +61,24 @@ def _analyze_traces(traces_path, t_detected_unix):
         return None
 
     # Build per-operation baseline statistics from the normal window
-    op_stats = {}
-    for op, grp in normal_spans.groupby(op_col):
-        dur = grp["duration"]
-        op_stats[op] = (dur.mean(), dur.std(ddof=0))
-
-    # Flag anomalous spans in the anomalous window (duration > mean + 3σ)
-    svc_anom_counts: dict = {}
-    for _, row in anomal_spans.iterrows():
-        op = row[op_col]
-        if op not in op_stats:
-            continue
-        mean, std = op_stats[op]
-        if std > 0 and row["duration"] > mean + 3 * std:
-            svc = row[svc_col]
-            svc_anom_counts[svc] = svc_anom_counts.get(svc, 0) + 1
-
-    if not svc_anom_counts:
+    stats_df = (
+        normal_spans.groupby(op_col)["duration"]
+        .agg(mean="mean", std=lambda x: x.std(ddof=0))
+        .reset_index()
+    )
+    stats_df = stats_df[stats_df["std"] > 0]
+    if stats_df.empty:
         return None
 
-    return max(svc_anom_counts, key=lambda s: svc_anom_counts[s])
+    # Flag anomalous spans vectorised (avoids slow iterrows on large trace files)
+    merged = anomal_spans[[op_col, svc_col, "duration"]].merge(
+        stats_df, on=op_col, how="inner"
+    )
+    flagged = merged[merged["duration"] > merged["mean"] + 3 * merged["std"]]
+    if flagged.empty:
+        return None
+
+    return flagged[svc_col].value_counts().idxmax()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -240,6 +239,9 @@ def pdiagnose(
     run_args = kwargs.get("args")
     if run_args is not None and hasattr(run_args, "data_path"):
         data_dir = os.path.dirname(os.path.abspath(run_args.data_path))
+
+    # Downsample from original 1s frequency to 15s by taking every 15th row
+    data = data.iloc[::15, :].reset_index(drop=True)
 
     # ── Preserve KPI Unix timestamps before preprocessing drops the column ────
     time_values = data["time"].values.copy() if "time" in data.columns else None
