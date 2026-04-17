@@ -9,12 +9,35 @@ background_knowledge.add_forbidden_by_pattern(".*cpu$", ".*lat50$")
 background_knowledge.add_forbidden_by_pattern(".*", "frontend.*")
 
 
-def pc_default(data, show_progress=False, with_bg=False, **kwargs):
+_INDEP_TEST_MAP = {
+    "fisherz": fisherz,
+    "gsq": gsq,
+    "chisq": chisq,
+    "mv_fisherz": mv_fisherz,
+}
+
+
+def pc_default(
+    data,
+    show_progress=False,
+    with_bg=False,
+    alpha=0.05,
+    indep_test="fisherz",
+    stable=True,
+    uc_rule=0,
+    uc_priority=2,
+    **kwargs,
+):
     node_names = data.columns.to_list()
 
     cg = pc(
         data.to_numpy().astype(float),
         node_names=node_names,
+        alpha=alpha,
+        indep_test=_INDEP_TEST_MAP.get(indep_test, fisherz),
+        stable=stable,
+        uc_rule=uc_rule,
+        uc_priority=uc_priority,
         show_progress=show_progress,
         background_knowledge=background_knowledge if with_bg else None,
     )

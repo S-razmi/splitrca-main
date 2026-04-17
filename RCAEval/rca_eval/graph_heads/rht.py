@@ -293,6 +293,9 @@ class DAScorer(Scorer):
         return scores
 
 
+_AGG_MAP = {"max": max, "mean": np.mean}
+
+
 def rht(
     adj: np.ndarray,
     inject_time: int,
@@ -300,6 +303,13 @@ def rht(
     sli: Node = None,
     num_loop=None,
     previous_scores=None,
+    tau_max: int = 0,
+    use_confidence: bool = False,
+    aggregator: str = "max",
+    lookup_window: int = 120,
+    detect_window: int = 10,
+    lookahead: int = 300,
+    interval_s: int = 1,
 ):
     """
     adj: np.ndarray
@@ -352,7 +362,8 @@ def rht(
     mem_graph = MemoryGraph(graph)
     # == end prepare the graph
 
-    scorer = RHTScorer()
+    agg_fn = _AGG_MAP.get(aggregator, max)
+    scorer = RHTScorer(tau_max=tau_max, use_confidence=use_confidence, aggregator=agg_fn)
     scores: Dict[Node, Score] = None
 
     timestamps = data["time"]
@@ -372,11 +383,13 @@ def rht(
         data_loader=mem_data_loader,
         sli=sli,
         detect_time=inject_time,
-        interval=timedelta(seconds=1),
+        interval=timedelta(seconds=interval_s),
+        lookup_window=lookup_window,
+        detect_window=detect_window,
     )
 
     scores = scorer.score(
-        graph=mem_graph, data=data, current=inject_time + 300, scores=scores
+        graph=mem_graph, data=data, current=inject_time + lookahead, scores=scores
     )
     scores = sorted(scores.items(), key=lambda item: item[1].key, reverse=True)
     output = []
