@@ -267,6 +267,13 @@ def parse_args():
         help="Perform smoke test on certain methods without fully run on all data",
     )
     parser.add_argument(
+        "--split",
+        type=str,
+        default="test",
+        choices=["train", "val", "test"],
+        help="Which data split to evaluate on (default: test)",
+    )
+    parser.add_argument(
         "--resume-dir",
         type=str,
         default=None,
@@ -610,7 +617,7 @@ def process(data_path):
             "fault_type": f"{service}_{metric}",
             "run": case,
             "root_cause": service,
-            "split": "test",
+            "split": args.split,
             "model": args.method,
             "ac1": _acc_at_k(ranks, service, 1),
             "ac3": _acc_at_k(ranks, service, 3),
@@ -664,15 +671,17 @@ def main():
     if args.test is True:
         data_paths = data_paths[:2]
     else:
-        # Apply the same train/val/test split as the main training pipeline
-        # so that evaluation is only over the held-out test cases.
+        # Apply the same train/val/test split as the main training pipeline.
         data_paths = sorted(data_paths)
-        _, _, data_paths = _split_data_paths(
+        train_paths, val_paths, test_paths = _split_data_paths(
             data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
         )
+        data_paths = {"train": train_paths, "val": val_paths, "test": test_paths}[
+            args.split
+        ]
         print(
             f"[split] seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO} → "
-            f"{len(data_paths)} test paths"
+            f"{len(data_paths)} {args.split} paths"
         )
 
     # prepare output paths
@@ -712,8 +721,9 @@ def main():
     _logger.info(f"Output directory : {_base_out_dir}")
     _logger.info(f"Dataset          : {args.dataset}")
     _logger.info(f"Method           : {args.method}")
+    _logger.info(f"Split            : {args.split}")
     _logger.info(
-        f"Test cases       : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
+        f"Cases            : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
     )
 
     _sorted_paths = sorted(data_paths)
