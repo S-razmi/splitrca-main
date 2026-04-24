@@ -431,6 +431,49 @@ def get_fault_type_splits_old(ds, seed=42, train_ratio=0.6, min_train_size=5):
     )
 
 
+def normalize_dataset_per_fault_minmax(
+    train_ds, val_ds, test_ds, use_logs=True, use_traces=True, use_metrics=True, window_size=None
+):
+    """
+    Per-experiment min-max normalization.
+
+    For each fault experiment (sequence), min and max are computed across ALL
+    timesteps of that sequence (globally, not per sliding window).  Every graph
+    in the sequence is then rescaled to [0, 1] using those values.
+
+    This keeps each experiment self-contained: no information leaks between
+    different fault runs, and no dependency on a look-back window size.
+    """
+    eps = 1e-8
+
+    def func(ds):
+        norm_ds = []
+        for item in ds:
+            if not item:
+                norm_ds.append(item)
+                continue
+
+            # [T, num_nodes, num_features] — all timesteps in this experiment
+            x_all = torch.stack([g.x for g in item], dim=0)
+
+            # per (node, feature) min/max across the time axis
+            x_min = x_all.amin(dim=0)   # [num_nodes, num_features]
+            x_max = x_all.amax(dim=0)   # [num_nodes, num_features]
+            denom = (x_max - x_min).clamp_min(eps)
+
+            normalized_item = []
+            for graph in item:
+                new_graph = graph.clone()
+                new_graph.x_orig = graph.x.clone()
+                new_graph.x = (graph.x - x_min) / denom
+                normalized_item.append(new_graph)
+
+            norm_ds.append(normalized_item)
+        return norm_ds
+
+    return func(train_ds), func(val_ds), func(test_ds)
+
+
 def normalize_dataset(
     train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size
 ):

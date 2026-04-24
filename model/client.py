@@ -601,22 +601,28 @@ class RCAClient:
             tr_loss_str = f"{tr_loss_val:.4f}" if tr_count > 0 else "-"
 
             if f_type == "Normal":
-                total_normal_steps = stats['tn'] + stats['fp']
-                spec = stats['tn'] / total_normal_steps if total_normal_steps > 0 else 0.0
+                total_steps = stats['tp'] + stats['fn'] + stats['fp'] + stats['tn']
+                tp_r = stats['tp'] / total_steps if total_steps > 0 else 0.0
+                fn_r = stats['fn'] / total_steps if total_steps > 0 else 0.0
+                fp_r = stats['fp'] / total_steps if total_steps > 0 else 0.0
+                tn_r = stats['tn'] / total_steps if total_steps > 0 else 0.0
                 avg_l = np.mean(stats['sample_recon']) if stats['sample_recon'] else 0.0
-                normal_rows.append([f_type, tr_count, tr_loss_str, stats['count'], stats['fp'], stats['tn'], f"{spec:.2f}", f"{avg_l:.4f}"])
+                normal_rows.append([f_type, tr_count, tr_loss_str, stats['count'], f"{tp_r:.3f}", f"{fn_r:.3f}", f"{fp_r:.3f}", f"{tn_r:.3f}", f"{avg_l:.4f}"])
             else:
-                total_faulty_steps = stats['tp'] + stats['fn']
-                recall = stats['tp'] / total_faulty_steps if total_faulty_steps > 0 else 0.0
+                total_steps = stats['tp'] + stats['fn'] + stats['fp'] + stats['tn']
+                tp_r = stats['tp'] / total_steps if total_steps > 0 else 0.0
+                fn_r = stats['fn'] / total_steps if total_steps > 0 else 0.0
+                fp_r = stats['fp'] / total_steps if total_steps > 0 else 0.0
+                tn_r = stats['tn'] / total_steps if total_steps > 0 else 0.0
                 avg_d = np.mean(stats['delays']) if stats['delays'] else 0.0
                 avg_l = np.mean(stats['sample_recon']) if stats['sample_recon'] else 0.0
-                
+
                 ac1 = np.mean(stats['sample_ac1']) if stats['sample_ac1'] else 0.0
                 ac3 = np.mean(stats['sample_ac3']) if stats['sample_ac3'] else 0.0
                 ac5 = np.mean(stats['sample_ac5']) if stats['sample_ac5'] else 0.0
                 avg_at_5 = np.mean([ac1, ac3, ac5])
 
-                fault_rows.append([f_type, tr_count, tr_loss_str, stats['count'], stats['tp'], stats['fn'], f"{recall:.4f}", f"{avg_d:.2f}", f"{avg_l:.4f}", f"{ac1:.2f}", f"{ac3:.2f}", f"{ac5:.2f}", f"{avg_at_5:.2f}"])
+                fault_rows.append([f_type, tr_count, tr_loss_str, stats['count'], f"{tp_r:.3f}", f"{fn_r:.3f}", f"{fp_r:.3f}", f"{tn_r:.3f}", f"{avg_d:.2f}", f"{avg_l:.4f}", f"{ac1:.2f}", f"{ac3:.2f}", f"{ac5:.2f}", f"{avg_at_5:.2f}"])
 
         # --- Writing to File ---
         if log_file:
@@ -630,13 +636,13 @@ class RCAClient:
 
                 if fault_rows:
                     t = PrettyTable()
-                    t.field_names = ["Fault Type", "Train #", "Train Loss", "Samples", "TP (Steps)", "FN (Steps)", "Recall (Step)", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                    t.field_names = ["Fault Type", "Train #", "Train Loss", "Samples", "TP/Total", "FN/Total", "FP/Total", "TN/Total", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
                     for r in fault_rows: t.add_row(r)
                     f.write(f"\n[Validation Results - Faults]\n{t}\n")
                 
                 if normal_rows:
                     t2 = PrettyTable()
-                    t2.field_names = ["Type", "Train #", "Train Loss", "Samples", "FP (Steps)", "TN (Steps)", "Spec (Step)", "Recon Loss"]
+                    t2.field_names = ["Type", "Train #", "Train Loss", "Samples", "TP/Total", "FN/Total", "FP/Total", "TN/Total", "Recon Loss"]
                     for r in normal_rows: t2.add_row(r)
                     f.write(f"\n[Validation Results - Normal]\n{t2}\n")
 
@@ -651,7 +657,7 @@ class RCAClient:
                 all_eval_rows.append([self.name, loader_name] + r + ["N/A"]*5)
             
             if all_eval_rows:
-                colnames = ["Client", "Phase", "Fault Type", "Train #", "Train Loss", "Samples", "TP/FP (Steps)", "FN/TN (Steps)", "Recall/Spec (Step)", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
+                colnames = ["Client", "Phase", "Fault Type", "Train #", "Train Loss", "Samples", "TP/Total", "FN/Total", "FP/Total", "TN/Total", "Avg Delay", "Recon Loss", "AC@1", "AC@3", "AC@5", "Avg@5"]
                 df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
                 df_eval.to_csv(csv_file, mode="a", header=not os.path.exists(csv_file), index=False)
 

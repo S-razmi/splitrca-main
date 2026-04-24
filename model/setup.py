@@ -25,6 +25,7 @@ from utils.misc import (
     get_fault_type_splits,
     collate_sequence,
     normalize_dataset,
+    normalize_dataset_per_fault_minmax,
     get_split_report,
     preprocess_dataset_like_baseline,
 )
@@ -44,6 +45,7 @@ def prepare_datasets(
     from_cache=False,
     input_freq="1min",
     exclude_features=None,
+    normalization="window",
 ):
     """
     Load, split, and normalise a single dataset directory.
@@ -71,15 +73,20 @@ def prepare_datasets(
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
 
-    train_ds, val_ds, test_ds = normalize_dataset(
-        train_ds,
-        val_ds,
-        test_ds,
-        use_logs,
-        use_traces,
-        use_metrics,
-        window_size=normalization_window_size,
-    )
+    if normalization == "minmax":
+        train_ds, val_ds, test_ds = normalize_dataset_per_fault_minmax(
+            train_ds, val_ds, test_ds
+        )
+    else:
+        train_ds, val_ds, test_ds = normalize_dataset(
+            train_ds,
+            val_ds,
+            test_ds,
+            use_logs,
+            use_traces,
+            use_metrics,
+            window_size=normalization_window_size,
+        )
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
     )
