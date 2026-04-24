@@ -279,7 +279,26 @@ def parse_args():
         default=None,
         help="Resume from a previous run's output directory (skips already-completed samples)",
     )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Path to a JSON config file (overrides --method, --dataset, and injects params)",
+    )
     args = parser.parse_args()
+
+    if args.config is not None:
+        with open(args.config, "r", encoding="utf-8") as _f:
+            _cfg = json.load(_f)
+        if "method" in _cfg:
+            args.method = _cfg["method"]
+        if "dataset" in _cfg:
+            args.dataset = _cfg["dataset"]
+        if "split" in _cfg:
+            args.split = _cfg["split"]
+        args.params = _cfg.get("params", {})
+    else:
+        args.params = {}
 
     if args.method not in globals():
         raise ValueError(f"{args.method=} not defined. Please check imported methods.")
@@ -478,6 +497,8 @@ def process(data_path):
     run_args = argparse.Namespace()
     run_args.root_path = os.getcwd()
     run_args.data_path = data_path
+    for _k, _v in args.params.items():
+        setattr(run_args, _k, _v)
 
     # convert length from minutes to seconds
     if args.length is None:
@@ -607,6 +628,7 @@ def process(data_path):
             verbose=False,
             n_iter=num_node,
             args=run_args,
+            **args.params,
         )
         root_causes = out.get("ranks") or []
         dump_json(filename=rp, data={0: root_causes})

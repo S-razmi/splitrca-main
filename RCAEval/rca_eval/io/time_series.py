@@ -108,5 +108,5 @@ def preprocess(data, dataset=None, dk_select_useful=False):
             data = data[select_useful_cols(data)]
 
     after_cols_num = len(data.columns)
-    # print(f"Drop {before_cols_num - after_cols_num} cols. Left {after_cols_num} cols.")
+    print(f"Drop {before_cols_num - after_cols_num} cols. Left {after_cols_num} cols.")
     return data

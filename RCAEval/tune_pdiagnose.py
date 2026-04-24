@@ -206,17 +206,17 @@ def _score_case(prepared, hparams):
 
 def build_objective(prepared_cases):
     def objective(trial):
-        T = trial.suggest_int("T", 10, 60)
+        T = trial.suggest_int("T", 10, 30)
         K = trial.suggest_int("K", 2, 20)
         ALPHA = trial.suggest_int("ALPHA", 1, 10)
         w1 = trial.suggest_float("W1", 0.05, 0.9)
         w2 = trial.suggest_float("W2", 0.05, max(0.05, 0.95 - w1))
         w3 = max(0.0, 1.0 - w1 - w2)
-        SCORE_THRESH = trial.suggest_float("SCORE_THRESH", 0.3, 0.8)
-        K_SIGMA = trial.suggest_float("K_SIGMA", 2.0, 5.0)
-        DENSITY_THRESH = trial.suggest_int("DENSITY_THRESH", 2, 30)
-        TIMESPAN_THRESH = trial.suggest_int("TIMESPAN_THRESH", 60, 300)
-        STDDEV_THRESH = trial.suggest_float("STDDEV_THRESH", 2.0, 15.0)
+        # SCORE_THRESH = trial.suggest_float("SCORE_THRESH", 0.3, 0.8)
+        # K_SIGMA = trial.suggest_float("K_SIGMA", 2.0, 5.0)
+        # DENSITY_THRESH = trial.suggest_int("DENSITY_THRESH", 2, 30)
+        # TIMESPAN_THRESH = trial.suggest_int("TIMESPAN_THRESH", 60, 300)
+        # STDDEV_THRESH = trial.suggest_float("STDDEV_THRESH", 2.0, 15.0)
 
         hparams = dict(
             T=T,
@@ -225,11 +225,11 @@ def build_objective(prepared_cases):
             W1=w1,
             W2=w2,
             W3=w3,
-            SCORE_THRESH=SCORE_THRESH,
-            K_SIGMA=K_SIGMA,
-            DENSITY_THRESH=DENSITY_THRESH,
-            TIMESPAN_THRESH=TIMESPAN_THRESH,
-            STDDEV_THRESH=STDDEV_THRESH,
+            # SCORE_THRESH=SCORE_THRESH,
+            # K_SIGMA=K_SIGMA,
+            # DENSITY_THRESH=DENSITY_THRESH,
+            # TIMESPAN_THRESH=TIMESPAN_THRESH,
+            # STDDEV_THRESH=STDDEV_THRESH,
         )
         trial.set_user_attr("W3", w3)
         results = []

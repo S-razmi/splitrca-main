@@ -29,7 +29,13 @@ def _analyze_traces(traces_path, t_detected_unix):
 
     Returns the service name string, or None if nothing is suspicious.
     """
-    _TRACE_COLS = {"startTime", "duration", "operationName", "methodName", "serviceName"}
+    _TRACE_COLS = {
+        "startTime",
+        "duration",
+        "operationName",
+        "methodName",
+        "serviceName",
+    }
     traces = pd.read_csv(traces_path, usecols=lambda c: c in _TRACE_COLS)
     if traces.empty or "duration" not in traces.columns:
         return None
@@ -247,11 +253,12 @@ def pdiagnose(
     time_values = data["time"].values.copy() if "time" in data.columns else None
 
     # ── Preprocessing ─────────────────────────────────────────────────────────
-    df = preprocess(
-        data=data.copy(),
-        dataset=dataset,
-        dk_select_useful=kwargs.get("dk_select_useful", False),
-    )
+    # df = preprocess(
+    #     data=data.copy(),
+    #     dataset=dataset,
+    #     dk_select_useful=kwargs.get("dk_select_useful", False),
+    # )
+    df = data.copy()
     metric_cols = [c for c in df.columns if c != "time"]
     if not metric_cols:
         return {"ranks": []}
@@ -406,20 +413,17 @@ def pdiagnose(
             detected_idx = i
             break
 
+    if detected_idx is None:
+        return {"ranks": [], "ad_detected": False, "ad_detected_time": None}
+
     # Determine the detected anomaly timestamp (Unix seconds)
-    t_detected_row = (
-        anomaly_queue[detected_idx]["t"] if detected_idx is not None else None
-    )
+    t_detected_row = anomaly_queue[detected_idx]["t"]
     t_detected_unix = (
-        float(time_values[t_detected_row])
-        if (t_detected_row is not None and time_values is not None)
-        else None
+        float(time_values[t_detected_row]) if time_values is not None else None
     )
 
-    # Queue used for localisation = entries up to detection point (or all)
-    loc_queue = (
-        anomaly_queue[: detected_idx + 1] if detected_idx is not None else anomaly_queue
-    )
+    # Queue used for localisation = entries up to detection point
+    loc_queue = anomaly_queue[: detected_idx + 1]
 
     # ── Trace analysis → SuspS ────────────────────────────────────────────────
     susp_s = None
