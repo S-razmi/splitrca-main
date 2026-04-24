@@ -1,7 +1,9 @@
 import os
+import re
 import argparse
 import random
 import numpy as np
+import pandas as pd
 import torch
 from pathlib import Path
 from datetime import datetime
@@ -9,7 +11,7 @@ from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 
 
-def process_fedrca(args):
+def process_fedrca(args, parent_dir=None):
     # --- Discover all candidate dataset directories (2 levels deep under processed_dir) ---
     processed_root = Path(args.processed_dir)
     all_dirs = [
@@ -26,15 +28,18 @@ def process_fedrca(args):
         print(
             f"⚠️  No datasets found under '{args.processed_dir}' matching {args.data_group}"
         )
-        return
+        return None
 
     print(f"\n📂 Found {len(all_dirs)} dataset(s): {[d.name for d in all_dirs]}\n")
 
-    # Create ONE shared output folder for the whole run
+    # Create output folder — inside parent_dir when running repeats
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = os.path.join(
-        args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}"
-    )
+    if parent_dir is not None:
+        out_dir = os.path.join(parent_dir, f"{timestamp}_seed{args.seed}")
+    else:
+        out_dir = os.path.join(
+            args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}"
+        )
     os.makedirs(out_dir, exist_ok=True)
 
     # --- Process each dataset independently ---
@@ -74,6 +79,7 @@ def process_fedrca(args):
             input_freq=args.input_freq,
             exclude_features=exclude_features,
             normalization_window_size=args.normalization_window_size,
+            normalization=args.normalization,
         )
         if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -93,6 +99,280 @@ def process_fedrca(args):
             dataset=dataset_dir.name,
         )
 
+    return out_dir
+
+
+_TEST_COLS = [
+    "round",
+    "test_rec_loss",
+    "test_ad_f1",
+    "test_ad_prec",
+    "test_ad_rec",
+    "test_avg5",
+    "test_macro_avg5",
+]
+
+
+def _read_training_log(csv_path):
+    """Parse training_log.csv which mixes 6-col train rows and a 7-col test row."""
+    train_rows, test_rows = [], []
+    with open(csv_path) as f:
+        header = next(f).strip().split(",")
+        for line in f:
+            vals = line.strip().split(",")
+            if not vals or vals == [""]:
+                continue
+            if vals[0] == "test" and len(vals) == len(_TEST_COLS):
+                test_rows.append(dict(zip(_TEST_COLS, vals)))
+            elif len(vals) == len(header):
+                train_rows.append(dict(zip(header, vals)))
+
+    train_df = (
+        pd.DataFrame(train_rows, columns=header)
+        if train_rows
+        else pd.DataFrame(columns=header)
+    )
+    for col in header:
+        if col != "round":
+            train_df[col] = pd.to_numeric(train_df[col], errors="coerce")
+    if not train_df.empty:
+        train_df["round"] = pd.to_numeric(train_df["round"], errors="coerce")
+
+    test_df = (
+        pd.DataFrame(test_rows, columns=_TEST_COLS)
+        if test_rows
+        else pd.DataFrame(columns=_TEST_COLS)
+    )
+    for col in _TEST_COLS:
+        if col != "round":
+            test_df[col] = pd.to_numeric(test_df[col], errors="coerce")
+
+    return train_df, test_df
+
+
+_TRAIN_LINE_RE = re.compile(
+    r"(?:\[(?P<dataset>[^\]]+)\]\s+)?Round\s+(?P<round>\d+):\s+"
+    r"TrainLoss=(?P<train_loss>[0-9.eE+\-]+)\s+"
+    r"TrainEvalRecLoss=(?P<train_eval_rec_loss>[0-9.eE+\-]+)\s+"
+    r"TrainAD_F1=(?P<train_ad_f1>[0-9.eE+\-]+)\s+"
+    r"ValRecLoss=(?P<val_rec_loss>[0-9.eE+\-]+)\s+"
+    r"ValAD_F1=(?P<val_ad_f1>[0-9.eE+\-]+)"
+)
+_TEST_HEADER_RE = re.compile(r"(?:\[(?P<dataset>[^\]]+)\]\s+)?TEST RESULTS")
+_TEST_VALUES_RE = re.compile(
+    r"RecLoss=(?P<rec_loss>[0-9.eE+\-]+)\s+"
+    r"AD_F1=(?P<ad_f1>[0-9.eE+\-]+)\s+"
+    r"AD_Prec=(?P<ad_prec>[0-9.eE+\-]+)\s+"
+    r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
+    r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s+"
+    r"RCA_MacroAvg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)"
+)
+
+
+def _parse_training_log_txt(log_path):
+    """Return (train_rows, test_rows) parsed from a training_log.txt file."""
+    train_rows, test_rows = [], []
+    pending_dataset = None
+    with open(log_path) as f:
+        for line in f:
+            m = _TRAIN_LINE_RE.search(line)
+            if m:
+                g = m.groupdict()
+                train_rows.append({
+                    "dataset": g.get("dataset") or "",
+                    "round": int(g["round"]),
+                    "train_loss": float(g["train_loss"]),
+                    "train_eval_rec_loss": float(g["train_eval_rec_loss"]),
+                    "train_ad_f1": float(g["train_ad_f1"]),
+                    "val_rec_loss": float(g["val_rec_loss"]),
+                    "val_ad_f1": float(g["val_ad_f1"]),
+                })
+                continue
+
+            m = _TEST_HEADER_RE.search(line)
+            if m:
+                pending_dataset = m.group("dataset") or ""
+                continue
+
+            if pending_dataset is not None:
+                m = _TEST_VALUES_RE.search(line)
+                if m:
+                    g = m.groupdict()
+                    test_rows.append({
+                        "dataset": pending_dataset,
+                        "rec_loss": float(g["rec_loss"]),
+                        "ad_f1": float(g["ad_f1"]),
+                        "ad_prec": float(g["ad_prec"]),
+                        "ad_rec": float(g["ad_rec"]),
+                        "rca_avg5": float(g["rca_avg5"]),
+                        "rca_macro_avg5": float(g["rca_macro_avg5"]),
+                    })
+                    pending_dataset = None
+
+    return train_rows, test_rows
+
+
+def aggregate_repeat_results(repeat_dirs, repeats_root):
+    """Average training_log.csv across all repeat runs and write a summary CSV."""
+    summary_file = os.path.join(repeats_root, "repeats_avg_training_log.csv")
+
+    train_dfs, test_dfs = [], []
+    for d in repeat_dirs:
+        csv_path = os.path.join(d, "training_log.csv")
+        if not os.path.exists(csv_path):
+            continue
+        train_df, test_df = _read_training_log(csv_path)
+        if not train_df.empty:
+            train_dfs.append(train_df)
+        if not test_df.empty:
+            test_dfs.append(test_df)
+
+    if not train_dfs and not test_dfs:
+        print("No training_log.csv files found across repeats — skipping CSV aggregation.")
+        return
+
+    rows = []
+    if train_dfs:
+        combined = pd.concat(train_dfs)
+        rows.append(combined.groupby("round").mean().reset_index())
+
+    if test_dfs:
+        combined_test = pd.concat(test_dfs)
+        numeric_cols = [c for c in _TEST_COLS if c != "round"]
+        avg_test = combined_test[numeric_cols].mean().to_frame().T
+        avg_test.insert(0, "round", "test")
+        rows.append(avg_test)
+
+    pd.concat(rows, ignore_index=True).to_csv(summary_file, index=False)
+    print(f"  Averaged CSV  → {summary_file}")
+
+
+def generate_avg_report(repeat_dirs, args, repeats_root):
+    """Parse training_log.txt from every repeat and write a human-readable average report."""
+    _TRAIN_NUMERIC = ["train_loss", "train_eval_rec_loss", "train_ad_f1", "val_rec_loss", "val_ad_f1"]
+    _TEST_NUMERIC  = ["rec_loss", "ad_f1", "ad_prec", "ad_rec", "rca_avg5", "rca_macro_avg5"]
+
+    all_train, all_test = [], []
+    for d in repeat_dirs:
+        log_path = os.path.join(d, "training_log.txt")
+        if os.path.exists(log_path):
+            tr, te = _parse_training_log_txt(log_path)
+            all_train.extend(tr)
+            all_test.extend(te)
+
+    if not all_train and not all_test:
+        print("  No training_log.txt files found — skipping text report.")
+        return
+
+    n = len(repeat_dirs)
+    report_file = os.path.join(repeats_root, "repeats_avg_report.txt")
+
+    with open(report_file, "w") as f:
+        f.write("=" * 70 + "\n")
+        f.write(f"Average Report — {n} Repeat(s)\n")
+        f.write(f"Seeds : {args.seed} → {args.seed + n - 1}\n")
+        f.write(f"Generated : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        f.write("Arguments:\n")
+        for k, v in sorted(vars(args).items()):
+            f.write(f"  {k}: {v}\n")
+        f.write("=" * 70 + "\n\n")
+
+        # ---- Training rounds, per dataset ----
+        if all_train:
+            train_df = pd.DataFrame(all_train)
+            datasets = sorted(train_df["dataset"].unique())
+            for ds in datasets:
+                tag = f"[{ds}] " if ds else ""
+                sub = train_df[train_df["dataset"] == ds]
+                avg = sub.groupby("round")[_TRAIN_NUMERIC].mean()
+                f.write(f"--- {tag}Training Rounds (avg over {n} repeat(s)) ---\n\n")
+                for rnd, row in avg.iterrows():
+                    f.write(
+                        f"{tag}Round {rnd}: "
+                        f"TrainLoss={row['train_loss']:.4f} "
+                        f"TrainEvalRecLoss={row['train_eval_rec_loss']:.4f} "
+                        f"TrainAD_F1={row['train_ad_f1']:.4f} "
+                        f"ValRecLoss={row['val_rec_loss']:.4f} "
+                        f"ValAD_F1={row['val_ad_f1']:.4f}\n"
+                    )
+                f.write("\n")
+
+        # ---- Test results, per dataset + overall ----
+        if all_test:
+            test_df = pd.DataFrame(all_test)
+            datasets = sorted(test_df["dataset"].unique())
+            f.write("=" * 70 + "\n")
+            f.write(f"TEST RESULTS (avg over {n} repeat(s))\n")
+            f.write("=" * 70 + "\n")
+            for ds in datasets:
+                tag = f"[{ds}] " if ds else ""
+                avg = test_df[test_df["dataset"] == ds][_TEST_NUMERIC].mean()
+                f.write(
+                    f"\n{tag}TEST RESULTS\n"
+                    f"  RecLoss={avg['rec_loss']:.4f}  "
+                    f"AD_F1={avg['ad_f1']:.4f}  "
+                    f"AD_Prec={avg['ad_prec']:.4f}  "
+                    f"AD_Rec={avg['ad_rec']:.4f}  "
+                    f"RCA_Avg5={avg['rca_avg5']:.4f}  "
+                    f"RCA_MacroAvg5={avg['rca_macro_avg5']:.4f}\n"
+                )
+            if len(datasets) > 1:
+                overall = test_df[_TEST_NUMERIC].mean()
+                f.write(
+                    f"\n[OVERALL] TEST RESULTS\n"
+                    f"  RecLoss={overall['rec_loss']:.4f}  "
+                    f"AD_F1={overall['ad_f1']:.4f}  "
+                    f"AD_Prec={overall['ad_prec']:.4f}  "
+                    f"AD_Rec={overall['ad_rec']:.4f}  "
+                    f"RCA_Avg5={overall['rca_avg5']:.4f}  "
+                    f"RCA_MacroAvg5={overall['rca_macro_avg5']:.4f}\n"
+                )
+            f.write("\n" + "=" * 70 + "\n")
+
+    print(f"  Averaged report → {report_file}")
+
+
+def repeat_fedrca(args):
+    """Run process_fedrca num_repeats times with different seeds, then average results."""
+    num_repeats = args.num_repeats
+    base_seed = args.seed
+
+    # All repeats live under one shared root folder
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    repeats_root = os.path.join(
+        args.outbase, args.data_group_name,
+        f"{timestamp}_repeats{num_repeats}_seed{base_seed}"
+    )
+    os.makedirs(repeats_root, exist_ok=True)
+
+    repeat_dirs = []
+    for i in range(num_repeats):
+        seed = base_seed + i if base_seed is not None else None
+        if seed is not None:
+            args.seed = seed
+            random.seed(seed)
+            np.random.seed(seed)
+            torch.manual_seed(seed)
+            torch.cuda.manual_seed(seed)
+
+        print(f"\n{'#'*70}")
+        seed_str = f"  (seed={seed})" if seed is not None else ""
+        print(f"  REPEAT {i + 1}/{num_repeats}{seed_str}")
+        print(f"{'#'*70}")
+
+        out_dir = process_fedrca(args, parent_dir=repeats_root)
+        if out_dir is not None:
+            repeat_dirs.append(out_dir)
+
+    args.seed = base_seed  # restore
+
+    if repeat_dirs:
+        print(f"\n{'='*70}")
+        print(f"Aggregating results from {len(repeat_dirs)} repeat(s)…")
+        aggregate_repeat_results(repeat_dirs, repeats_root)
+        generate_avg_report(repeat_dirs, args, repeats_root)
+        print(f"{'='*70}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -111,7 +391,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=7, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -124,7 +404,13 @@ if __name__ == "__main__":
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
 
-    parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
+    parser.add_argument("--seed", help="seed for randomness;", type=int, default=None)
+    parser.add_argument(
+        "--num_repeats",
+        help="Number of times to repeat the experiment with different seeds (seed, seed+1, …).",
+        type=int,
+        default=5,
+    )
 
     parser.add_argument(
         "--datapath",
@@ -150,13 +436,22 @@ if __name__ == "__main__":
         default=["RE2-TT"],
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=3
+        "--window_size", help="Window size for historical graphs", type=int, default=10
     )
     parser.add_argument(
         "--normalization_window_size",
         help="Window size for historical graphs",
         type=int,
         default=27,
+    )
+    parser.add_argument(
+        "--normalization",
+        choices=["window", "minmax"],
+        default="window",
+        help=(
+            "Normalization strategy: 'window' = sliding-window z-score (default); "
+            "'minmax' = per-experiment global min-max scaling to [0, 1]."
+        ),
     )
     parser.add_argument(
         "--input_freq",
@@ -185,7 +480,7 @@ if __name__ == "__main__":
         "--threshold_multiplier",
         help="Temperature for evaluation",
         type=float,
-        default=1.12,
+        default=1.2,
     )
     parser.add_argument(
         "--consecutive_anomaly_steps",
@@ -195,7 +490,8 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--rca_lookback",
-        help="Number of steps before the first detected anomaly to include in RCA loss accumulation (0 = start exactly at detection)",
+        help="Number of steps before the first detected anomaly"
+        "to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
         default=1,
     )
@@ -203,7 +499,7 @@ if __name__ == "__main__":
         "--pagerank_alpha",
         help="Teleport probability for PageRank ranking.",
         type=float,
-        default=0.22,
+        default=0.0,
     )
     parser.add_argument(
         "--save_weights",
@@ -305,4 +601,4 @@ if __name__ == "__main__":
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
-    process_fedrca(args)
+    repeat_fedrca(args)
