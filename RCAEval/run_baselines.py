@@ -443,54 +443,63 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                 lines.append("[Per-Fault Type]\n" + str(ft_table) + "\n")
                 return "\n".join(lines)
 
-            with open(combo_dir / "summary.txt", "w", encoding="utf-8") as f:
-                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                f.write("=" * 70 + "\n")
-                f.write(f"Experiment started : {ts}\n")
-                if args is not None:
-                    f.write("Arguments:\n")
-                    for k, v in sorted(vars(args).items()):
-                        f.write(f"  {k}: {v}\n")
-                f.write("=" * 70 + "\n\n")
-                f.write(f"[{ds_name} - {model_name.upper()}] Evaluation Results\n\n")
-                f.write(_split_section("Overall Results (all splits)", sub))
-                for sp in ("train", "val", "test"):
-                    sp_sub = sub[sub["Split"] == sp]
-                    if sp_sub.empty:
-                        continue
-                    f.write(_split_section(f"{sp.capitalize()} Split Results", sp_sub))
-
-                # Anomaly detection report (only when the method produces AD metrics)
-                if "ad_detected" in sub.columns:
-                    f.write("\n[Anomaly Detection Metrics]\n")
-                    ad_table = PrettyTable()
-                    ad_table.field_names = [
-                        "Split",
-                        "Samples",
-                        "Detection Rate",
-                        "Mean Delay (s)",
-                        "Median Delay (s)",
-                    ]
-
-                    def _ad_row(label, sdf):
-                        n_total = len(sdf)
-                        n_det = int(sdf["ad_detected"].sum())
-                        det_rate = n_det / n_total if n_total > 0 else float("nan")
-                        delays = sdf["ad_delay_s"].dropna() if "ad_delay_s" in sdf.columns else pd.Series(dtype=float)
-                        mean_delay = f"{delays.mean():.1f}" if len(delays) > 0 else "N/A"
-                        med_delay = f"{delays.median():.1f}" if len(delays) > 0 else "N/A"
-                        ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay])
-
-                    _ad_row("Overall", sub)
+            try:
+                with open(combo_dir / "summary.txt", "w", encoding="utf-8") as f:
+                    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    f.write("=" * 70 + "\n")
+                    f.write(f"Experiment started : {ts}\n")
+                    if args is not None:
+                        f.write("Arguments:\n")
+                        for k, v in sorted(vars(args).items()):
+                            f.write(f"  {k}: {v}\n")
+                    f.write("=" * 70 + "\n\n")
+                    f.write(f"[{ds_name} - {model_name.upper()}] Evaluation Results\n\n")
+                    try:
+                        f.write(_split_section("Overall Results (all splits)", sub))
+                    except Exception as e:
+                        f.write(f"[ERROR generating overall section: {e}]\n")
                     for sp in ("train", "val", "test"):
                         sp_sub = sub[sub["Split"] == sp]
-                        if not sp_sub.empty:
-                            _ad_row(sp.capitalize(), sp_sub)
-                    f.write(str(ad_table) + "\n")
+                        if sp_sub.empty:
+                            continue
+                        try:
+                            f.write(_split_section(f"{sp.capitalize()} Split Results", sp_sub))
+                        except Exception as e:
+                            f.write(f"[ERROR generating {sp} section: {e}]\n")
 
-            logger.info(
-                f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}"
-            )
+                    # Anomaly detection report (only when the method produces AD metrics)
+                    if "ad_detected" in sub.columns:
+                        f.write("\n[Anomaly Detection Metrics]\n")
+                        ad_table = PrettyTable()
+                        ad_table.field_names = [
+                            "Split",
+                            "Samples",
+                            "Detection Rate",
+                            "Mean Delay (s)",
+                            "Median Delay (s)",
+                        ]
+
+                        def _ad_row(label, sdf):
+                            n_total = len(sdf)
+                            n_det = int(sdf["ad_detected"].sum())
+                            det_rate = n_det / n_total if n_total > 0 else float("nan")
+                            delays = sdf["ad_delay_s"].dropna() if "ad_delay_s" in sdf.columns else pd.Series(dtype=float)
+                            mean_delay = f"{delays.mean():.1f}" if len(delays) > 0 else "N/A"
+                            med_delay = f"{delays.median():.1f}" if len(delays) > 0 else "N/A"
+                            ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay])
+
+                        _ad_row("Overall", sub)
+                        for sp in ("train", "val", "test"):
+                            sp_sub = sub[sub["Split"] == sp]
+                            if not sp_sub.empty:
+                                _ad_row(sp.capitalize(), sp_sub)
+                        f.write(str(ad_table) + "\n")
+
+                logger.info(
+                    f"  Saved → {combo_dir / 'detailed.csv'} | {combo_dir / 'summary.txt'}"
+                )
+            except Exception as e:
+                logger.error(f"  Failed to write summary.txt: {e}", exc_info=True)
 
 
 def process(data_path):
@@ -750,35 +759,41 @@ def main():
 
     _sorted_paths = sorted(data_paths)
     _skipped = 0
-    for data_path in tqdm(_sorted_paths):
-        # Determine the sample key to check against completed set
-        _svc, _met = basename(dirname(dirname(data_path))).split("_")
-        _case = basename(dirname(data_path))
-        _sample_key = f"{_svc}_{_met}_{_case}"
-        if _sample_key in _completed_keys:
-            _skipped += 1
-            continue
+    try:
+        for data_path in tqdm(_sorted_paths):
+            # Determine the sample key to check against completed set
+            _svc, _met = basename(dirname(dirname(data_path))).split("_")
+            _case = basename(dirname(data_path))
+            _sample_key = f"{_svc}_{_met}_{_case}"
+            if _sample_key in _completed_keys:
+                _skipped += 1
+                continue
 
-        row = process(data_path)
-        if row is not None:
-            all_rows.append(row)
-            _completed_keys.add(_sample_key)
-            # Save immediately so progress survives a wallclock kill
-            with open(_rows_jsonl, "a", encoding="utf-8") as _f:
-                _f.write(json.dumps(row) + "\n")
+            row = process(data_path)
+            if row is not None:
+                all_rows.append(row)
+                _completed_keys.add(_sample_key)
+                # Save immediately so progress survives a wallclock kill
+                with open(_rows_jsonl, "a", encoding="utf-8") as _f:
+                    _f.write(json.dumps(row) + "\n")
+    except KeyboardInterrupt:
+        _logger.warning("Run interrupted by user — saving partial results.")
+    finally:
+        if _skipped:
+            _logger.info(f"Skipped {_skipped} already-completed samples.")
 
-    if _skipped:
-        _logger.info(f"Skipped {_skipped} already-completed samples.")
+        end_time = datetime.now()
+        time_taken = end_time - start_time
+        avg_speed = round(
+            time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2
+        )
 
-    end_time = datetime.now()
-    time_taken = end_time - start_time
-    avg_speed = round(
-        time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2
-    )
-
-    # ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) =====
-    save_results(all_rows, _base_out_dir, [args.dataset], _logger, args=args)
-    _logger.info(f"Avg speed: {avg_speed}s/case | Total time: {time_taken}")
+        # ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) =====
+        try:
+            save_results(all_rows, _base_out_dir, [args.dataset], _logger, args=args)
+        except Exception as e:
+            _logger.error(f"save_results failed: {e}", exc_info=True)
+        _logger.info(f"Avg speed: {avg_speed}s/case | Total time: {time_taken}")
 
 
 if __name__ == "__main__":
