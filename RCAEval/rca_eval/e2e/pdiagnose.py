@@ -422,6 +422,13 @@ def pdiagnose(
         float(time_values[t_detected_row]) if time_values is not None else None
     )
 
+    # Steps in the downsampled series from inject_time to detection row
+    if time_values is not None and inject_time is not None:
+        inject_row = int(np.searchsorted(time_values, float(inject_time), side="left"))
+        ad_detected_steps = max(0, t_detected_row - inject_row)
+    else:
+        ad_detected_steps = None
+
     # Queue used for localisation = entries up to detection point
     loc_queue = anomaly_queue[: detected_idx + 1]
 
@@ -461,4 +468,5 @@ def pdiagnose(
         "ranks": ranks,
         "ad_detected": detected_idx is not None,
         "ad_detected_time": t_detected_unix,
+        "ad_detected_steps": ad_detected_steps,
     }

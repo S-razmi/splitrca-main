@@ -387,7 +387,7 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
             combo_dir.mkdir(parents=True, exist_ok=True)
 
             # detailed.csv
-            ad_cols = [c for c in ["ad_detected", "ad_delay_s"] if c in sub.columns]
+            ad_cols = [c for c in ["ad_detected", "ad_delay_s", "ad_delay_ts"] if c in sub.columns]
             csv_cols = (
                 ["Dataset", "Split", "Fault Type", "Run", "Root Cause"]
                 + [c for c in pred_cols if c in sub.columns]
@@ -477,6 +477,8 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                             "Detection Rate",
                             "Mean Delay (s)",
                             "Median Delay (s)",
+                            "Mean Delay (ts)",
+                            "Median Delay (ts)",
                         ]
 
                         def _ad_row(label, sdf):
@@ -486,7 +488,10 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                             delays = sdf["ad_delay_s"].dropna() if "ad_delay_s" in sdf.columns else pd.Series(dtype=float)
                             mean_delay = f"{delays.mean():.1f}" if len(delays) > 0 else "N/A"
                             med_delay = f"{delays.median():.1f}" if len(delays) > 0 else "N/A"
-                            ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay])
+                            delays_ts = sdf["ad_delay_ts"].dropna() if "ad_delay_ts" in sdf.columns else pd.Series(dtype=float)
+                            mean_delay_ts = f"{delays_ts.mean():.1f}" if len(delays_ts) > 0 else "N/A"
+                            med_delay_ts = f"{delays_ts.median():.1f}" if len(delays_ts) > 0 else "N/A"
+                            ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay, mean_delay_ts, med_delay_ts])
 
                         _ad_row("Overall", sub)
                         for sp in ("train", "val", "test"):
@@ -669,6 +674,7 @@ def process(data_path):
             )
             row["ad_detected"] = int(ad_detected)
             row["ad_delay_s"] = ad_delay_s
+            row["ad_delay_ts"] = float(out["ad_detected_steps"]) if (ad_detected and out.get("ad_detected_steps") is not None) else float("nan")
 
         _logger.info(
             f"  -> {args.method.upper():<12} | Pred: {row['pred_1']} | "
@@ -694,11 +700,7 @@ def main():
     dataset = DATASET_MAP[args.dataset]
 
     # prepare input paths
-    data_paths = list(glob.glob(os.path.join(dataset, "**/data.csv"), recursive=True))
-    if not data_paths:
-        data_paths = list(
-            glob.glob(os.path.join(dataset, "**/simple_metrics.csv"), recursive=True)
-        )
+    data_paths = list(glob.glob(os.path.join(dataset, "**/metrics.csv"), recursive=True))
     if args.test is True:
         data_paths = data_paths[:2]
     else:

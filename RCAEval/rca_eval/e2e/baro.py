@@ -185,9 +185,13 @@ def baro(
 
     # Capture the detected anomaly time (Unix seconds) for reporting
     ad_detected_time = None
+    ad_detected_steps = None
     if "time" in data.columns:
         idx = min(split_idx, len(data) - 1)
         ad_detected_time = float(data["time"].iloc[idx])
+        if inject_time is not None:
+            inject_row = int((data["time"] < float(inject_time)).sum())
+            ad_detected_steps = max(0, split_idx - inject_row)
 
     normal_df = data.head(split_idx)
     anomal_df = data.tail(len(data) - split_idx)
@@ -260,6 +264,7 @@ def baro(
         "ranks": ranks,
         "ad_detected": bocpd_detected,
         "ad_detected_time": ad_detected_time,
+        "ad_detected_steps": ad_detected_steps,
     }
 
 
