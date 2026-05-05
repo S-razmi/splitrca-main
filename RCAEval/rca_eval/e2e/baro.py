@@ -118,54 +118,8 @@ def baro(
     num_loop=None,
     sli=None,
     anomalies=None,
-    # ── Tunable hyper-parameters ──────────────────────────────────────────────
-    failure_time_offset=0,
-    pre_window=None,
-    post_window=None,
-    score_threshold=0.0,
-    service_aggregation="max",
-    topk_metrics=3,
-    smoothing=0,
     **kwargs,
 ):
-    """BARO: BOCPD-based anomaly detection + robust z-score root-cause ranking.
-
-    Tunable hyper-parameters
-    ------------------------
-    failure_time_offset : int
-        Number of time steps to shift the detected split point (positive →
-        later, negative → earlier).  Compensates for BOCPD detection lag.
-    pre_window : int or None
-        Number of time steps from the normal window used to fit the scaler.
-        None uses all available normal data.
-    post_window : int or None
-        Number of time steps from the anomalous window used for scoring.
-        None uses all available anomalous data.
-    score_threshold : float
-        Minimum max-z-score a metric must reach to be included in ranking.
-        Metrics below this are discarded before service aggregation.
-    service_aggregation : str
-        How to aggregate per-metric scores into a per-service score.
-        "max"       – take the highest metric score for each service.
-        "mean"      – average all metric scores for each service.
-        "top3_mean" – average the top-``topk_metrics`` scores per service.
-    topk_metrics : int
-        Number of top metrics to average when service_aggregation="top3_mean".
-    smoothing : int
-        Width of the rolling-mean window applied to each metric before
-        computing statistics (0 = no smoothing).
-    """
-    # Downsample from original 1s frequency to 15s by taking every 15th row
-    data = data.iloc[::15, :].reset_index(drop=True)
-
-    # ── Cast hyper-parameters ─────────────────────────────────────────────────
-    failure_time_offset = int(failure_time_offset)
-    pre_window = int(pre_window) if pre_window is not None else None
-    post_window = int(post_window) if post_window is not None else None
-    score_threshold = float(score_threshold)
-    topk_metrics = int(topk_metrics)
-    smoothing = int(smoothing)
-
     # Auto-detect anomaly start via BOCPD when neither inject_time nor
     # anomalies is provided (mirrors original BARO behaviour).
     # if anomalies is None and inject_time is None:
@@ -180,21 +134,14 @@ def baro(
         )
         anomalies = [len(data) // 2]
 
-    # ── Apply failure_time_offset to the split index ──────────────────────────
-    split_idx = max(0, min(anomalies[0] + failure_time_offset, len(data) - 1))
-
     # Capture the detected anomaly time (Unix seconds) for reporting
     ad_detected_time = None
-    ad_detected_steps = None
-    if "time" in data.columns:
-        idx = min(split_idx, len(data) - 1)
+    if "time" in data.columns and anomalies:
+        idx = min(anomalies[0], len(data) - 1)
         ad_detected_time = float(data["time"].iloc[idx])
-        if inject_time is not None:
-            inject_row = int((data["time"] < float(inject_time)).sum())
-            ad_detected_steps = max(0, split_idx - inject_row)
 
-    normal_df = data.head(split_idx)
-    anomal_df = data.tail(len(data) - split_idx)
+    normal_df = data.head(anomalies[0])
+    anomal_df = data.tail(len(data) - anomalies[0])
 
     normal_df = preprocess(
         data=normal_df,
@@ -213,19 +160,7 @@ def baro(
     normal_df = normal_df[intersects]
     anomal_df = anomal_df[intersects]
 
-    # ── Apply pre/post window trimming ────────────────────────────────────────
-    if pre_window is not None and len(normal_df) > pre_window:
-        normal_df = normal_df.tail(pre_window)
-    if post_window is not None and len(anomal_df) > post_window:
-        anomal_df = anomal_df.head(post_window)
-
-    # ── Optional smoothing (rolling mean) ─────────────────────────────────────
-    if smoothing > 1:
-        normal_df = normal_df.rolling(window=smoothing, min_periods=1).mean()
-        anomal_df = anomal_df.rolling(window=smoothing, min_periods=1).mean()
-
-    # ── Per-metric robust z-score scoring ────────────────────────────────────
-    metric_scores: list[tuple[str, float]] = []
+    ranks = []
 
     for col in normal_df.columns:
         a = normal_df[col].to_numpy()
@@ -233,38 +168,17 @@ def baro(
 
         scaler = RobustScaler().fit(a.reshape(-1, 1))
         zscores = scaler.transform(b.reshape(-1, 1))[:, 0]
-        score = float(np.max(zscores))
-        if score >= score_threshold:
-            metric_scores.append((col, score))
+        score = max(zscores)
+        ranks.append((col, score))
 
-    # ── Service aggregation ───────────────────────────────────────────────────
-    svc_score_lists: dict = {}
-    for col, score in metric_scores:
-        svc = col.split("_")[0]
-        svc_score_lists.setdefault(svc, []).append(score)
-
-    svc_scores: dict = {}
-    for svc, scores in svc_score_lists.items():
-        scores_arr = sorted(scores, reverse=True)
-        if service_aggregation == "mean":
-            svc_scores[svc] = float(np.mean(scores_arr))
-        elif service_aggregation == "top3_mean":
-            svc_scores[svc] = float(np.mean(scores_arr[:topk_metrics]))
-        else:  # "max" (default)
-            svc_scores[svc] = scores_arr[0]
-
-    ranks = sorted(svc_scores.keys(), key=lambda s: svc_scores[s], reverse=True)
-
-    # Fall back to metric-level ranking when no service scores were computed
-    if not ranks:
-        ranks = [col for col, _ in sorted(metric_scores, key=lambda x: x[1], reverse=True)]
+    ranks = sorted(ranks, key=lambda x: x[1], reverse=True)
+    ranks = [x[0] for x in ranks]
 
     return {
         "node_names": normal_df.columns.to_list(),
         "ranks": ranks,
         "ad_detected": bocpd_detected,
         "ad_detected_time": ad_detected_time,
-        "ad_detected_steps": ad_detected_steps,
     }
 
 
