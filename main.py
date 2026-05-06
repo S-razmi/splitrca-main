@@ -7,6 +7,7 @@ import pandas as pd
 import torch
 from pathlib import Path
 from datetime import datetime
+from prettytable import PrettyTable
 from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 
@@ -178,15 +179,17 @@ def _parse_training_log_txt(log_path):
             m = _TRAIN_LINE_RE.search(line)
             if m:
                 g = m.groupdict()
-                train_rows.append({
-                    "dataset": g.get("dataset") or "",
-                    "round": int(g["round"]),
-                    "train_loss": float(g["train_loss"]),
-                    "train_eval_rec_loss": float(g["train_eval_rec_loss"]),
-                    "train_ad_f1": float(g["train_ad_f1"]),
-                    "val_rec_loss": float(g["val_rec_loss"]),
-                    "val_ad_f1": float(g["val_ad_f1"]),
-                })
+                train_rows.append(
+                    {
+                        "dataset": g.get("dataset") or "",
+                        "round": int(g["round"]),
+                        "train_loss": float(g["train_loss"]),
+                        "train_eval_rec_loss": float(g["train_eval_rec_loss"]),
+                        "train_ad_f1": float(g["train_ad_f1"]),
+                        "val_rec_loss": float(g["val_rec_loss"]),
+                        "val_ad_f1": float(g["val_ad_f1"]),
+                    }
+                )
                 continue
 
             m = _TEST_HEADER_RE.search(line)
@@ -198,18 +201,72 @@ def _parse_training_log_txt(log_path):
                 m = _TEST_VALUES_RE.search(line)
                 if m:
                     g = m.groupdict()
-                    test_rows.append({
-                        "dataset": pending_dataset,
-                        "rec_loss": float(g["rec_loss"]),
-                        "ad_f1": float(g["ad_f1"]),
-                        "ad_prec": float(g["ad_prec"]),
-                        "ad_rec": float(g["ad_rec"]),
-                        "rca_avg5": float(g["rca_avg5"]),
-                        "rca_macro_avg5": float(g["rca_macro_avg5"]),
-                    })
+                    test_rows.append(
+                        {
+                            "dataset": pending_dataset,
+                            "rec_loss": float(g["rec_loss"]),
+                            "ad_f1": float(g["ad_f1"]),
+                            "ad_prec": float(g["ad_prec"]),
+                            "ad_rec": float(g["ad_rec"]),
+                            "rca_avg5": float(g["rca_avg5"]),
+                            "rca_macro_avg5": float(g["rca_macro_avg5"]),
+                        }
+                    )
                     pending_dataset = None
 
     return train_rows, test_rows
+
+
+_EVAL_DETAIL_NUMERIC = [
+    "Train #",
+    "Train Loss",
+    "Samples",
+    "TP/Total",
+    "FN/Total",
+    "FP/Total",
+    "TN/Total",
+    "Avg Delay",
+    "Recon Loss",
+    "AC@1",
+    "AC@3",
+    "AC@5",
+    "Avg@5",
+]
+
+
+def aggregate_eval_details(repeat_dirs, repeats_root):
+    """Average per-fault-type test rows from evaluation_details.csv across repeats.
+
+    Writes repeats_avg_eval_details.csv and returns the averaged DataFrame.
+    """
+    dfs = []
+    for d in repeat_dirs:
+        p = os.path.join(d, "evaluation_details.csv")
+        if os.path.exists(p):
+            df = pd.read_csv(p)
+            dfs.append(df)
+
+    if not dfs:
+        return None
+
+    combined = pd.concat(dfs, ignore_index=True)
+    test_df = combined[combined["Phase"] == "test"].copy()
+    if test_df.empty:
+        return None
+
+    for col in _EVAL_DETAIL_NUMERIC:
+        test_df[col] = pd.to_numeric(test_df[col], errors="coerce")
+
+    avg = (
+        test_df.groupby(["Client", "Fault Type"])[_EVAL_DETAIL_NUMERIC]
+        .mean()
+        .reset_index()
+    )
+
+    out_path = os.path.join(repeats_root, "repeats_avg_eval_details.csv")
+    avg.to_csv(out_path, index=False)
+    print(f"  Averaged eval CSV → {out_path}")
+    return avg
 
 
 def aggregate_repeat_results(repeat_dirs, repeats_root):
@@ -228,7 +285,9 @@ def aggregate_repeat_results(repeat_dirs, repeats_root):
             test_dfs.append(test_df)
 
     if not train_dfs and not test_dfs:
-        print("No training_log.csv files found across repeats — skipping CSV aggregation.")
+        print(
+            "No training_log.csv files found across repeats — skipping CSV aggregation."
+        )
         return
 
     rows = []
@@ -247,10 +306,23 @@ def aggregate_repeat_results(repeat_dirs, repeats_root):
     print(f"  Averaged CSV  → {summary_file}")
 
 
-def generate_avg_report(repeat_dirs, args, repeats_root):
+def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
     """Parse training_log.txt from every repeat and write a human-readable average report."""
-    _TRAIN_NUMERIC = ["train_loss", "train_eval_rec_loss", "train_ad_f1", "val_rec_loss", "val_ad_f1"]
-    _TEST_NUMERIC  = ["rec_loss", "ad_f1", "ad_prec", "ad_rec", "rca_avg5", "rca_macro_avg5"]
+    _TRAIN_NUMERIC = [
+        "train_loss",
+        "train_eval_rec_loss",
+        "train_ad_f1",
+        "val_rec_loss",
+        "val_ad_f1",
+    ]
+    _TEST_NUMERIC = [
+        "rec_loss",
+        "ad_f1",
+        "ad_prec",
+        "ad_rec",
+        "rca_avg5",
+        "rca_macro_avg5",
+    ]
 
     all_train, all_test = [], []
     for d in repeat_dirs:
@@ -297,6 +369,49 @@ def generate_avg_report(repeat_dirs, args, repeats_root):
                     )
                 f.write("\n")
 
+        # ---- Per-fault-type test results (averaged across repeats) ----
+        if avg_eval_df is not None and not avg_eval_df.empty:
+            f.write("=" * 70 + "\n")
+            f.write(f"TEST RESULTS PER FAULT TYPE (avg over {n} repeat(s))\n")
+            f.write("=" * 70 + "\n")
+            for client in sorted(avg_eval_df["Client"].unique()):
+                sub = avg_eval_df[avg_eval_df["Client"] == client].copy()
+                f.write(f"\n[{client}]\n")
+                t = PrettyTable()
+                t.field_names = [
+                    "Fault Type",
+                    "Samples",
+                    "TP/Total",
+                    "FN/Total",
+                    "FP/Total",
+                    "TN/Total",
+                    "Avg Delay",
+                    "Recon Loss",
+                    "AC@1",
+                    "AC@3",
+                    "AC@5",
+                    "Avg@5",
+                ]
+                for _, row in sub.iterrows():
+                    t.add_row(
+                        [
+                            row["Fault Type"],
+                            f"{row['Samples']:.1f}",
+                            f"{row['TP/Total']:.3f}",
+                            f"{row['FN/Total']:.3f}",
+                            f"{row['FP/Total']:.3f}",
+                            f"{row['TN/Total']:.3f}",
+                            f"{row['Avg Delay']:.2f}",
+                            f"{row['Recon Loss']:.4f}",
+                            f"{row['AC@1']:.2f}",
+                            f"{row['AC@3']:.2f}",
+                            f"{row['AC@5']:.2f}",
+                            f"{row['Avg@5']:.2f}",
+                        ]
+                    )
+                f.write(str(t) + "\n")
+            f.write("\n")
+
         # ---- Test results, per dataset + overall ----
         if all_test:
             test_df = pd.DataFrame(all_test)
@@ -340,8 +455,9 @@ def repeat_fedrca(args):
     # All repeats live under one shared root folder
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     repeats_root = os.path.join(
-        args.outbase, args.data_group_name,
-        f"{timestamp}_repeats{num_repeats}_seed{base_seed}"
+        args.outbase,
+        args.data_group_name,
+        f"{timestamp}_repeats{num_repeats}_seed{base_seed}",
     )
     os.makedirs(repeats_root, exist_ok=True)
 
@@ -370,7 +486,8 @@ def repeat_fedrca(args):
         print(f"\n{'='*70}")
         print(f"Aggregating results from {len(repeat_dirs)} repeat(s)…")
         aggregate_repeat_results(repeat_dirs, repeats_root)
-        generate_avg_report(repeat_dirs, args, repeats_root)
+        avg_eval_df = aggregate_eval_details(repeat_dirs, repeats_root)
+        generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=avg_eval_df)
         print(f"{'='*70}")
 
 
@@ -391,7 +508,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=10, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=5, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -404,12 +521,12 @@ if __name__ == "__main__":
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
 
-    parser.add_argument("--seed", help="seed for randomness;", type=int, default=None)
+    parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
     parser.add_argument(
         "--num_repeats",
         help="Number of times to repeat the experiment with different seeds (seed, seed+1, …).",
         type=int,
-        default=5,
+        default=3,
     )
 
     parser.add_argument(
@@ -460,7 +577,7 @@ if __name__ == "__main__":
         default="15s",
     )
     parser.add_argument(
-        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.2
+        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4
     )
     parser.add_argument(
         "--use_logs", help="include logs in input", type=bool, default=True
@@ -493,13 +610,19 @@ if __name__ == "__main__":
         help="Number of steps before the first detected anomaly"
         "to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
-        default=1,
+        default=0,
     )
     parser.add_argument(
         "--pagerank_alpha",
         help="Teleport probability for PageRank ranking.",
         type=float,
-        default=0.0,
+        default=0.2,
+    )
+    parser.add_argument(
+        "--no_pagerank",
+        action="store_true",
+        default=False,
+        help="Disable PageRank and rank nodes by raw anomaly score only.",
     )
     parser.add_argument(
         "--save_weights",

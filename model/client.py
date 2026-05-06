@@ -9,6 +9,110 @@ from prettytable import PrettyTable
 
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
 
+# ---------------------------------------------------------------------------
+# Golden-signal feature categorisation — explicit per-feature lookup
+# ---------------------------------------------------------------------------
+# Features are grouped by golden signal.  Any name not listed here falls
+# into "other" and is excluded from scoring.
+_FEATURE_CATEGORY: dict = {
+    # ---- Latency -----------------------------------------------------------
+    "istio-latency-50":        "latency",
+    "istio-latency-90":        "latency",
+    "istio-latency-95":        "latency",
+    "istio-latency-99":        "latency",
+    "latency-50":              "latency",
+    "latency-90":              "latency",
+    "trace-lat-mean":          "latency",
+    "trace-lat-cv":            "latency",
+    "trace-lat-p95":           "latency",
+    "trace-lat-p99":           "latency",
+    "trace-in-edge-p95":       "latency",
+    "trace-in-edge-cv":        "latency",
+    "trace-out-edge-p95":      "latency",
+    "trace-out-edge-cv":       "latency",
+    "trace-cp-ratio":          "latency",
+    "trace-cp-contribution":   "latency",
+    # ---- Errors ------------------------------------------------------------
+    "container-network-transmit-packets-dropped-total":  "errors",
+    "container-network-receive-packets-dropped-total":   "errors",
+    "container-network-transmit-errors-total":           "errors",
+    "container-network-receive-errors-total":            "errors",
+    "node-network-transmit-errs-total":                  "errors",
+    "node-network-receive-errs-total":                   "errors",
+    "node-network-transmit-drop-total":                  "errors",
+    "node-network-receive-drop-total":                   "errors",
+    "istio-error-total":                                 "errors",
+    "container-memory-failures-total":                   "errors",
+    "template_entropy":                                  "errors",
+    "num_templates":                                     "errors",
+    "error":                                             "errors",
+    "log_volume":                                        "errors",
+    # ---- Traffic -----------------------------------------------------------
+    "trace":                              "traffic",
+    "trace-reqcount":                     "traffic",
+    "trace-in-edge-reqcount":             "traffic",
+    "trace-out-edge-reqcount":            "traffic",
+    "istio-request-total":                "traffic",
+    "istio-bytes-50":                     "traffic",
+    "istio-bytes-90":                     "traffic",
+    "istio-bytes-95":                     "traffic",
+    "istio-bytes-99":                     "traffic",
+    "container-network-receive-bytes-total":    "traffic",
+    "container-network-transmit-bytes-total":   "traffic",
+    "container-network-receive-packets-total":  "traffic",
+    "container-network-transmit-packets-total": "traffic",
+    "container-fs-reads-total":           "traffic",
+    "container-fs-writes-total":          "traffic",
+    "container-fs-reads-bytes-total":     "traffic",
+    "container-fs-writes-bytes-total":    "traffic",
+    "node-disk-reads-completed-total":    "traffic",
+    "node-disk-writes-completed-total":   "traffic",
+    "node-disk-read-bytes-total":         "traffic",
+    "node-disk-written-bytes-total":      "traffic",
+    "node-network-receive-packets-total": "traffic",
+    "node-network-transmit-packets-total":"traffic",
+    "diskio":                             "traffic",
+    "workload":                           "traffic",
+    # ---- Saturation --------------------------------------------------------
+    "node-cpu-seconds-total":              "saturation",
+    "container-cpu-user-seconds-total":    "saturation",
+    "container-cpu-system-seconds-total":  "saturation",
+    "container-cpu-usage-seconds-total":   "saturation",
+    "container-spec-cpu-quota":            "saturation",
+    "container-memory-swap":               "saturation",
+    "container-memory-working-set-bytes":  "saturation",
+    "container-memory-max-usage-bytes":    "saturation",
+    "container-memory-cache":              "saturation",
+    "container-memory-rss":                "saturation",
+    "container-memory-mapped-file":        "saturation",
+    "container-memory-usage-bytes":        "saturation",
+    "container-spec-memory-limit-bytes":   "saturation",
+    "node-memory-active-bytes":            "saturation",
+    "node-memory-inactive-bytes":          "saturation",
+    "container-sockets":                   "saturation",
+    "container-blkio-device-usage-total":  "saturation",
+    "cpu":                                 "saturation",
+    "mem":                                 "saturation",
+    "socket":                              "saturation",
+}
+
+# Fixed weights for per-service score aggregation (saturation-first)
+_CATEGORY_WEIGHTS = {"saturation": 1.0, "errors": 0.9, "traffic": 0.6, "latency": 0.3}
+
+
+def categorize_features(feature_names: list) -> dict:
+    """Return {category: [feature_indices]} for the four golden signals plus other.
+
+    Lookup is against the explicit _FEATURE_CATEGORY table; unknown features
+    go to "other" and are excluded from anomaly scoring.
+    """
+    result: dict = {"latency": [], "errors": [], "traffic": [], "saturation": [], "other": []}
+    for i, name in enumerate(feature_names):
+        cat = _FEATURE_CATEGORY.get(name, "other")
+        result[cat].append(i)
+    return result
+
+
 class RCAClient:
     def __init__(
         self,
@@ -38,6 +142,7 @@ class RCAClient:
             "testLosses": [],
         }
         self.logged_train_stats = False  # Track if we have logged dataset info
+        self.feature_category_indices = None  # set lazily from first feature_names seen
 
     def local_train(self, local_epoch):
         """
@@ -162,6 +267,7 @@ class RCAClient:
         consecutive_anomaly_steps=1,
         rca_lookback=0,
         pagerank_alpha=0.85,
+        use_pagerank=True,
         log_file=None,
         csv_file=None,
         save_dir=None,  # Directory to save loss maps
@@ -193,6 +299,8 @@ class RCAClient:
                 # Move to device
                 seq = [g.to(device) for g in sample]
                 feature_names = seq[0].get("feature_names", None)
+                if self.feature_category_indices is None and feature_names is not None:
+                    self.feature_category_indices = categorize_features(feature_names)
                 # Determine Ground Truth
                 seq_labels = [g.y[0].item() for g in seq]
                 try:
@@ -396,9 +504,17 @@ class RCAClient:
                     
 
                     
-                    anomaly_scores_mean = _cum.mean(axis=1)
+                    # Weighted sum of per-category mean losses per node (saturation-first)
+                    anomaly_scores_mean = np.zeros(_cum.shape[0])
+                    if self.feature_category_indices is not None:
+                        for _cat, _w in _CATEGORY_WEIGHTS.items():
+                            _idx = self.feature_category_indices.get(_cat, [])
+                            if _idx:
+                                anomaly_scores_mean += _w * _cum[:, _idx].mean(axis=1)
+                    else:
+                        anomaly_scores_mean = _cum.mean(axis=1)
                     
-                    if len(self.node_registry) > 0:
+                    if use_pagerank and len(self.node_registry) > 0:
                         try:
                             A, _ = build_microservice_graph(self.name, self.node_registry)
                             ranking = pagerank(W=A, anomaly_scores=anomaly_scores_mean, alpha=pagerank_alpha)
@@ -492,6 +608,17 @@ class RCAClient:
                         )
                         processed_labels = seq_labels[window_size:]
                         
+                        # Per-node per-category anomaly scores at final cumulative state
+                        _node_anomaly_scores = None
+                        if running_cum_scores is not None and self.feature_category_indices is not None:
+                            _node_anomaly_scores = {}
+                            for _ni, _nn in enumerate(node_names):
+                                _node_anomaly_scores[_nn] = {
+                                    _cat: float(running_cum_scores[_ni, _idx].mean()) if _idx else None
+                                    for _cat, _idx in self.feature_category_indices.items()
+                                    if _cat in _CATEGORY_WEIGHTS
+                                }
+
                         sample_data = {
                             "loss_map": seq_arr,
                             "predictions": pred_arr,
@@ -505,7 +632,8 @@ class RCAClient:
                             "labels": processed_labels,
                             "predicted_rc": sample_pred_rc,
                             "anomaly_state": sample_anomaly_state,
-                            "system_anomaly_score": anomaly_scores,
+                            "anomaly_scores": _node_anomaly_scores,
+                            "feature_categories": self.feature_category_indices,
                             "node_info": node_info,
                             "feature_names": feature_names,
                         }
