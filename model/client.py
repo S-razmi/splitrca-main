@@ -100,6 +100,23 @@ _FEATURE_CATEGORY: dict = {
 _CATEGORY_WEIGHTS = {"saturation": 1.0, "errors": 0.9, "traffic": 0.6, "latency": 0.3}
 
 
+def _node_scores_max_signal(loss_np: np.ndarray, cat_indices: dict) -> np.ndarray:
+    """Return per-node anomaly score as the max mean-loss across the 4 golden signal categories.
+
+    loss_np: [N, F]  — per-node per-feature reconstruction loss
+    cat_indices: output of categorize_features()
+    Returns: [N] array
+    """
+    cat_scores = []
+    for _cat in _CATEGORY_WEIGHTS:
+        _idx = cat_indices.get(_cat, [])
+        if _idx:
+            cat_scores.append(loss_np[:, _idx].mean(axis=1))  # [N]
+    if cat_scores:
+        return np.max(np.stack(cat_scores, axis=0), axis=0)  # [N]
+    return loss_np.mean(axis=1)
+
+
 def categorize_features(feature_names: list) -> dict:
     """Return {category: [feature_indices]} for the four golden signals plus other.
 
@@ -428,7 +445,7 @@ class RCAClient:
                         recon_losses_norm.append(loss_val)
                     sample_losses.append(loss_val)
                     if start_idx < baseline_samples:
-                        baseline_losses.append(np.quantile(loss_vector_np.mean(axis=1),0.95))
+                        baseline_losses.append(np.quantile(loss_vector_np.mean(axis=1), 0.95))
                         
                         # During baseline, we can't detect using this method yet;
                         # loss already recorded above — just mark state and continue.
@@ -451,8 +468,7 @@ class RCAClient:
                     # scores = delta / robust_std # [N] Anomaly Score per node
                     scores = loss_vector_np
                     # System Score
-                    # Top-k scores
-                    system_score = np.quantile(loss_vector_np.mean(axis=1),0.95)
+                    system_score = np.quantile(loss_vector_np.mean(axis=1), 0.95)
                     
                     is_alarm_raw = system_score > threshold * threshold_multiplier
                     
@@ -504,26 +520,23 @@ class RCAClient:
                     
 
                     
-                    # Weighted sum of per-category mean losses per node (saturation-first)
-                    anomaly_scores_mean = np.zeros(_cum.shape[0])
-                    if self.feature_category_indices is not None:
-                        for _cat, _w in _CATEGORY_WEIGHTS.items():
-                            _idx = self.feature_category_indices.get(_cat, [])
-                            if _idx:
-                                anomaly_scores_mean += _w * _cum[:, _idx].mean(axis=1)
-                    else:
-                        anomaly_scores_mean = _cum.mean(axis=1)
-                    
+                    # Max of per-category mean losses per node across the 4 golden signals
+                    anomaly_scores_max = (
+                        _node_scores_max_signal(_cum, self.feature_category_indices)
+                        if self.feature_category_indices is not None
+                        else _cum.mean(axis=1)
+                    )
+
                     if use_pagerank and len(self.node_registry) > 0:
                         try:
                             A, _ = build_microservice_graph(self.name, self.node_registry)
-                            ranking = pagerank(W=A, anomaly_scores=anomaly_scores_mean, alpha=pagerank_alpha)
+                            ranking = pagerank(W=A, anomaly_scores=anomaly_scores_max, alpha=pagerank_alpha)
                             rc_indices = np.argsort(ranking)[::-1]
                         except Exception as e:
                             print(f"PageRank ranking failed: {e}. Falling back to default ranking.")
-                            rc_indices = np.argsort(anomaly_scores_mean)[::-1]
+                            rc_indices = np.argsort(anomaly_scores_max)[::-1]
                     else:
-                        rc_indices = np.argsort(anomaly_scores_mean)[::-1]  # high score = anomaly
+                        rc_indices = np.argsort(anomaly_scores_max)[::-1]  # high score = anomaly
 
                     # Check RCA Accuracy — use stable registry for name lookup
                     true_rc_list = target_graph.get("root_cause", [None])
