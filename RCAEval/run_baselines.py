@@ -285,6 +285,18 @@ def parse_args():
         default=None,
         help="Path to a JSON config file (overrides --method, --dataset, and injects params)",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Random seed for reproducibility.",
+    )
+    parser.add_argument(
+        "--num_repeats",
+        type=int,
+        default=1,
+        help="Number of times to repeat the experiment with different seeds (seed, seed+1, …).",
+    )
     args = parser.parse_args()
 
     if args.config is not None:
@@ -387,7 +399,7 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
             combo_dir.mkdir(parents=True, exist_ok=True)
 
             # detailed.csv
-            ad_cols = [c for c in ["ad_detected", "ad_delay_s", "ad_delay_ts"] if c in sub.columns]
+            ad_cols = [c for c in ["ad_detected", "ad_delay_s", "ad_delay_ts", "ad_precision", "ad_recall", "ad_f1"] if c in sub.columns]
             csv_cols = (
                 ["Dataset", "Split", "Fault Type", "Run", "Root Cause"]
                 + [c for c in pred_cols if c in sub.columns]
@@ -479,6 +491,9 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                             "Median Delay (s)",
                             "Mean Delay (ts)",
                             "Median Delay (ts)",
+                            "Precision",
+                            "Recall",
+                            "F1",
                         ]
 
                         def _ad_row(label, sdf):
@@ -491,7 +506,10 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                             delays_ts = sdf["ad_delay_ts"].dropna() if "ad_delay_ts" in sdf.columns else pd.Series(dtype=float)
                             mean_delay_ts = f"{delays_ts.mean():.1f}" if len(delays_ts) > 0 else "N/A"
                             med_delay_ts = f"{delays_ts.median():.1f}" if len(delays_ts) > 0 else "N/A"
-                            ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay, mean_delay_ts, med_delay_ts])
+                            prec = f"{sdf['ad_precision'].mean():.4f}" if "ad_precision" in sdf.columns else "N/A"
+                            rec  = f"{sdf['ad_recall'].mean():.4f}"    if "ad_recall"    in sdf.columns else "N/A"
+                            f1   = f"{sdf['ad_f1'].mean():.4f}"        if "ad_f1"        in sdf.columns else "N/A"
+                            ad_table.add_row([label, n_total, f"{det_rate:.4f}", mean_delay, med_delay, mean_delay_ts, med_delay_ts, prec, rec, f1])
 
                         _ad_row("Overall", sub)
                         for sp in ("train", "val", "test"):
@@ -676,6 +694,25 @@ def process(data_path):
             row["ad_delay_s"] = ad_delay_s
             row["ad_delay_ts"] = float(out["ad_detected_steps"]) if (ad_detected and out.get("ad_detected_steps") is not None) else float("nan")
 
+            # Per-timestep binary classification metrics
+            if "time" in data.columns:
+                t = data["time"].values.astype(float)
+                y_true = (t >= float(inject_time)).astype(int)
+                if ad_detected and ad_detected_time is not None:
+                    y_pred = (t >= float(ad_detected_time)).astype(int)
+                else:
+                    y_pred = np.zeros(len(t), dtype=int)
+                tp = int(((y_true == 1) & (y_pred == 1)).sum())
+                fp = int(((y_true == 0) & (y_pred == 1)).sum())
+                fn = int(((y_true == 1) & (y_pred == 0)).sum())
+                ad_precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+                ad_recall    = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+                ad_f1 = (2 * ad_precision * ad_recall / (ad_precision + ad_recall)
+                         if (ad_precision + ad_recall) > 0 else 0.0)
+                row["ad_precision"] = ad_precision
+                row["ad_recall"] = ad_recall
+                row["ad_f1"] = ad_f1
+
         _logger.info(
             f"  -> {args.method.upper():<12} | Pred: {row['pred_1']} | "
             f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
@@ -692,19 +729,23 @@ def process(data_path):
         return None
 
 
-def main():
+def _set_seed(seed):
+    if seed is not None:
+        random.seed(seed)
+        np.random.seed(seed)
+
+
+def run_once(run_args, out_dir):
+    """Run baseline evaluation once, saving all outputs under out_dir."""
     global args, result_path, _logger
 
-    args = parse_args()
-
+    args = run_args
     dataset = DATASET_MAP[args.dataset]
 
-    # prepare input paths
     data_paths = list(glob.glob(os.path.join(dataset, "**/metrics.csv"), recursive=True))
     if args.test is True:
         data_paths = data_paths[:2]
     else:
-        # Apply the same train/val/test split as the main training pipeline.
         data_paths = sorted(data_paths)
         train_paths, val_paths, test_paths = _split_data_paths(
             data_paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
@@ -717,28 +758,16 @@ def main():
             f"{len(data_paths)} {args.split} paths"
         )
 
-    # prepare output paths
-    output_path = "output"
-    result_path = join(output_path, "results")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    result_path = str(out_dir / "results")
     os.makedirs(result_path, exist_ok=True)
 
-    start_time = datetime.now()
-    _run_tag = f"{args.dataset}_{args.method}_baseline"
+    _logger = _build_logger(out_dir / "run.log")
 
-    if args.resume_dir is not None:
-        _base_out_dir = Path(args.resume_dir)
-        if not _base_out_dir.exists():
-            raise FileNotFoundError(f"Resume directory not found: {_base_out_dir}")
-    else:
-        _timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        _base_out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / _timestamp
+    _rows_jsonl = out_dir / "rows.jsonl"
 
-    _base_out_dir.mkdir(parents=True, exist_ok=True)
-    _logger = _build_logger(_base_out_dir / "run.log")
-
-    _rows_jsonl = _base_out_dir / "rows.jsonl"
-
-    # ── Load previously completed rows when resuming ─────────────────────────
     _completed_keys: set[str] = set()
     all_rows: list[dict] = []
     if _rows_jsonl.exists():
@@ -751,7 +780,7 @@ def main():
                     _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
         _logger.info(f"Resuming: loaded {len(all_rows)} previously completed rows.")
 
-    _logger.info(f"Output directory : {_base_out_dir}")
+    _logger.info(f"Output directory : {out_dir}")
     _logger.info(f"Dataset          : {args.dataset}")
     _logger.info(f"Method           : {args.method}")
     _logger.info(f"Split            : {args.split}")
@@ -759,11 +788,11 @@ def main():
         f"Cases            : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
     )
 
+    start_time = datetime.now()
     _sorted_paths = sorted(data_paths)
     _skipped = 0
     try:
         for data_path in tqdm(_sorted_paths):
-            # Determine the sample key to check against completed set
             _svc, _met = basename(dirname(dirname(data_path))).split("_")
             _case = basename(dirname(data_path))
             _sample_key = f"{_svc}_{_met}_{_case}"
@@ -775,7 +804,6 @@ def main():
             if row is not None:
                 all_rows.append(row)
                 _completed_keys.add(_sample_key)
-                # Save immediately so progress survives a wallclock kill
                 with open(_rows_jsonl, "a", encoding="utf-8") as _f:
                     _f.write(json.dumps(row) + "\n")
     except KeyboardInterrupt:
@@ -790,12 +818,146 @@ def main():
             time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2
         )
 
-        # ======== SAVE RESULTS (same format as BaselineRCA/run_baselines.py) =====
         try:
-            save_results(all_rows, _base_out_dir, [args.dataset], _logger, args=args)
+            save_results(all_rows, out_dir, [args.dataset], _logger, args=args)
         except Exception as e:
             _logger.error(f"save_results failed: {e}", exc_info=True)
         _logger.info(f"Avg speed: {avg_speed}s/case | Total time: {time_taken}")
+
+    return all_rows
+
+
+def aggregate_repeat_results(repeat_dirs, repeats_root, run_args, parent_logger):
+    """Average detailed.csv across all repeat dirs and write a summary report."""
+    from prettytable import PrettyTable
+
+    dfs = []
+    for d in repeat_dirs:
+        csv_path = Path(d) / "detailed.csv"
+        if csv_path.exists():
+            dfs.append(pd.read_csv(csv_path))
+
+    if not dfs:
+        parent_logger.warning("No detailed.csv files found across repeats — skipping aggregation.")
+        return
+
+    combined = pd.concat(dfs, ignore_index=True)
+    numeric_cols = ["AC@1", "AC@3", "AC@5", "Avg@5"]
+    ad_cols = [
+        c for c in ["ad_precision", "ad_recall", "ad_f1", "ad_detected", "ad_delay_s", "ad_delay_ts"]
+        if c in combined.columns
+    ]
+
+    # Averaged detailed CSV (grouped by fault type + run, averaged over repeats)
+    group_keys = ["Dataset", "Fault Type", "Run", "Root Cause"]
+    avg_cols = numeric_cols + ad_cols
+    avg_detailed = combined.groupby(group_keys)[avg_cols].mean().reset_index()
+    avg_csv = Path(repeats_root) / "repeats_avg_detailed.csv"
+    avg_detailed.to_csv(avg_csv, index=False)
+    parent_logger.info(f"  Averaged CSV    → {avg_csv}")
+
+    # Human-readable report
+    n = len(repeat_dirs)
+    base_seed = run_args.seed
+    report_file = Path(repeats_root) / "repeats_avg_report.txt"
+    with open(report_file, "w", encoding="utf-8") as f:
+        f.write("=" * 70 + "\n")
+        f.write(f"Average Report — {n} Repeat(s)\n")
+        if base_seed is not None:
+            f.write(f"Seeds : {base_seed} → {base_seed + n - 1}\n")
+        f.write(f"Generated : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+        f.write("Arguments:\n")
+        for k, v in sorted(vars(run_args).items()):
+            f.write(f"  {k}: {v}\n")
+        f.write("=" * 70 + "\n\n")
+
+        for ds_name in combined["Dataset"].unique():
+            sub = combined[combined["Dataset"] == ds_name]
+            avg = sub[numeric_cols].mean()
+            fault_kind = sub["Fault Type"].str.rsplit("_", n=1).str[-1]
+            macro_avg5 = float(np.mean([
+                sub[fault_kind == ft]["Avg@5"].mean()
+                for ft in fault_kind.unique()
+            ]))
+            t = PrettyTable()
+            t.field_names = ["Model", "Repeats", "AC@1", "AC@3", "AC@5", "Avg@5 (micro)", "Avg@5 (macro)"]
+            t.add_row([
+                run_args.method.upper(), n,
+                f"{avg['AC@1']:.4f}", f"{avg['AC@3']:.4f}",
+                f"{avg['AC@5']:.4f}", f"{avg['Avg@5']:.4f}",
+                f"{macro_avg5:.4f}",
+            ])
+            f.write(f"[{ds_name}] Averaged Results (over {n} repeat(s))\n{t}\n\n")
+
+            if ad_cols:
+                ad_avg = sub[ad_cols].mean()
+                f.write("[Anomaly Detection (averaged)]\n")
+                for col in ad_cols:
+                    f.write(f"  {col}: {ad_avg[col]:.4f}\n")
+                f.write("\n")
+
+        f.write("=" * 70 + "\n")
+
+    parent_logger.info(f"  Averaged report → {report_file}")
+
+
+def repeat_baselines(args):
+    """Run run_once num_repeats times with different seeds, then aggregate results."""
+    num_repeats = args.num_repeats
+    base_seed = args.seed
+    _run_tag = f"{args.dataset}_{args.method}_baseline"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    if num_repeats == 1:
+        if args.resume_dir is not None:
+            out_dir = Path(args.resume_dir)
+            if not out_dir.exists():
+                raise FileNotFoundError(f"Resume directory not found: {out_dir}")
+        else:
+            out_dir = Path(_PROJECT_ROOT) / "outputs" / _run_tag / timestamp
+        _set_seed(base_seed)
+        run_once(args, out_dir)
+        return
+
+    repeats_root = (
+        Path(_PROJECT_ROOT) / "outputs" / _run_tag
+        / f"{timestamp}_repeats{num_repeats}_seed{base_seed}"
+    )
+    repeats_root.mkdir(parents=True, exist_ok=True)
+    parent_logger = _build_logger(repeats_root / "repeats.log")
+
+    repeat_dirs = []
+    for i in range(num_repeats):
+        seed = base_seed + i if base_seed is not None else None
+        args.seed = seed
+        _set_seed(seed)
+
+        print(f"\n{'#'*70}")
+        seed_str = f"  (seed={seed})" if seed is not None else ""
+        print(f"  REPEAT {i + 1}/{num_repeats}{seed_str}")
+        print(f"{'#'*70}")
+
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = repeats_root / (f"{ts}_seed{seed}" if seed is not None else f"{ts}_run{i+1}")
+        run_once(args, out_dir)
+        repeat_dirs.append(out_dir)
+
+    args.seed = base_seed  # restore
+
+    if repeat_dirs:
+        print(f"\n{'='*70}")
+        print(f"Aggregating results from {len(repeat_dirs)} repeat(s)…")
+        aggregate_repeat_results(repeat_dirs, repeats_root, args, parent_logger)
+        print(f"{'='*70}")
+
+
+def main():
+    args = parse_args()
+
+    if args.seed is not None:
+        _set_seed(args.seed)
+
+    repeat_baselines(args)
 
 
 if __name__ == "__main__":
