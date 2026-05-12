@@ -8,6 +8,7 @@ from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
 
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
+from model.golden_signal_rca import rank_root_causes as gs_rank_root_causes
 
 # ---------------------------------------------------------------------------
 # Golden-signal feature categorisation — explicit per-feature lookup
@@ -351,6 +352,9 @@ class RCAClient:
                         "sample_ac1": [],
                         "sample_ac3": [],
                         "sample_ac5": [],
+                        "gs_ac1": [],
+                        "gs_ac3": [],
+                        "gs_ac5": [],
                         "sample_recon": [],
                         "count": 0,
                     }
@@ -645,6 +649,7 @@ class RCAClient:
                 if save_dir:
                     if fault_type not in node_loss_sequences:
                         node_loss_sequences[fault_type] = []
+                    _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
                     try:
                         ref_graph = (
                             seq[t_fault]
@@ -715,6 +720,19 @@ class RCAClient:
                             "feature_names": feature_names,
                         }
                         node_loss_sequences[fault_type].append(sample_data)
+
+                        # Golden-signal RCA on this sample
+                        try:
+                            gs_result = gs_rank_root_causes(sample_data)
+                            gs_ranked = gs_result["ranked_nodes"]
+                            _gs_ac1 = 1.0 if root_cause in gs_ranked[:1] else 0.0
+                            _gs_ac3 = 1.0 if root_cause in gs_ranked[:3] else 0.0
+                            _gs_ac5 = 1.0 if root_cause in gs_ranked[:5] else 0.0
+                        except Exception:
+                            _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
+                        per_fault_stats[fault_type]["gs_ac1"].append(_gs_ac1)
+                        per_fault_stats[fault_type]["gs_ac3"].append(_gs_ac3)
+                        per_fault_stats[fault_type]["gs_ac5"].append(_gs_ac5)
                     except Exception as e:
                         print(f"Error stacking for {fault_type}: {e}")
 
@@ -773,6 +791,9 @@ class RCAClient:
                         f"{s_ac1:.2f}",
                         f"{s_ac3:.2f}",
                         f"{s_ac5:.2f}",
+                        f"{_gs_ac1:.2f}",
+                        f"{_gs_ac3:.2f}",
+                        f"{_gs_ac5:.2f}",
                     ]
                 )
 
@@ -804,13 +825,33 @@ class RCAClient:
 
         # Macro Avg@5: simple average of per-fault-type Avg@5 values
         fault_avg5_list = []
+        gs_fault_avg5_list = []
+        all_gs1, all_gs3, all_gs5 = [], [], []
         for f_type, stats in per_fault_stats.items():
             if f_type != "Normal" and stats["sample_ac1"]:
                 ft_ac1 = np.mean(stats["sample_ac1"])
                 ft_ac3 = np.mean(stats["sample_ac3"])
                 ft_ac5 = np.mean(stats["sample_ac5"])
                 fault_avg5_list.append(np.mean([ft_ac1, ft_ac3, ft_ac5]))
+            if f_type != "Normal" and stats["gs_ac1"]:
+                all_gs1.extend(stats["gs_ac1"])
+                all_gs3.extend(stats["gs_ac3"])
+                all_gs5.extend(stats["gs_ac5"])
+                gs_fault_avg5_list.append(
+                    np.mean(
+                        [
+                            np.mean(stats["gs_ac1"]),
+                            np.mean(stats["gs_ac3"]),
+                            np.mean(stats["gs_ac5"]),
+                        ]
+                    )
+                )
         rca_macro_avg = np.mean(fault_avg5_list) if fault_avg5_list else 0.0
+        gs_glob_1 = np.mean(all_gs1) if all_gs1 else 0.0
+        gs_glob_3 = np.mean(all_gs3) if all_gs3 else 0.0
+        gs_glob_5 = np.mean(all_gs5) if all_gs5 else 0.0
+        gs_avg = np.mean([gs_glob_1, gs_glob_3, gs_glob_5])
+        gs_macro_avg = np.mean(gs_fault_avg5_list) if gs_fault_avg5_list else 0.0
 
         # --- Table Generation ---
         fault_rows = []
@@ -861,6 +902,11 @@ class RCAClient:
                 ac5 = np.mean(stats["sample_ac5"]) if stats["sample_ac5"] else 0.0
                 avg_at_5 = np.mean([ac1, ac3, ac5])
 
+                gs1 = np.mean(stats["gs_ac1"]) if stats["gs_ac1"] else 0.0
+                gs3 = np.mean(stats["gs_ac3"]) if stats["gs_ac3"] else 0.0
+                gs5 = np.mean(stats["gs_ac5"]) if stats["gs_ac5"] else 0.0
+                gs_avg5 = np.mean([gs1, gs3, gs5])
+
                 fault_rows.append(
                     [
                         f_type,
@@ -877,6 +923,10 @@ class RCAClient:
                         f"{ac3:.2f}",
                         f"{ac5:.2f}",
                         f"{avg_at_5:.2f}",
+                        f"{gs1:.2f}",
+                        f"{gs3:.2f}",
+                        f"{gs5:.2f}",
+                        f"{gs_avg5:.2f}",
                     ]
                 )
 
@@ -899,6 +949,9 @@ class RCAClient:
                         "AC@1",
                         "AC@3",
                         "AC@5",
+                        "GS@1",
+                        "GS@3",
+                        "GS@5",
                     ]
                     for r in detailed_rows:
                         t_det.add_row(r)
@@ -921,6 +974,10 @@ class RCAClient:
                         "AC@3",
                         "AC@5",
                         "Avg@5",
+                        "GS@1",
+                        "GS@3",
+                        "GS@5",
+                        "GS Avg@5",
                     ]
                     for r in fault_rows:
                         t.add_row(r)
@@ -971,6 +1028,10 @@ class RCAClient:
                     "AC@3",
                     "AC@5",
                     "Avg@5",
+                    "GS@1",
+                    "GS@3",
+                    "GS@5",
+                    "GS Avg@5",
                 ]
                 df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
                 df_eval.to_csv(
@@ -997,6 +1058,8 @@ class RCAClient:
             "ad_rec_score": ad_rec,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
             "rca_macro_avg5": rca_macro_avg,
+            "gs_rca_acc": [gs_glob_1, gs_glob_3, gs_glob_5, gs_avg],
+            "gs_rca_macro_avg5": gs_macro_avg,
         }
 
     def get_public_weights(self):
