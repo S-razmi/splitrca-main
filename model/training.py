@@ -90,7 +90,7 @@ def run_env(
             return
         COMMUNICATION_ROUNDS = 1
 
-    best_val_f1 = -1.0
+    best_val_res = -1.0
 
     # Pre-compute the path so we can reload it after training
     _weights_dir = "weights"
@@ -333,12 +333,12 @@ def run_env(
             if getattr(args, "save_weights", False) and not getattr(
                 args, "load_weights", ""
             ):
-                combined_val_score = (w_val_ad_f1 + w_val_macro_avg_5) / 2.0
-                if combined_val_score > best_val_f1:
-                    best_val_f1 = combined_val_score
+                # combined_val_score = (w_val_ad_f1 + w_val_macro_avg_5) / 2.0
+                if w_val_macro_avg_5 > best_val_res:
+                    best_val_res = w_val_macro_avg_5
                     os.makedirs(_weights_dir, exist_ok=True)
                     print(
-                        f"Validation score (F1 + Macro-Avg@5)/2 improved to {best_val_f1:.4f}. Saving weights to {best_weights_path}"
+                        f"Validation score (F1 + Macro-Avg@5)/2 improved to {best_val_res:.4f}. Saving weights to {best_weights_path}"
                     )
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
                         torch.save(
