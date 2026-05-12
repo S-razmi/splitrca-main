@@ -610,13 +610,13 @@ if __name__ == "__main__":
         help="Number of steps before the first detected anomaly"
         "to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
-        default=0,
+        default=-10,
     )
     parser.add_argument(
         "--pagerank_alpha",
         help="Teleport probability for PageRank ranking.",
         type=float,
-        default=0.2,
+        default=0.5,
     )
     parser.add_argument(
         "--no_pagerank",
