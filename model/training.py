@@ -390,6 +390,8 @@ def run_env(
         "test_ad_rec": [],
         "test_avg_5": [],
         "test_macro_avg_5": [],
+        "test_gs_avg_5": [],
+        "test_gs_macro_avg_5": [],
     }
 
     for client in clients:
@@ -413,6 +415,8 @@ def run_env(
         test_metrics["test_ad_rec"].append(test_results["ad_rec_score"])
         test_metrics["test_avg_5"].append(test_results["rca_acc"][3])
         test_metrics["test_macro_avg_5"].append(test_results["rca_macro_avg5"])
+        test_metrics["test_gs_avg_5"].append(test_results["gs_rca_acc"][3])
+        test_metrics["test_gs_macro_avg_5"].append(test_results["gs_rca_macro_avg5"])
 
         print(
             f"  Client {client.id} ({client.name}):\n"
@@ -438,6 +442,8 @@ def run_env(
     w_test_ad_rec = weighted_avg_test("test_ad_rec")
     w_test_avg_5 = weighted_avg_test("test_avg_5")
     w_test_macro_avg_5 = weighted_avg_test("test_macro_avg_5")
+    w_test_gs_avg_5 = weighted_avg_test("test_gs_avg_5")
+    w_test_gs_macro_avg_5 = weighted_avg_test("test_gs_macro_avg_5")
 
     print("-" * 75)
     print(f"TEST Summary | Total Samples: {total_test_samples}")
@@ -447,6 +453,8 @@ def run_env(
     )
     print(f"RCA Avg@5 (micro)   : {w_test_avg_5:.4f}")
     print(f"RCA Avg@5 (macro)   : {w_test_macro_avg_5:.4f}")
+    print(f"GS  Avg@5 (micro)   : {w_test_gs_avg_5:.4f}")
+    print(f"GS  Avg@5 (macro)   : {w_test_gs_macro_avg_5:.4f}")
     print("-" * 75)
 
     test_log_msg = (
@@ -457,7 +465,9 @@ def run_env(
         f"AD_Prec={w_test_ad_prec:.4f}  "
         f"AD_Rec={w_test_ad_rec:.4f}  "
         f"RCA_Avg5={w_test_avg_5:.4f}  "
-        f"RCA_MacroAvg5={w_test_macro_avg_5:.4f}\n"
+        f"RCA_MacroAvg5={w_test_macro_avg_5:.4f}  "
+        f"GS_Avg5={w_test_gs_avg_5:.4f}  "
+        f"GS_MacroAvg5={w_test_gs_macro_avg_5:.4f}\n"
         f"{'='*70}\n"
     )
     with open(log_file, "a") as f:
@@ -472,6 +482,8 @@ def run_env(
             "test_ad_rec": [w_test_ad_rec],
             "test_avg5": [w_test_avg_5],
             "test_macro_avg5": [w_test_macro_avg_5],
+            "test_gs_avg5": [w_test_gs_avg_5],
+            "test_gs_macro_avg5": [w_test_gs_macro_avg_5],
         }
     )
     test_summary_df.to_csv(log_csv, mode="a", header=False, index=False)

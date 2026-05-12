@@ -111,6 +111,8 @@ _TEST_COLS = [
     "test_ad_rec",
     "test_avg5",
     "test_macro_avg5",
+    "test_gs_avg5",
+    "test_gs_macro_avg5",
 ]
 
 
@@ -166,7 +168,9 @@ _TEST_VALUES_RE = re.compile(
     r"AD_Prec=(?P<ad_prec>[0-9.eE+\-]+)\s+"
     r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
     r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s+"
-    r"RCA_MacroAvg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)"
+    r"RCA_MacroAvg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s+"
+    r"GS_Avg5=(?P<gs_avg5>[0-9.eE+\-]+)\s+"
+    r"GS_MacroAvg5=(?P<gs_macro_avg5>[0-9.eE+\-]+)"
 )
 
 
@@ -210,6 +214,8 @@ def _parse_training_log_txt(log_path):
                             "ad_rec": float(g["ad_rec"]),
                             "rca_avg5": float(g["rca_avg5"]),
                             "rca_macro_avg5": float(g["rca_macro_avg5"]),
+                            "gs_avg5": float(g["gs_avg5"]),
+                            "gs_macro_avg5": float(g["gs_macro_avg5"]),
                         }
                     )
                     pending_dataset = None
@@ -322,6 +328,8 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "ad_rec",
         "rca_avg5",
         "rca_macro_avg5",
+        "gs_avg5",
+        "gs_macro_avg5",
     ]
 
     all_train, all_test = [], []
@@ -429,7 +437,9 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f"AD_Prec={avg['ad_prec']:.4f}  "
                     f"AD_Rec={avg['ad_rec']:.4f}  "
                     f"RCA_Avg5={avg['rca_avg5']:.4f}  "
-                    f"RCA_MacroAvg5={avg['rca_macro_avg5']:.4f}\n"
+                    f"RCA_MacroAvg5={avg['rca_macro_avg5']:.4f}  "
+                    f"GS_Avg5={avg['gs_avg5']:.4f}  "
+                    f"GS_MacroAvg5={avg['gs_macro_avg5']:.4f}\n"
                 )
             if len(datasets) > 1:
                 overall = test_df[_TEST_NUMERIC].mean()
@@ -440,7 +450,9 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f"AD_Prec={overall['ad_prec']:.4f}  "
                     f"AD_Rec={overall['ad_rec']:.4f}  "
                     f"RCA_Avg5={overall['rca_avg5']:.4f}  "
-                    f"RCA_MacroAvg5={overall['rca_macro_avg5']:.4f}\n"
+                    f"RCA_MacroAvg5={overall['rca_macro_avg5']:.4f}  "
+                    f"GS_Avg5={overall['gs_avg5']:.4f}  "
+                    f"GS_MacroAvg5={overall['gs_macro_avg5']:.4f}\n"
                 )
             f.write("\n" + "=" * 70 + "\n")
 
