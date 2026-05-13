@@ -237,6 +237,10 @@ _EVAL_DETAIL_NUMERIC = [
     "AC@3",
     "AC@5",
     "Avg@5",
+    "GS@1",
+    "GS@3",
+    "GS@5",
+    "GS Avg@5",
 ]
 
 
@@ -399,8 +403,32 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     "AC@3",
                     "AC@5",
                     "Avg@5",
+                    "GS@1",
+                    "GS@3",
+                    "GS@5",
+                    "GS Avg@5",
                 ]
                 for _, row in sub.iterrows():
+                    gs1 = (
+                        f"{row['GS@1']:.2f}"
+                        if "GS@1" in row.index and pd.notna(row.get("GS@1"))
+                        else "-"
+                    )
+                    gs3 = (
+                        f"{row['GS@3']:.2f}"
+                        if "GS@3" in row.index and pd.notna(row.get("GS@3"))
+                        else "-"
+                    )
+                    gs5 = (
+                        f"{row['GS@5']:.2f}"
+                        if "GS@5" in row.index and pd.notna(row.get("GS@5"))
+                        else "-"
+                    )
+                    gsav = (
+                        f"{row['GS Avg@5']:.2f}"
+                        if "GS Avg@5" in row.index and pd.notna(row.get("GS Avg@5"))
+                        else "-"
+                    )
                     t.add_row(
                         [
                             row["Fault Type"],
@@ -415,6 +443,10 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                             f"{row['AC@3']:.2f}",
                             f"{row['AC@5']:.2f}",
                             f"{row['Avg@5']:.2f}",
+                            gs1,
+                            gs3,
+                            gs5,
+                            gsav,
                         ]
                     )
                 f.write(str(t) + "\n")
@@ -628,12 +660,12 @@ if __name__ == "__main__":
         "--pagerank_alpha",
         help="Teleport probability for PageRank ranking.",
         type=float,
-        default=0.5,
+        default=None,
     )
     parser.add_argument(
         "--no_pagerank",
         action="store_true",
-        default=False,
+        default=True,
         help="Disable PageRank and rank nodes by raw anomaly score only.",
     )
     parser.add_argument(
