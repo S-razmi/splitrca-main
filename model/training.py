@@ -6,6 +6,16 @@ import torch
 from pathlib import Path
 
 
+def _freq_to_seconds(freq_str: str) -> int:
+    """Parse '15s', '1m', '5m' → integer seconds."""
+    s = str(freq_str).strip()
+    if s.endswith("m"):
+        return int(s[:-1]) * 60
+    if s.endswith("s"):
+        return int(s[:-1])
+    return int(s)
+
+
 def run_env(
     clients,
     server,
@@ -149,12 +159,14 @@ def run_env(
                 "val_ad_f1_score": [],
                 "val_ad_prec_score": [],
                 "val_ad_rec_score": [],
+                "val_avg_delay": [],
                 "val_avg_5": [],
                 "val_macro_avg_5": [],
                 "train_eval_rec_loss": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
                 "train_ad_rec_score": [],
+                "train_avg_delay": [],
                 "train_avg_5": [],
                 "train_macro_avg_5": [],
             }
@@ -171,9 +183,15 @@ def run_env(
 
                 eval_results = client.evaluate(
                     loader_name="val",
-                    baseline_samples=args.baseline_samples,
-                    threshold_multiplier=args.threshold_multiplier,
-                    consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                    ad_window=args.ad_window,
+                    entropy_drop_thresh=args.entropy_drop_thresh,
+                    entropy_floor=args.entropy_floor,
+                    mean_elev_thresh=args.mean_elev_thresh,
+                    mean_floor=args.mean_floor,
+                    std_elev_thresh=args.std_elev_thresh,
+                    std_floor=args.std_floor,
+                    persistence=args.persistence,
+                    min_signals_for_anomaly=args.min_signals_for_anomaly,
                     rca_lookback=args.rca_lookback,
                     pagerank_alpha=args.pagerank_alpha,
                     use_pagerank=not args.no_pagerank,
@@ -184,9 +202,15 @@ def run_env(
 
                 train_eval_results = client.evaluate(
                     loader_name="train",
-                    baseline_samples=args.baseline_samples,
-                    threshold_multiplier=args.threshold_multiplier,
-                    consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                    ad_window=args.ad_window,
+                    entropy_drop_thresh=args.entropy_drop_thresh,
+                    entropy_floor=args.entropy_floor,
+                    mean_elev_thresh=args.mean_elev_thresh,
+                    mean_floor=args.mean_floor,
+                    std_elev_thresh=args.std_elev_thresh,
+                    std_floor=args.std_floor,
+                    persistence=args.persistence,
+                    min_signals_for_anomaly=args.min_signals_for_anomaly,
                     rca_lookback=args.rca_lookback,
                     pagerank_alpha=args.pagerank_alpha,
                     use_pagerank=not args.no_pagerank,
@@ -208,6 +232,7 @@ def run_env(
                 metrics["val_ad_f1_score"].append(eval_results["ad_f1_score"])
                 metrics["val_ad_prec_score"].append(eval_results["ad_prec_score"])
                 metrics["val_ad_rec_score"].append(eval_results["ad_rec_score"])
+                metrics["val_avg_delay"].append(eval_results["avg_delay_steps"])
                 metrics["val_avg_5"].append(eval_results["rca_acc"][3])
                 metrics["val_macro_avg_5"].append(eval_results["rca_macro_avg5"])
 
@@ -219,16 +244,20 @@ def run_env(
                     train_eval_results["ad_prec_score"]
                 )
                 metrics["train_ad_rec_score"].append(train_eval_results["ad_rec_score"])
+                metrics["train_avg_delay"].append(train_eval_results["avg_delay_steps"])
                 metrics["train_avg_5"].append(train_eval_results["rca_acc"][3])
                 metrics["train_macro_avg_5"].append(
                     train_eval_results["rca_macro_avg5"]
                 )
 
+                _freq_s = _freq_to_seconds(args.input_freq)
+                _val_delay_s = eval_results["avg_delay_steps"] * _freq_s
+                _trn_delay_s = train_eval_results["avg_delay_steps"] * _freq_s
                 print(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f}\n"
-                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | AC@1 {eval_results['rca_acc'][0]:.2f}, Avg@5 {eval_results['rca_acc'][3]:.2f} (Macro {eval_results['rca_macro_avg5']:.2f})\n"
-                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | AC@1 {train_eval_results['rca_acc'][0]:.2f}, Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f})"
+                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | Delay: {eval_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | AC@1 {eval_results['rca_acc'][0]:.2f}, Avg@5 {eval_results['rca_acc'][3]:.2f} (Macro {eval_results['rca_macro_avg5']:.2f})\n"
+                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | AC@1 {train_eval_results['rca_acc'][0]:.2f}, Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f})"
                 )
 
             total_samples = sum(metrics["sizes"])
@@ -241,11 +270,13 @@ def run_env(
                     / total_samples
                 )
 
+            _freq_s = _freq_to_seconds(args.input_freq)
             w_train_loss = weighted_avg("train_loss")
             w_val_rec_loss = weighted_avg("val_rec_loss")
             w_val_ad_f1 = weighted_avg("val_ad_f1_score")
             w_val_ad_prec = weighted_avg("val_ad_prec_score")
             w_val_ad_rec = weighted_avg("val_ad_rec_score")
+            w_val_avg_delay = weighted_avg("val_avg_delay")
             w_val_avg_5 = weighted_avg("val_avg_5")
             w_val_macro_avg_5 = weighted_avg("val_macro_avg_5")
 
@@ -253,6 +284,7 @@ def run_env(
             w_train_ad_f1 = weighted_avg("train_ad_f1_score")
             w_train_ad_prec = weighted_avg("train_ad_prec_score")
             w_train_ad_rec = weighted_avg("train_ad_rec_score")
+            w_train_avg_delay = weighted_avg("train_avg_delay")
             w_train_avg_5 = weighted_avg("train_avg_5")
             w_train_macro_avg_5 = weighted_avg("train_macro_avg_5")
 
@@ -262,10 +294,10 @@ def run_env(
                 f"Reconstruction Loss: Train = {w_train_loss:.4f} (Eval {w_train_eval_rec_loss:.4f}) | Val = {w_val_rec_loss:.4f}"
             )
             print(
-                f"Anomaly Detection Val  : F1={w_val_ad_f1:.4f} (Prec={w_val_ad_prec:.4f}, Rec={w_val_ad_rec:.4f})"
+                f"Anomaly Detection Val  : F1={w_val_ad_f1:.4f} (Prec={w_val_ad_prec:.4f}, Rec={w_val_ad_rec:.4f}) | Avg Delay={w_val_avg_delay:.1f} steps ({w_val_avg_delay * _freq_s:.0f}s)"
             )
             print(
-                f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f})"
+                f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f}) | Avg Delay={w_train_avg_delay:.1f} steps ({w_train_avg_delay * _freq_s:.0f}s)"
             )
             print(
                 f"RCA Val  : Avg@5={w_val_avg_5:.4f} (micro)  Macro-Avg@5={w_val_macro_avg_5:.4f}"
@@ -388,6 +420,7 @@ def run_env(
         "test_ad_f1": [],
         "test_ad_prec": [],
         "test_ad_rec": [],
+        "test_avg_delay": [],
         "test_avg_5": [],
         "test_macro_avg_5": [],
         "test_gs_avg_5": [],
@@ -397,9 +430,15 @@ def run_env(
     for client in clients:
         test_results = client.evaluate(
             loader_name="test",
-            baseline_samples=args.baseline_samples,
-            threshold_multiplier=args.threshold_multiplier,
-            consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+            ad_window=args.ad_window,
+            entropy_drop_thresh=args.entropy_drop_thresh,
+            entropy_floor=args.entropy_floor,
+            mean_elev_thresh=args.mean_elev_thresh,
+            mean_floor=args.mean_floor,
+            std_elev_thresh=args.std_elev_thresh,
+            std_floor=args.std_floor,
+            persistence=args.persistence,
+            min_signals_for_anomaly=args.min_signals_for_anomaly,
             rca_lookback=args.rca_lookback,
             pagerank_alpha=args.pagerank_alpha,
             use_pagerank=not args.no_pagerank,
@@ -413,16 +452,20 @@ def run_env(
         test_metrics["test_ad_f1"].append(test_results["ad_f1_score"])
         test_metrics["test_ad_prec"].append(test_results["ad_prec_score"])
         test_metrics["test_ad_rec"].append(test_results["ad_rec_score"])
+        test_metrics["test_avg_delay"].append(test_results["avg_delay_steps"])
         test_metrics["test_avg_5"].append(test_results["rca_acc"][3])
         test_metrics["test_macro_avg_5"].append(test_results["rca_macro_avg5"])
         test_metrics["test_gs_avg_5"].append(test_results["gs_rca_acc"][3])
         test_metrics["test_gs_macro_avg_5"].append(test_results["gs_rca_macro_avg5"])
 
+        _freq_s = _freq_to_seconds(args.input_freq)
+        _tst_delay_s = test_results["avg_delay_steps"] * _freq_s
         print(
             f"  Client {client.id} ({client.name}):\n"
             f"    Test | Recon: {test_results['val_rec_loss']:.4f} | "
             f"AD F1: {test_results['ad_f1_score']:.4f} "
             f"(Prec: {test_results['ad_prec_score']:.4f}, Rec: {test_results['ad_rec_score']:.4f}) | "
+            f"Delay: {test_results['avg_delay_steps']:.1f} steps ({_tst_delay_s:.0f}s) | "
             f"AC@1 {test_results['rca_acc'][0]:.2f}, Avg@5 {test_results['rca_acc'][3]:.2f} (Macro {test_results['rca_macro_avg5']:.2f})"
         )
 
@@ -436,10 +479,12 @@ def run_env(
             / total_test_samples
         )
 
+    _freq_s = _freq_to_seconds(args.input_freq)
     w_test_rec_loss = weighted_avg_test("test_rec_loss")
     w_test_ad_f1 = weighted_avg_test("test_ad_f1")
     w_test_ad_prec = weighted_avg_test("test_ad_prec")
     w_test_ad_rec = weighted_avg_test("test_ad_rec")
+    w_test_avg_delay = weighted_avg_test("test_avg_delay")
     w_test_avg_5 = weighted_avg_test("test_avg_5")
     w_test_macro_avg_5 = weighted_avg_test("test_macro_avg_5")
     w_test_gs_avg_5 = weighted_avg_test("test_gs_avg_5")
@@ -449,7 +494,7 @@ def run_env(
     print(f"TEST Summary | Total Samples: {total_test_samples}")
     print(f"Reconstruction Loss : {w_test_rec_loss:.4f}")
     print(
-        f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f})"
+        f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f}) | Avg Delay={w_test_avg_delay:.1f} steps ({w_test_avg_delay * _freq_s:.0f}s)"
     )
     print(f"RCA Avg@5 (micro)   : {w_test_avg_5:.4f}")
     print(f"RCA Avg@5 (macro)   : {w_test_macro_avg_5:.4f}")
@@ -464,6 +509,7 @@ def run_env(
         f"AD_F1={w_test_ad_f1:.4f}  "
         f"AD_Prec={w_test_ad_prec:.4f}  "
         f"AD_Rec={w_test_ad_rec:.4f}  "
+        f"Avg_Delay={w_test_avg_delay:.2f}steps ({w_test_avg_delay * _freq_s:.0f}s)  "
         f"RCA_Avg5={w_test_avg_5:.4f}  "
         f"RCA_MacroAvg5={w_test_macro_avg_5:.4f}  "
         f"GS_Avg5={w_test_gs_avg_5:.4f}  "
