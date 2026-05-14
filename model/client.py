@@ -292,19 +292,26 @@ class RCAClient:
     def evaluate(
         self,
         loader_name="val",
-        baseline_samples=3,
-        threshold_multiplier=6.0,
-        consecutive_anomaly_steps=1,
+        ad_window=10,
+        entropy_drop_thresh=0.4,
+        entropy_floor=0.5,
+        mean_elev_thresh=2.0,
+        mean_floor=0.5,
+        std_elev_thresh=2.0,
+        std_floor=0.5,
+        persistence=2,
+        min_signals_for_anomaly=3,
         rca_lookback=0,
         pagerank_alpha=0.85,
         use_pagerank=True,
         log_file=None,
         csv_file=None,
-        save_dir=None,  # Directory to save loss maps
+        save_dir=None,
     ):
         """
         Unified Evaluation Method (Per-Sample).
-        Updated to use Robust Z-Score Anomaly Detection and Cumulative RCA.
+        Uses golden-signal anomaly detection: entropy collapse + mean/std elevation
+        per signal; alarm fires when >= min_signals_for_anomaly of 4 signals trigger.
         """
         for m in self.node_models.values():
             m.eval()
@@ -380,26 +387,19 @@ class RCAClient:
                 sample_pred_rc = []
                 sample_anomaly_state = []
                 anomaly_scores = []
+                final_rc_indices = None
 
-                # --- Online Robust Z-Score State ---
-                baseline_losses = []  # Stores first B loss vectors (size N)
+                # --- Signal-based Anomaly Detection State ---
+                _AD_SIGNALS = ["latency", "errors", "traffic", "saturation"]
+                sig_mean_hist = {s: [] for s in _AD_SIGNALS}
+                sig_std_hist = {s: [] for s in _AD_SIGNALS}
+                sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
+                sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
 
-                # We need to know N (number of nodes).
-                # We assume N is constant for the graph.
-                # Initialize running_cum_scores later when we know N.
                 running_cum_scores = None
-
-                # Buffer of (start_idx, scores) kept BEFORE the first alarm.
-                # Once the alarm fires, scores from (alarm_idx - rca_lookback)
-                # onwards are replayed into running_cum_scores.
-                pre_alarm_buffer = []  # list of (start_idx, scores_np)
-                rca_started = False  # True once accumulation has begun
-
-                # State for consecutive anomaly check
-                consecutive_alarms = 0
+                pre_alarm_buffer = []
+                rca_started = False
                 has_alarmed = False
-
-                # num_nodes = len(self.node_registry)
 
                 for start_idx in range(max_start):
                     current_step = start_idx + window_size
@@ -439,16 +439,7 @@ class RCAClient:
 
                     # shape: [N, F]  — identical to the original centralized output
 
-                    # Apply Mask if exists (Zero out Infra nodes for loss tracking if needed,
-                    # but typically we compute stats on all then mask RCA.
-                    # Let's follow: "loss of each node... by summing... recon error".
-                    # We usually mask Infra nodes during aggregation or RCA, but if they are part of the graph they have loss.)
-
-                    # But if we have node_mask (1=Service, 0=Infra), we might want to ignore Infra in metrics?
-                    # The prompt didn't specify masking for the anomaly score calculation itself, just "anomaly score of each node".
-                    # However, usually Infra nodes are excluded from RCA.
-
-                    loss_vector_np = node_loss_raw.detach().cpu().numpy()  # [N]
+                    loss_vector_np = node_loss_raw.detach().cpu().numpy()  # [N, F]
 
                     if running_cum_scores is None:
                         running_cum_scores = np.zeros_like(loss_vector_np)
@@ -457,65 +448,88 @@ class RCAClient:
                     sample_loss_maps.append(loss_vector_np)  # [N, F]
                     sample_preds.append(node_recons.detach().cpu().numpy())
 
-                    # --- 1. Baseline Collection ---
-                    # We use strict relative index for baseline: 0 to B-1
-                    # In this loop `start_idx` goes 0, 1, ...
-                    # So `start_idx` is effectively our time index `t` relative to the start of sliding
-
-                    is_alarm_raw = False
                     is_alarm_confirmed = False
                     loss_val = node_loss_raw.mean().item()
 
                     if t_fault is not None and current_step < t_fault:
                         recon_losses_norm.append(loss_val)
                     sample_losses.append(loss_val)
-                    if start_idx < baseline_samples:
-                        baseline_losses.append(
-                            np.quantile(loss_vector_np.mean(axis=1), 0.95)
-                        )
 
-                        # During baseline, we can't detect using this method yet;
-                        # loss already recorded above — just mark state and continue.
+                    scores = loss_vector_np
+
+                    # --- Compute per-signal mean / std / entropy ---
+                    _fci = self.feature_category_indices or {}
+                    for _sig in _AD_SIGNALS:
+                        _fidx = _fci.get(_sig, [])
+                        if _fidx:
+                            _node_sig_loss = loss_vector_np[:, _fidx].mean(axis=1)  # [N]
+                            _m = float(_node_sig_loss.mean())
+                            _s = float(_node_sig_loss.std())
+                            _dist = _node_sig_loss / (_node_sig_loss.sum() + 1e-10)
+                            _dist = np.clip(_dist, 1e-10, None)
+                            _H = float(-np.sum(_dist * np.log(_dist)))
+                        else:
+                            _m, _s, _H = 0.0, 0.0, 0.0
+                        sig_mean_hist[_sig].append(_m)
+                        sig_std_hist[_sig].append(_s)
+                        sig_entropy_hist[_sig].append(_H)
+
+                    _t = start_idx
+                    if _t < ad_window:
+                        for _sig in _AD_SIGNALS:
+                            sig_raw_flag_hist[_sig].append(0)
                         sample_anomaly_state.append(False)
                         sample_pred_rc.append("init")
                         continue
 
-                    # --- 2. Compute Statistics (One-time at t == B) ---
-                    if start_idx == baseline_samples:
-                        # shape [B, N]
-                        # baseline_arr = np.array(baseline_losses)
-                        # median = np.median(baseline_arr, axis=0) # [N]
-                        # mad = np.median(np.abs(baseline_arr - median), axis=0) # [N]
-                        # robust_std = 1.4826 * np.maximum(mad, 1e-8) # [N]
-                        threshold = np.max(baseline_losses)
+                    # --- Evaluate each signal against its rolling window ---
+                    _active_signals = 0
+                    for _sig in _AD_SIGNALS:
+                        _H_prior = sig_entropy_hist[_sig][_t - ad_window:_t]
+                        _H_cur = sig_entropy_hist[_sig][_t]
+                        _H_max = max(_H_prior)
+                        _flag_H = 0
+                        if _H_max > entropy_floor:
+                            _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
+                            if _d_H > entropy_drop_thresh:
+                                _flag_H = 1
 
-                    # --- 3. Compute Score (t >= B) ---
-                    # delta: [N]
-                    # delta = loss_vector_np - median
-                    # scores = delta / robust_std # [N] Anomaly Score per node
-                    scores = loss_vector_np
-                    # System Score
-                    system_score = np.quantile(loss_vector_np.mean(axis=1), 0.95)
+                        _L_prior = sig_mean_hist[_sig][_t - ad_window:_t]
+                        _L_cur = sig_mean_hist[_sig][_t]
+                        _L_min = min(_L_prior)
+                        _flag_L = 0
+                        if _L_cur > mean_floor:
+                            _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
+                            if _e_L > mean_elev_thresh:
+                                _flag_L = 1
 
-                    is_alarm_raw = system_score > threshold * threshold_multiplier
+                        _S_prior = sig_std_hist[_sig][_t - ad_window:_t]
+                        _S_cur = sig_std_hist[_sig][_t]
+                        _S_min = min(_S_prior)
+                        _flag_S = 0
+                        if _S_cur > std_floor:
+                            _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
+                            if _e_S > std_elev_thresh:
+                                _flag_S = 1
 
-                    # Consecutive Anomaly Check
+                        _raw = _flag_H | _flag_L | _flag_S
+                        sig_raw_flag_hist[_sig].append(_raw)
+
+                        # Persistence: signal only counts if flagged for last `persistence` steps
+                        if all(sig_raw_flag_hist[_sig][-persistence:]):
+                            _active_signals += 1
+
+                    is_alarm_raw = _active_signals >= min_signals_for_anomaly
+
                     if not has_alarmed:
-                        if is_alarm_raw:
-                            consecutive_alarms += 1
-                        else:
-                            consecutive_alarms = 0
-
-                        is_alarm_confirmed = (
-                            consecutive_alarms >= consecutive_anomaly_steps
-                        )
+                        is_alarm_confirmed = is_alarm_raw
                         if is_alarm_confirmed:
                             has_alarmed = True
                     else:
                         is_alarm_confirmed = True
 
                     sample_anomaly_state.append(is_alarm_confirmed)
-                    anomaly_scores.append(system_score)
+                    anomaly_scores.append(float(_active_signals))
 
                     # RCA: Cumulative Score — only accumulate AFTER the first
                     # confirmed anomaly alarm, optionally replaying rca_lookback
@@ -603,15 +617,16 @@ class RCAClient:
                     y_det_true.append(ts_gt)
                     y_det_pred.append(ts_pred)
 
+                    # Capture first alarm step regardless of t_fault (enables negative delays)
+                    if is_alarm_confirmed and detection_time is None:
+                        detection_time = current_step
+
                     if t_fault is not None and current_step >= t_fault:
                         current_sample_fault_steps_gt += 1
 
                         if is_alarm_confirmed:
                             if not detected:
                                 detected = True
-                                detection_time = (
-                                    current_step  # first confirmed alarm >= t_fault
-                                )
 
                             # Check Top-K RCA
                             # top_nodes are the indices in rc_indices
@@ -718,6 +733,10 @@ class RCAClient:
                             "feature_categories": self.feature_category_indices,
                             "node_info": node_info,
                             "feature_names": feature_names,
+                            "signal_mean_history": {s: list(sig_mean_hist[s]) for s in _AD_SIGNALS},
+                            "signal_std_history": {s: list(sig_std_hist[s]) for s in _AD_SIGNALS},
+                            "signal_entropy_history": {s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS},
+                            "signal_raw_flags": {s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS},
                         }
                         node_loss_sequences[fault_type].append(sample_data)
 
@@ -773,7 +792,7 @@ class RCAClient:
                 det_status = "TP" if (detected) else "FN"
                 d_val = (
                     detection_time - t_fault
-                    if (detected and detection_time and t_fault)
+                    if (detected and detection_time is not None and t_fault is not None)
                     else "-"
                 )
 
@@ -852,6 +871,12 @@ class RCAClient:
         gs_glob_5 = np.mean(all_gs5) if all_gs5 else 0.0
         gs_avg = np.mean([gs_glob_1, gs_glob_3, gs_glob_5])
         gs_macro_avg = np.mean(gs_fault_avg5_list) if gs_fault_avg5_list else 0.0
+
+        all_delays = []
+        for f_type, stats in per_fault_stats.items():
+            if f_type != "Normal":
+                all_delays.extend(stats["delays"])
+        avg_delay_steps = float(np.mean(all_delays)) if all_delays else 0.0
 
         # --- Table Generation ---
         fault_rows = []
@@ -1056,6 +1081,7 @@ class RCAClient:
             "ad_f1_score": ad_f1,
             "ad_prec_score": ad_prec,
             "ad_rec_score": ad_rec,
+            "avg_delay_steps": avg_delay_steps,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
             "rca_macro_avg5": rca_macro_avg,
             "gs_rca_acc": [gs_glob_1, gs_glob_3, gs_glob_5, gs_avg],

@@ -53,29 +53,26 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         local_epoch = 1,
     )
 
-    baseline_samples = trial.suggest_int("baseline_samples", 3, 10)
-    
-    # constraint: window_size + normalization_window_size + baseline_samples < 25
-    # constraint: normalization_window_size > window_size
-    # => window_size + (window_size + 1) + baseline_samples <= 24
-    # => 2 * window_size <= 23 - baseline_samples
-    max_window_size = (39 - baseline_samples) // 2
-    window_size = trial.suggest_int("window_size", 3, max_window_size)
-    
+    window_size = trial.suggest_int("window_size", 3, 19)
     min_norm_window = window_size + 1
-    max_norm_window = 40 - window_size - baseline_samples
+    max_norm_window = 40 - window_size
     normalization_window_size = trial.suggest_int("normalization_window_size", min_norm_window, max_norm_window)
 
     params.update(dict(
         # ── data / windowing ─────────────────────────────────────────────
         window_size=window_size,
         normalization_window_size=normalization_window_size,
-        # batch_size=trial.suggest_categorical("batch_size", [1, 2, 4]),
         batch_size=1,
-        # ── evaluation / thresholding ────────────────────────────────────
-        threshold_multiplier=trial.suggest_float("threshold_multiplier", 0.8, 3.0),
-        baseline_samples=baseline_samples,
-        consecutive_anomaly_steps=trial.suggest_int("consecutive_anomaly_steps", 1, 5),
+        # ── signal-based anomaly detection ──────────────────────────────
+        ad_window=trial.suggest_int("ad_window", 5, 20),
+        entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
+        entropy_floor=trial.suggest_float("entropy_floor", 0.1, 1.0),
+        mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
+        mean_floor=trial.suggest_float("mean_floor", 0.1, 1.0),
+        std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
+        std_floor=trial.suggest_float("std_floor", 0.1, 1.0),
+        persistence=trial.suggest_int("persistence", 1, 5),
+        min_signals_for_anomaly=trial.suggest_int("min_signals_for_anomaly", 2, 4),
         rca_lookback=trial.suggest_int("rca_lookback", 0, 5),
         pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
     ))
@@ -240,9 +237,15 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
         try:
             eval_res = client.evaluate(
                 loader_name="val",
-                baseline_samples=args.baseline_samples,
-                threshold_multiplier=args.threshold_multiplier,
-                consecutive_anomaly_steps=args.consecutive_anomaly_steps,
+                ad_window=args.ad_window,
+                entropy_drop_thresh=args.entropy_drop_thresh,
+                entropy_floor=args.entropy_floor,
+                mean_elev_thresh=args.mean_elev_thresh,
+                mean_floor=args.mean_floor,
+                std_elev_thresh=args.std_elev_thresh,
+                std_floor=args.std_floor,
+                persistence=args.persistence,
+                min_signals_for_anomaly=args.min_signals_for_anomaly,
                 rca_lookback=args.rca_lookback,
                 pagerank_alpha=args.pagerank_alpha,
             )
