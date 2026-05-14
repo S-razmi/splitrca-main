@@ -12,7 +12,7 @@ from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 
 
-def process_fedrca(args, parent_dir=None):
+def process_fedrca(args, parent_dir=None, split_seed=None):
     # --- Discover all candidate dataset directories (2 levels deep under processed_dir) ---
     processed_root = Path(args.processed_dir)
     all_dirs = [
@@ -71,7 +71,7 @@ def process_fedrca(args, parent_dir=None):
         dataset = prepare_datasets(
             dataset=dataset_dir,
             batch_size=args.batch_size,
-            seed=args.seed,
+            seed=split_seed,
             train_ratio=args.split_ratio,
             use_logs=args.use_logs,
             use_traces=args.use_traces,
@@ -520,7 +520,7 @@ def repeat_fedrca(args):
         print(f"  REPEAT {i + 1}/{num_repeats}{seed_str}")
         print(f"{'#'*70}")
 
-        out_dir = process_fedrca(args, parent_dir=repeats_root)
+        out_dir = process_fedrca(args, parent_dir=repeats_root, split_seed=base_seed)
         if out_dir is not None:
             repeat_dirs.append(out_dir)
 
@@ -594,7 +594,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-TT"],
+        default=["RE2-SS"],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=10
@@ -635,26 +635,59 @@ if __name__ == "__main__":
 
     parser.add_argument("--from_cache", help="use cached data", type=bool, default=True)
     parser.add_argument(
-        "--baseline_samples", help="Number of baseline samples", type=int, default=3
-    )
-    parser.add_argument(
-        "--threshold_multiplier",
-        help="Temperature for evaluation",
-        type=float,
-        default=1.2,
-    )
-    parser.add_argument(
-        "--consecutive_anomaly_steps",
-        help="Number of consecutive steps to flag anomaly",
+        "--ad_window",
+        help="Rolling history window for signal anomaly detection",
         type=int,
-        default=1,
+        default=10,
+    )
+    parser.add_argument(
+        "--entropy_drop_thresh",
+        help="Entropy collapse threshold",
+        type=float,
+        default=0.4,
+    )
+    parser.add_argument(
+        "--entropy_floor",
+        help="Minimum entropy to consider a drop meaningful",
+        type=float,
+        default=0.5,
+    )
+    parser.add_argument(
+        "--mean_elev_thresh", help="Mean elevation threshold", type=float, default=2.0
+    )
+    parser.add_argument(
+        "--mean_floor",
+        help="Minimum mean to consider elevation meaningful",
+        type=float,
+        default=0.5,
+    )
+    parser.add_argument(
+        "--std_elev_thresh", help="Std expansion threshold", type=float, default=2.0
+    )
+    parser.add_argument(
+        "--std_floor",
+        help="Minimum std to consider expansion meaningful",
+        type=float,
+        default=0.5,
+    )
+    parser.add_argument(
+        "--persistence",
+        help="Consecutive steps a signal must fire before counting",
+        type=int,
+        default=2,
+    )
+    parser.add_argument(
+        "--min_signals_for_anomaly",
+        help="Number of signals (out of 4) that must trigger for a system anomaly",
+        type=int,
+        default=3,
     )
     parser.add_argument(
         "--rca_lookback",
         help="Number of steps before the first detected anomaly"
         "to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
-        default=-10,
+        default=10,
     )
     parser.add_argument(
         "--pagerank_alpha",
