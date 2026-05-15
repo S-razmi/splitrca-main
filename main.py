@@ -41,7 +41,10 @@ def process_fedrca(args, parent_dir=None, split_seed=None):
         out_dir = os.path.join(parent_dir, f"{timestamp}_seed{args.seed}")
     else:
         out_dir = os.path.join(
-            args.outbase, args.data_group_name, ablation_config.name(), f"{timestamp}_seed{args.seed}"
+            args.outbase,
+            args.data_group_name,
+            ablation_config.name(),
+            f"{timestamp}_seed{args.seed}",
         )
     os.makedirs(out_dir, exist_ok=True)
 
@@ -696,7 +699,7 @@ if __name__ == "__main__":
         help="Number of steps before the first detected anomaly"
         "to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
-        default=10,
+        default=0,
     )
     parser.add_argument(
         "--pagerank_alpha",
@@ -714,9 +717,7 @@ if __name__ == "__main__":
     parser.add_argument("--use_floor_removal", type=str2bool, default=None)
     parser.add_argument("--use_confidence_weighting", type=str2bool, default=None)
     parser.add_argument("--use_pagerank", type=str2bool, default=None)
-    parser.add_argument(
-        "--num_probe_channels", type=int, choices=[1, 4], default=None
-    )
+    parser.add_argument("--num_probe_channels", type=int, choices=[1, 4], default=None)
     parser.add_argument(
         "--disabled_signals",
         nargs="*",
