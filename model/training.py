@@ -159,10 +159,6 @@ def run_env(
         # 4. Broadcast Updates
         # -------------------------------
         if args.enable_fl and not args.load_weights:
-            all_round_fingerprints = (
-                {} if getattr(args, "save_pickles", False) else None
-            )
-
             for client in clients:
                 server.sync_to_client(client)
 
@@ -197,6 +193,10 @@ def run_env(
                 "train_gs_avg_5": [],
                 "train_gs_macro_avg_5": [],
             }
+
+            all_round_fingerprints = (
+                {} if getattr(args, "save_pickles", False) else None
+            )
 
             for client in clients:
                 # A. Get Training Loss (from last step of local training)

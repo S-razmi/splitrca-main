@@ -28,7 +28,15 @@ echo "Using Python: $(which python)"
 python -c "import sys; print('Python exec:', sys.executable)"
 python -c "import transformers; print('Transformers version:', __import__('transformers').__version__)"
 
-cd fedrca
+if [[ -f main.py && -f slurm_dataset_config.sh ]]; then
+    REPO_DIR="$PWD"
+elif [[ -d "$HOME/fedrca" ]]; then
+    REPO_DIR="$HOME/fedrca"
+else
+    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+cd "$REPO_DIR"
+mkdir -p slurm_logs
 
 # ── per-dataset hyperparameters ───────────────────────────────────────────────
 source slurm_dataset_config.sh

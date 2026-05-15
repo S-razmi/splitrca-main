@@ -23,7 +23,15 @@ conda activate ml
 
 echo "Using Python: $(which python)"
 
-cd fedrca
+if [[ -f main.py && -f ablation_experiments.py ]]; then
+    REPO_DIR="$PWD"
+elif [[ -d "$HOME/fedrca" ]]; then
+    REPO_DIR="$HOME/fedrca"
+else
+    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+cd "$REPO_DIR"
+mkdir -p slurm_logs ablation_job_configs
 
 source slurm_dataset_config.sh
 

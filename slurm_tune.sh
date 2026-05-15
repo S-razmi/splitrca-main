@@ -22,7 +22,15 @@ conda activate ml
 
 echo "Using Python: $(which python)"
 
-cd fedrca
+if [[ -f main.py && -f tune.py ]]; then
+    REPO_DIR="$PWD"
+elif [[ -d "$HOME/fedrca" ]]; then
+    REPO_DIR="$HOME/fedrca"
+else
+    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+cd "$REPO_DIR"
+mkdir -p slurm_logs
 
 # ── One job per RE2 dataset ───────────────────────────────────────────────────
 DATASETS=("RE2-OB" "RE2-SS" "RE2-TT")
