@@ -44,6 +44,10 @@ class AblationConfig:
 
     @classmethod
     def from_args(cls, args) -> "AblationConfig":
+        cached = getattr(args, "_ablation_config_cache", None)
+        if cached is not None:
+            return cached
+
         cfg = cls()
         config_path = getattr(args, "ablation_config", None)
         if config_path:
@@ -68,6 +72,10 @@ class AblationConfig:
 
         cfg.update(overrides)
         cfg.validate()
+        try:
+            setattr(args, "_ablation_config_cache", cfg)
+        except Exception:
+            pass
         return cfg
 
     def update(self, values: dict[str, Any]) -> None:

@@ -14,6 +14,7 @@ def _read_config(run_dir: Path) -> dict:
 
 
 def summarize(root: Path, output: Path) -> pd.DataFrame:
+    root = root.resolve()
     rows = []
     for csv_path in root.rglob("evaluation_details.csv"):
         run_dir = csv_path.parent
@@ -46,10 +47,14 @@ def summarize(root: Path, output: Path) -> pd.DataFrame:
             if (precision + recall) > 0
             else 0.0
         )
+        try:
+            dataset = run_dir.resolve().relative_to(root).parts[0]
+        except Exception:
+            dataset = ""
         rows.append(
             {
                 "experiment": cfg.get("experiment_name", run_dir.parent.name),
-                "dataset": run_dir.parents[1].name if len(run_dir.parents) > 1 else "",
+                "dataset": dataset,
                 "run_dir": str(run_dir),
                 "AC@1": test["GS@1"].mean(),
                 "AC@3": test["GS@3"].mean(),
@@ -86,4 +91,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

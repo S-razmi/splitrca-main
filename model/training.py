@@ -65,6 +65,7 @@ def run_env(
     log_file = f"{out_dir}/training_log.txt"
     log_csv = f"{out_dir}/training_log.csv"
     eval_csv = f"{out_dir}/evaluation_details.csv"
+    test_summary_csv = f"{out_dir}/test_summary.csv"
     fingerprints_file = f"{out_dir}/fault_fingerprints.pkl"
     csv_file = f"{out_dir}/results.csv"
     report_file = f"{out_dir}/training_report.txt"
@@ -568,4 +569,7 @@ def run_env(
             "communication_cost_bytes": [_estimate_communication_cost(clients, COMMUNICATION_ROUNDS, args)],
         }
     )
-    test_summary_df.to_csv(log_csv, mode="a", header=False, index=False)
+    test_summary_df.to_csv(
+        log_csv, mode="a", header=not os.path.exists(log_csv), index=False
+    )
+    test_summary_df.to_csv(test_summary_csv, index=False)
