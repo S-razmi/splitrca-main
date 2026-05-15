@@ -660,32 +660,76 @@ class RCAClient:
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
                 per_fault_stats[fault_type]["sample_recon"].append(avg_sample_loss)
 
+                # --- Golden-signal RCA (always computed, regardless of save_dir) ---
+                _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
+                ref_graph = (
+                    seq[t_fault]
+                    if t_fault is not None and t_fault < len(seq)
+                    else seq[-1]
+                )
+                rc_list = ref_graph.get("root_cause", [None])
+                root_cause = rc_list[0] if isinstance(rc_list, list) else rc_list
+                try:
+                    processed_labels = seq_labels[window_size:]
+                    _node_anomaly_scores = None
+                    if (
+                        running_cum_scores is not None
+                        and self.feature_category_indices is not None
+                    ):
+                        _node_anomaly_scores = {}
+                        for _ni, _nn in enumerate(node_names):
+                            _node_anomaly_scores[_nn] = {
+                                _cat: (
+                                    float(running_cum_scores[_ni, _idx].mean())
+                                    if _idx
+                                    else None
+                                )
+                                for _cat, _idx in self.feature_category_indices.items()
+                                if _cat in _CATEGORY_WEIGHTS
+                            }
+                    _gs_sample_data = {
+                        "loss_map": np.stack(sample_loss_maps, axis=0),
+                        "run": sample[0].run,
+                        "root_cause": root_cause,
+                        "node_names": node_names,
+                        "fault_type": fault_type,
+                        "labels": processed_labels,
+                        "predicted_rc": sample_pred_rc,
+                        "anomaly_state": sample_anomaly_state,
+                        "anomaly_scores": _node_anomaly_scores,
+                        "feature_categories": self.feature_category_indices,
+                        "node_info": node_info,
+                        "feature_names": feature_names,
+                        "signal_mean_history": {s: list(sig_mean_hist[s]) for s in _AD_SIGNALS},
+                        "signal_std_history": {s: list(sig_std_hist[s]) for s in _AD_SIGNALS},
+                        "signal_entropy_history": {s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS},
+                        "signal_raw_flags": {s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS},
+                    }
+                    gs_result = gs_rank_root_causes(_gs_sample_data)
+                    gs_ranked = gs_result["ranked_nodes"]
+                    _gs_ac1 = 1.0 if root_cause in gs_ranked[:1] else 0.0
+                    _gs_ac3 = 1.0 if root_cause in gs_ranked[:3] else 0.0
+                    _gs_ac5 = 1.0 if root_cause in gs_ranked[:5] else 0.0
+                except Exception:
+                    pass
+                per_fault_stats[fault_type]["gs_ac1"].append(_gs_ac1)
+                per_fault_stats[fault_type]["gs_ac3"].append(_gs_ac3)
+                per_fault_stats[fault_type]["gs_ac5"].append(_gs_ac5)
+
                 # Save loss maps
                 if save_dir:
                     if fault_type not in node_loss_sequences:
                         node_loss_sequences[fault_type] = []
-                    _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
                     try:
-                        ref_graph = (
-                            seq[t_fault]
-                            if t_fault is not None and t_fault < len(seq)
-                            else seq[-1]
-                        )
-                        rc_list = ref_graph.get("root_cause", [None])
-                        root_cause = (
-                            rc_list[0] if isinstance(rc_list, list) else rc_list
-                        )
                         seq_arr = np.stack(sample_loss_maps, axis=0)
                         pred_arr = np.stack(sample_preds, axis=0)
                         input_arr = np.stack(
                             [g.x.detach().cpu().numpy() for g in seq], axis=0
                         )
-                        # Normalized inputs aligned to detection window (seq[window_size:])
                         norm_input_arr = np.stack(
                             [g.x.detach().cpu().numpy() for g in seq[window_size:]],
                             axis=0,
                         )
-                        # Original inputs before normalization (g.x_orig saved by normalize_dataset)
                         orig_input_arr = np.stack(
                             [
                                 (g.x_orig if hasattr(g, "x_orig") else g.x)
@@ -696,62 +740,15 @@ class RCAClient:
                             ],
                             axis=0,
                         )
-                        processed_labels = seq_labels[window_size:]
-
-                        # Per-node per-category anomaly scores at final cumulative state
-                        _node_anomaly_scores = None
-                        if (
-                            running_cum_scores is not None
-                            and self.feature_category_indices is not None
-                        ):
-                            _node_anomaly_scores = {}
-                            for _ni, _nn in enumerate(node_names):
-                                _node_anomaly_scores[_nn] = {
-                                    _cat: (
-                                        float(running_cum_scores[_ni, _idx].mean())
-                                        if _idx
-                                        else None
-                                    )
-                                    for _cat, _idx in self.feature_category_indices.items()
-                                    if _cat in _CATEGORY_WEIGHTS
-                                }
-
                         sample_data = {
-                            "loss_map": seq_arr,
+                            **_gs_sample_data,
                             "predictions": pred_arr,
                             "full_seq_input": input_arr,
                             "normalized_input": norm_input_arr,
                             "original_input": orig_input_arr,
-                            "run": sample[0].run,
-                            "root_cause": root_cause,
-                            "node_names": node_names,
-                            "fault_type": fault_type,
-                            "labels": processed_labels,
-                            "predicted_rc": sample_pred_rc,
-                            "anomaly_state": sample_anomaly_state,
-                            "anomaly_scores": _node_anomaly_scores,
-                            "feature_categories": self.feature_category_indices,
-                            "node_info": node_info,
-                            "feature_names": feature_names,
-                            "signal_mean_history": {s: list(sig_mean_hist[s]) for s in _AD_SIGNALS},
-                            "signal_std_history": {s: list(sig_std_hist[s]) for s in _AD_SIGNALS},
-                            "signal_entropy_history": {s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS},
-                            "signal_raw_flags": {s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS},
+                            "loss_map": seq_arr,
                         }
                         node_loss_sequences[fault_type].append(sample_data)
-
-                        # Golden-signal RCA on this sample
-                        try:
-                            gs_result = gs_rank_root_causes(sample_data)
-                            gs_ranked = gs_result["ranked_nodes"]
-                            _gs_ac1 = 1.0 if root_cause in gs_ranked[:1] else 0.0
-                            _gs_ac3 = 1.0 if root_cause in gs_ranked[:3] else 0.0
-                            _gs_ac5 = 1.0 if root_cause in gs_ranked[:5] else 0.0
-                        except Exception:
-                            _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
-                        per_fault_stats[fault_type]["gs_ac1"].append(_gs_ac1)
-                        per_fault_stats[fault_type]["gs_ac3"].append(_gs_ac3)
-                        per_fault_stats[fault_type]["gs_ac5"].append(_gs_ac5)
                     except Exception as e:
                         print(f"Error stacking for {fault_type}: {e}")
 

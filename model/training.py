@@ -162,6 +162,8 @@ def run_env(
                 "val_avg_delay": [],
                 "val_avg_5": [],
                 "val_macro_avg_5": [],
+                "val_gs_avg_5": [],
+                "val_gs_macro_avg_5": [],
                 "train_eval_rec_loss": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
@@ -169,6 +171,8 @@ def run_env(
                 "train_avg_delay": [],
                 "train_avg_5": [],
                 "train_macro_avg_5": [],
+                "train_gs_avg_5": [],
+                "train_gs_macro_avg_5": [],
             }
 
             all_round_fingerprints = {}
@@ -235,6 +239,8 @@ def run_env(
                 metrics["val_avg_delay"].append(eval_results["avg_delay_steps"])
                 metrics["val_avg_5"].append(eval_results["rca_acc"][3])
                 metrics["val_macro_avg_5"].append(eval_results["rca_macro_avg5"])
+                metrics["val_gs_avg_5"].append(eval_results["gs_rca_acc"][3])
+                metrics["val_gs_macro_avg_5"].append(eval_results["gs_rca_macro_avg5"])
 
                 metrics["train_eval_rec_loss"].append(
                     train_eval_results["val_rec_loss"]
@@ -246,9 +252,9 @@ def run_env(
                 metrics["train_ad_rec_score"].append(train_eval_results["ad_rec_score"])
                 metrics["train_avg_delay"].append(train_eval_results["avg_delay_steps"])
                 metrics["train_avg_5"].append(train_eval_results["rca_acc"][3])
-                metrics["train_macro_avg_5"].append(
-                    train_eval_results["rca_macro_avg5"]
-                )
+                metrics["train_macro_avg_5"].append(train_eval_results["rca_macro_avg5"])
+                metrics["train_gs_avg_5"].append(train_eval_results["gs_rca_acc"][3])
+                metrics["train_gs_macro_avg_5"].append(train_eval_results["gs_rca_macro_avg5"])
 
                 _freq_s = _freq_to_seconds(args.input_freq)
                 _val_delay_s = eval_results["avg_delay_steps"] * _freq_s
@@ -256,8 +262,8 @@ def run_env(
                 print(
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f}\n"
-                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | Delay: {eval_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | AC@1 {eval_results['rca_acc'][0]:.2f}, Avg@5 {eval_results['rca_acc'][3]:.2f} (Macro {eval_results['rca_macro_avg5']:.2f})\n"
-                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | AC@1 {train_eval_results['rca_acc'][0]:.2f}, Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f})"
+                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | Delay: {eval_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | RCA AC@1 {eval_results['rca_acc'][0]:.2f} Avg@5 {eval_results['rca_acc'][3]:.2f} (Macro {eval_results['rca_macro_avg5']:.2f}) | GS AC@1 {eval_results['gs_rca_acc'][0]:.2f} Avg@5 {eval_results['gs_rca_acc'][3]:.2f} (Macro {eval_results['gs_rca_macro_avg5']:.2f})\n"
+                    f"    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f}) | GS AC@1 {train_eval_results['gs_rca_acc'][0]:.2f} Avg@5 {train_eval_results['gs_rca_acc'][3]:.2f} (Macro {train_eval_results['gs_rca_macro_avg5']:.2f})"
                 )
 
             total_samples = sum(metrics["sizes"])
@@ -279,6 +285,8 @@ def run_env(
             w_val_avg_delay = weighted_avg("val_avg_delay")
             w_val_avg_5 = weighted_avg("val_avg_5")
             w_val_macro_avg_5 = weighted_avg("val_macro_avg_5")
+            w_val_gs_avg_5 = weighted_avg("val_gs_avg_5")
+            w_val_gs_macro_avg_5 = weighted_avg("val_gs_macro_avg_5")
 
             w_train_eval_rec_loss = weighted_avg("train_eval_rec_loss")
             w_train_ad_f1 = weighted_avg("train_ad_f1_score")
@@ -287,6 +295,8 @@ def run_env(
             w_train_avg_delay = weighted_avg("train_avg_delay")
             w_train_avg_5 = weighted_avg("train_avg_5")
             w_train_macro_avg_5 = weighted_avg("train_macro_avg_5")
+            w_train_gs_avg_5 = weighted_avg("train_gs_avg_5")
+            w_train_gs_macro_avg_5 = weighted_avg("train_gs_macro_avg_5")
 
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
@@ -300,10 +310,10 @@ def run_env(
                 f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f}) | Avg Delay={w_train_avg_delay:.1f} steps ({w_train_avg_delay * _freq_s:.0f}s)"
             )
             print(
-                f"RCA Val  : Avg@5={w_val_avg_5:.4f} (micro)  Macro-Avg@5={w_val_macro_avg_5:.4f}"
+                f"RCA Val  : Avg@5={w_val_avg_5:.4f} (micro)  Macro-Avg@5={w_val_macro_avg_5:.4f} | GS Avg@5={w_val_gs_avg_5:.4f} (micro)  GS Macro-Avg@5={w_val_gs_macro_avg_5:.4f}"
             )
             print(
-                f"RCA Train: Avg@5={w_train_avg_5:.4f} (micro)  Macro-Avg@5={w_train_macro_avg_5:.4f}"
+                f"RCA Train: Avg@5={w_train_avg_5:.4f} (micro)  Macro-Avg@5={w_train_macro_avg_5:.4f} | GS Avg@5={w_train_gs_avg_5:.4f} (micro)  GS Macro-Avg@5={w_train_gs_macro_avg_5:.4f}"
             )
             print("-" * 75)
 
