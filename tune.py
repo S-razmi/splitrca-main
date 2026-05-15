@@ -36,9 +36,10 @@ warnings.filterwarnings("ignore")
 # Search space
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 def suggest_hyperparams(trial: optuna.Trial) -> dict:
     """Return a dict of hyperparameters sampled by Optuna."""
-    #model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
+    # model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
     # model = trial.suggest_categorical("model", ["xlstm"])
     model = "xlstm"
     params = dict(
@@ -50,32 +51,36 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         # lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
         lr=1e-3,
         # local_epoch=trial.suggest_int("local_epoch", 1, 10),
-        local_epoch = 1,
+        local_epoch=1,
     )
 
     window_size = trial.suggest_int("window_size", 3, 19)
     min_norm_window = window_size + 1
     max_norm_window = 40 - window_size
-    normalization_window_size = trial.suggest_int("normalization_window_size", min_norm_window, max_norm_window)
+    normalization_window_size = trial.suggest_int(
+        "normalization_window_size", min_norm_window, max_norm_window
+    )
 
-    params.update(dict(
-        # ── data / windowing ─────────────────────────────────────────────
-        window_size=window_size,
-        normalization_window_size=normalization_window_size,
-        batch_size=1,
-        # ── signal-based anomaly detection ──────────────────────────────
-        ad_window=trial.suggest_int("ad_window", 5, 20),
-        entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
-        entropy_floor=trial.suggest_float("entropy_floor", 0.1, 1.0),
-        mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
-        mean_floor=trial.suggest_float("mean_floor", 0.1, 1.0),
-        std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
-        std_floor=trial.suggest_float("std_floor", 0.1, 1.0),
-        persistence=trial.suggest_int("persistence", 1, 5),
-        min_signals_for_anomaly=trial.suggest_int("min_signals_for_anomaly", 2, 4),
-        rca_lookback=trial.suggest_int("rca_lookback", 0, 5),
-        pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
-    ))
+    params.update(
+        dict(
+            # ── data / windowing ─────────────────────────────────────────────
+            window_size=window_size,
+            normalization_window_size=normalization_window_size,
+            batch_size=1,
+            # ── signal-based anomaly detection ──────────────────────────────
+            ad_window=trial.suggest_int("ad_window", 5, 20),
+            entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
+            entropy_floor=trial.suggest_float("entropy_floor", 0.1, 1.0),
+            mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
+            mean_floor=trial.suggest_float("mean_floor", 0.1, 1.0),
+            std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
+            std_floor=trial.suggest_float("std_floor", 0.1, 1.0),
+            persistence=trial.suggest_int("persistence", 1, 5),
+            min_signals_for_anomaly=trial.suggest_int("min_signals_for_anomaly", 2, 4),
+            # rca_lookback=trial.suggest_int("rca_lookback", 0, 5),
+            # pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
+        )
+    )
 
     # ── model-specific ────────────────────────────────────────────────────
     if model == "tcn":
@@ -101,7 +106,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             # xlstm_layers=trial.suggest_int("xlstm_layers", 1, 4),
             # xlstm_dropout=trial.suggest_float("xlstm_dropout", 0.0, 0.5),
             xlstm_layers=1,
-            xlstm_dropout=.1,
+            xlstm_dropout=0.1,
         )
     elif model == "transformer":
         params.update(
@@ -117,6 +122,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
 # Objective
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
     """Merge tuned hyper-parameters with the fixed CLI arguments."""
     args = SimpleNamespace(
@@ -124,9 +130,11 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
         seed=cli_args.seed,
         device="cuda" if torch.cuda.is_available() else "cpu",
         data_group=cli_args.data_group,
-        data_group_name="_".join(cli_args.data_group)
-                        if isinstance(cli_args.data_group, list)
-                        else cli_args.data_group,
+        data_group_name=(
+            "_".join(cli_args.data_group)
+            if isinstance(cli_args.data_group, list)
+            else cli_args.data_group
+        ),
         processed_dir=cli_args.processed_dir,
         outbase=cli_args.outbase,
         num_rounds=cli_args.num_rounds,
@@ -146,11 +154,10 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
     return args
 
 
-def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
+def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float, float]:
     """
-    Optuna objective: run FedRCA with the suggested hyper-parameters and
-    return the average of the (weighted) mean val AD-F1 and RCA Avg@5 across all clients and rounds.
-    Higher is better (direction='maximize').
+    Multi-objective: minimise avg detection delay (steps), maximise GS RCA Macro-Avg@5.
+    Returns (avg_delay_steps, gs_macro_avg5).
     """
     hp = suggest_hyperparams(trial)
     args = build_args(hp, cli_args)
@@ -165,8 +172,10 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
     processed_root = Path(args.processed_dir)
     dirs = [
         tb
-        for phase in sorted(processed_root.iterdir()) if phase.is_dir()
-        for tb in sorted(phase.iterdir())          if tb.is_dir()
+        for phase in sorted(processed_root.iterdir())
+        if phase.is_dir()
+        for tb in sorted(phase.iterdir())
+        if tb.is_dir()
     ]
     dirs = [d for d in dirs if d.name in args.data_group]
 
@@ -202,7 +211,9 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                 normalization_window_size=args.normalization_window_size,
             )
         except Exception as exc:
-            print(f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}")
+            print(
+                f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}"
+            )
             continue
 
         if not splited_data:
@@ -224,7 +235,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
             for round_idx in range(1, args.num_rounds + 1):
                 for client in clients:
                     client.local_train(args.local_epoch)
-                
+
                 if args.enable_fl:
                     server.aggregate_weights(clients, weighted=True)
                     for client in clients:
@@ -246,27 +257,30 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> float:
                 std_floor=args.std_floor,
                 persistence=args.persistence,
                 min_signals_for_anomaly=args.min_signals_for_anomaly,
-                rca_lookback=args.rca_lookback,
-                pagerank_alpha=args.pagerank_alpha,
+                # rca_lookback=args.rca_lookback,
+                # pagerank_alpha=args.pagerank_alpha,
             )
-            ad_f1 = eval_res["ad_f1_score"]
-            rca_avg5 = eval_res['rca_macro_avg5']
-            objective_value = (ad_f1 + rca_avg5) / 2.0
+            avg_delay = eval_res["avg_delay_steps"]
+            abs_delay = abs(avg_delay)
+            gs_avg5 = eval_res["gs_rca_macro_avg5"]
 
             print(
                 f"\n[Trial {trial.number}] "
-                f"Weighted Val AD-F1 = {ad_f1:.4f} | "
-                f"Weighted RCA Macro-Avg@5 = {rca_avg5:.4f} | "
-                f"Objective = {objective_value:.4f} | "
+                f"Avg Delay = {avg_delay:.2f} steps (|delay|={abs_delay:.2f}) | "
+                f"GS Macro-Avg@5 = {gs_avg5:.4f} | "
                 f"Params: { {k: v for k, v in hp.items()} }"
             )
-            return objective_value
+            return abs_delay, gs_avg5
         except Exception as exc:
-            print(f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}")
+            print(
+                f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}"
+            )
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # CLI
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -274,34 +288,69 @@ def parse_args():
     )
 
     # ── Optuna settings ───────────────────────────────────────────────────
-    parser.add_argument("--n_trials",   type=int,  default=5,
-                        help="Number of Optuna trials to run.")
-    parser.add_argument("--n_jobs",     type=int,  default=1,
-                        help="Parallel workers (requires --storage for >1).")
-    parser.add_argument("--study_name", type=str,  default="fedrca_tune",
-                        help="Name of the Optuna study.")
-    parser.add_argument("--storage",    type=str,  default=None,
-                        help="Optuna storage URI, e.g. sqlite:///tune.db")
-    parser.add_argument("--timeout",    type=float, default=None,
-                        help="Stop after this many seconds (wall clock).")
+    parser.add_argument(
+        "--n_trials", type=int, default=5, help="Number of Optuna trials to run."
+    )
+    parser.add_argument(
+        "--n_jobs",
+        type=int,
+        default=1,
+        help="Parallel workers (requires --storage for >1).",
+    )
+    parser.add_argument(
+        "--study_name",
+        type=str,
+        default="fedrca_tune",
+        help="Name of the Optuna study.",
+    )
+    parser.add_argument(
+        "--storage",
+        type=str,
+        default=None,
+        help="Optuna storage URI, e.g. sqlite:///tune.db",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="Stop after this many seconds (wall clock).",
+    )
 
     # ── Fixed experiment settings (not tuned) ─────────────────────────────
-    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-SS"],
-                        help="Dataset group(s) to use, e.g. RE2-TT RE3-SS")
+    parser.add_argument(
+        "--data_group",
+        nargs="+",
+        type=str,
+        default=["RE2-SS"],
+        help="Dataset group(s) to use, e.g. RE2-TT RE3-SS",
+    )
     parser.add_argument("--processed_dir", type=str, default="processed_data")
-    parser.add_argument("--outbase",    type=str, default="outputs")
-    parser.add_argument("--seed",       type=int, default=123)
-    parser.add_argument("--num_rounds", type=int, default=1,
-                        help="FL communication rounds (kept fixed during search).")
-    parser.add_argument("--enable_fl",  type=bool, default=False)
-    parser.add_argument("--use_logs",   type=bool, default=True)
+    parser.add_argument("--outbase", type=str, default="outputs")
+    parser.add_argument("--seed", type=int, default=123)
+    parser.add_argument(
+        "--num_rounds",
+        type=int,
+        default=1,
+        help="FL communication rounds (kept fixed during search).",
+    )
+    parser.add_argument("--enable_fl", type=bool, default=False)
+    parser.add_argument("--use_logs", type=bool, default=True)
     parser.add_argument("--use_traces", type=bool, default=True)
-    parser.add_argument("--use_metrics",type=bool, default=True)
+    parser.add_argument("--use_metrics", type=bool, default=True)
     parser.add_argument("--from_cache", type=bool, default=True)
-    parser.add_argument("--input_freq", type=str,  default="15s")
-    parser.add_argument("--split_ratio",type=float, default=0.2)
-    parser.add_argument("--save_weights", action="store_true", help="Save the best weights based on validation F1.")
-    parser.add_argument("--load_weights", type=str, default="", help="Path to weights file to load. If provided, skips training.")
+    parser.add_argument("--input_freq", type=str, default="15s")
+    parser.add_argument("--split_ratio", type=float, default=0.4)
+    parser.add_argument(
+        "--save_weights",
+        action="store_true",
+        help="Save the best weights based on validation F1.",
+    )
+    parser.add_argument(
+        "--load_weights",
+        type=str,
+        default="",
+        help="Path to weights file to load. If provided, skips training.",
+    )
 
     return parser.parse_args()
 
@@ -317,16 +366,28 @@ if __name__ == "__main__":
         opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
         os.makedirs(opt_dir, exist_ok=True)
         db_path = os.path.join(opt_dir, f"{cli_args.study_name}.db")
-        cli_args.storage = f"sqlite:///{db_path}" 
+        cli_args.storage = f"sqlite:///{db_path}"
 
     sampler = RandomSampler(seed=cli_args.seed)
 
+    # If an existing study has a different number of objectives, drop and recreate it.
+    try:
+        existing = optuna.load_study(study_name=cli_args.study_name, storage=cli_args.storage)
+        if len(existing.directions) != 2:
+            print(
+                f"Existing study '{cli_args.study_name}' has {len(existing.directions)} objective(s); "
+                f"dropping it to recreate with 2 objectives."
+            )
+            optuna.delete_study(study_name=cli_args.study_name, storage=cli_args.storage)
+    except Exception:
+        pass  # study doesn't exist yet — create_study will make it
+
     study = optuna.create_study(
         study_name=cli_args.study_name,
-        direction="maximize",   # maximise objective (AD-F1 + RCA Avg@5) / 2.0
+        directions=["minimize", "maximize"],  # minimize |delay|, maximize GS Avg@5
         sampler=sampler,
         storage=cli_args.storage,
-        load_if_exists=True,    # safe to resume
+        load_if_exists=True,
     )
 
     study.optimize(
@@ -334,28 +395,32 @@ if __name__ == "__main__":
         n_trials=cli_args.n_trials,
         n_jobs=cli_args.n_jobs,
         timeout=cli_args.timeout,
-        catch=(Exception,),     # log failures without crashing the study
+        catch=(Exception,),
     )
 
-    # ── Results summary ───────────────────────────────────────────────────
-    best = study.best_trial
+    # ── Results summary (Pareto front) ────────────────────────────────────
+    pareto = study.best_trials
     print("\n" + "=" * 70)
-    print(f"Best trial  : #{best.number}")
-    print(f"Best Objective : {best.value:.4f}")
-    print("Best params :")
-    for k, v in best.params.items():
-        print(f"  {k:35s} = {v}")
+    print(f"Pareto-optimal trials ({len(pareto)} total):")
+    for t in pareto:
+        abs_delay, gs5 = t.values
+        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}")
+        for k, v in t.params.items():
+            print(f"      {k:35s} = {v}")
     print("=" * 70)
 
-    # ── Save best params to a text file ──────────────────────────────────
+    # ── Save Pareto front to a text file ──────────────────────────────────
     opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
     os.makedirs(opt_dir, exist_ok=True)
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write(f"Best trial  : #{best.number}\n")
-        f.write(f"Best Objective : {best.value:.4f}\n\n")
-        f.write("Best hyperparameters:\n")
-        for k, v in best.params.items():
-            f.write(f"  {k} = {v}\n")
-    print(f"\nBest hyperparameters saved to: {results_path}")
+        f.write(f"Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n")
+        f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
+        for t in pareto:
+            abs_delay, gs5 = t.values
+            f.write(f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n")
+            for k, v in t.params.items():
+                f.write(f"  {k} = {v}\n")
+            f.write("\n")
+    print(f"\nPareto front saved to: {results_path}")
