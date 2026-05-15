@@ -762,6 +762,12 @@ if __name__ == "__main__":
         default=True,
     )
     parser.add_argument(
+        "--save_pickles",
+        action="store_true",
+        default=False,
+        help="Save optional diagnostic pickle artifacts such as node loss maps.",
+    )
+    parser.add_argument(
         "--test",
         action="store_true",
         default=True,

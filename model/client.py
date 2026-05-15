@@ -321,9 +321,8 @@ class RCAClient:
         device = self.args.device
         loader = self.dataLoader[loader_name]
         ablation_config = ablation_config or AblationConfig.from_args(self.args)
-
-        # storage for node_loss_map sequences
-        node_loss_sequences = {}
+        save_pickles = bool(getattr(self.args, "save_pickles", False))
+        node_loss_sequences = {} if save_pickles and save_dir else None
 
         # 2. Stats Containers
         per_fault_stats = {}
@@ -712,6 +711,7 @@ class RCAClient:
                 # --- Golden-signal RCA (always computed, regardless of save_dir) ---
                 _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
                 _gs_entropy = 0.0
+                _gs_sample_data = None
                 ref_graph = (
                     seq[t_fault]
                     if t_fault is not None and t_fault < len(seq)
@@ -775,8 +775,7 @@ class RCAClient:
                 )
                 per_fault_stats[fault_type]["gs_entropy"].append(_gs_entropy)
 
-                # Save loss maps
-                if save_dir:
+                if node_loss_sequences is not None and _gs_sample_data is not None:
                     if fault_type not in node_loss_sequences:
                         node_loss_sequences[fault_type] = []
                     try:
@@ -1125,8 +1124,7 @@ class RCAClient:
                     csv_file, mode="a", header=not os.path.exists(csv_file), index=False
                 )
 
-        # --- Save Node Loss Sequences ---
-        if save_dir and node_loss_sequences:
+        if node_loss_sequences:
             import pickle
 
             fname = os.path.join(

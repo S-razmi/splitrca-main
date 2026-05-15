@@ -147,6 +147,7 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
         split_ratio=cli_args.split_ratio,
         repeat=None,
         save_weights=cli_args.save_weights,
+        save_pickles=cli_args.save_pickles,
         load_weights=cli_args.load_weights,
         # ── tuned ──────────────────────────────────────────────────────
         **hp,
@@ -344,6 +345,12 @@ def parse_args():
         "--save_weights",
         action="store_true",
         help="Save the best weights based on validation F1.",
+    )
+    parser.add_argument(
+        "--save_pickles",
+        action="store_true",
+        default=False,
+        help="Save optional diagnostic pickle artifacts.",
     )
     parser.add_argument(
         "--load_weights",

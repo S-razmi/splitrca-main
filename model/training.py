@@ -1,6 +1,5 @@
 import pandas as pd
 import os
-import pickle
 import resource
 import time
 from datetime import datetime
@@ -160,6 +159,10 @@ def run_env(
         # 4. Broadcast Updates
         # -------------------------------
         if args.enable_fl and not args.load_weights:
+            all_round_fingerprints = (
+                {} if getattr(args, "save_pickles", False) else None
+            )
+
             for client in clients:
                 server.sync_to_client(client)
 
@@ -194,8 +197,6 @@ def run_env(
                 "train_gs_avg_5": [],
                 "train_gs_macro_avg_5": [],
             }
-
-            all_round_fingerprints = {}
 
             for client in clients:
                 # A. Get Training Loss (from last step of local training)
@@ -245,10 +246,10 @@ def run_env(
                     save_dir=out_dir,
                 )
 
-                # NEW: Collect fingerprints
-                client_fps = eval_results.get("fingerprints", {})
-                for ftype, fp_tensor in client_fps.items():
-                    all_round_fingerprints[(client.name, ftype)] = fp_tensor
+                if all_round_fingerprints is not None:
+                    client_fps = eval_results.get("fingerprints", {})
+                    for ftype, fp_tensor in client_fps.items():
+                        all_round_fingerprints[(client.name, ftype)] = fp_tensor
 
                 # Collect Data
                 metrics["ids"].append(client.id)
@@ -368,8 +369,9 @@ def run_env(
                 log_csv, mode="a", header=not os.path.exists(log_csv), index=False
             )
 
-            # Save rounded fingerprints
             if all_round_fingerprints:
+                import pickle
+
                 if os.path.exists(fingerprints_file):
                     with open(fingerprints_file, "rb") as f:
                         master_fps = pickle.load(f)
