@@ -289,7 +289,7 @@ def parse_args():
 
     # ── Optuna settings ───────────────────────────────────────────────────
     parser.add_argument(
-        "--n_trials", type=int, default=5, help="Number of Optuna trials to run."
+        "--n_trials", type=int, default=50, help="Number of Optuna trials to run."
     )
     parser.add_argument(
         "--n_jobs",
@@ -372,13 +372,17 @@ if __name__ == "__main__":
 
     # If an existing study has a different number of objectives, drop and recreate it.
     try:
-        existing = optuna.load_study(study_name=cli_args.study_name, storage=cli_args.storage)
+        existing = optuna.load_study(
+            study_name=cli_args.study_name, storage=cli_args.storage
+        )
         if len(existing.directions) != 2:
             print(
                 f"Existing study '{cli_args.study_name}' has {len(existing.directions)} objective(s); "
                 f"dropping it to recreate with 2 objectives."
             )
-            optuna.delete_study(study_name=cli_args.study_name, storage=cli_args.storage)
+            optuna.delete_study(
+                study_name=cli_args.study_name, storage=cli_args.storage
+            )
     except Exception:
         pass  # study doesn't exist yet — create_study will make it
 
@@ -404,7 +408,9 @@ if __name__ == "__main__":
     print(f"Pareto-optimal trials ({len(pareto)} total):")
     for t in pareto:
         abs_delay, gs5 = t.values
-        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}")
+        print(
+            f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}"
+        )
         for k, v in t.params.items():
             print(f"      {k:35s} = {v}")
     print("=" * 70)
@@ -415,11 +421,15 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write(f"Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n")
+        f.write(
+            f"Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n"
+        )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             abs_delay, gs5 = t.values
-            f.write(f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n")
+            f.write(
+                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+            )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")
             f.write("\n")

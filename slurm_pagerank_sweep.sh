@@ -44,18 +44,33 @@ DATASET="${DATASETS[$DATASET_IDX]}"
 PR="${PR_VALUES[$PR_IDX]}"
 OUTBASE="outputs/pagerank_sweep"
 
-BS="${BASELINE_SAMPLES[$DATASET]}"
 WS="${WINDOW_SIZE[$DATASET]}"
 NWS="${NORM_WINDOW_SIZE[$DATASET]}"
+ADW="${AD_WINDOW[$DATASET]}"
+EDT="${ENTROPY_DROP_THRESH[$DATASET]}"
+EF="${ENTROPY_FLOOR[$DATASET]}"
+MET="${MEAN_ELEV_THRESH[$DATASET]}"
+MF="${MEAN_FLOOR[$DATASET]}"
+SET="${STD_ELEV_THRESH[$DATASET]}"
+SF="${STD_FLOOR[$DATASET]}"
+PERSIST="${PERSISTENCE[$DATASET]}"
+MIN_SIG="${MIN_SIGNALS_FOR_ANOMALY[$DATASET]}"
 
 echo "=========================================="
 echo " SLURM array task        : $SLURM_ARRAY_TASK_ID"
 echo " Dataset                 : $DATASET"
 echo " PageRank alpha          : $PR"
-echo " baseline_samples        : $BS"
 echo " window_size             : $WS"
 echo " normalization_window_size: $NWS"
-echo " threshold_multiplier    : $THRESHOLD_MULTIPLIER"
+echo " ad_window               : $ADW"
+echo " entropy_drop_thresh     : $EDT"
+echo " entropy_floor           : $EF"
+echo " mean_elev_thresh        : $MET"
+echo " mean_floor              : $MF"
+echo " std_elev_thresh         : $SET"
+echo " std_floor               : $SF"
+echo " persistence             : $PERSIST"
+echo " min_signals_for_anomaly : $MIN_SIG"
 echo " Output base             : $OUTBASE/${DATASET}_pr${PR}"
 echo "=========================================="
 
@@ -68,9 +83,16 @@ python main.py \
     --device gpu \
     --num_repeats 3 \
     --from_cache True \
-    --baseline_samples "$BS" \
     --window_size "$WS" \
     --normalization_window_size "$NWS" \
-    --threshold_multiplier "$THRESHOLD_MULTIPLIER"
+    --ad_window "$ADW" \
+    --entropy_drop_thresh "$EDT" \
+    --entropy_floor "$EF" \
+    --mean_elev_thresh "$MET" \
+    --mean_floor "$MF" \
+    --std_elev_thresh "$SET" \
+    --std_floor "$SF" \
+    --persistence "$PERSIST" \
+    --min_signals_for_anomaly "$MIN_SIG"
 
 echo "=== Job completed successfully at $(date) ==="

@@ -1,9 +1,13 @@
 import pandas as pd
 import os
 import pickle
+import resource
+import time
 from datetime import datetime
 import torch
 from pathlib import Path
+
+from model.ablation import AblationConfig
 
 
 def _freq_to_seconds(freq_str: str) -> int:
@@ -14,6 +18,18 @@ def _freq_to_seconds(freq_str: str) -> int:
     if s.endswith("s"):
         return int(s[:-1])
     return int(s)
+
+
+def _estimate_communication_cost(clients, rounds: int, args) -> int:
+    """Approximate FL bytes exchanged for model sync/aggregation."""
+    if not getattr(args, "enable_fl", False):
+        return 0
+    total_param_bytes = 0
+    for client in clients:
+        for model in client.node_models.values():
+            total_param_bytes += sum(p.numel() * p.element_size() for p in model.parameters())
+    # One upload and one download per round.
+    return int(total_param_bytes * max(1, rounds) * 2)
 
 
 def run_env(
@@ -37,10 +53,13 @@ def run_env(
     """
 
     # 1. Setup Logging
+    run_start = time.perf_counter()
+    ablation_config = AblationConfig.from_args(args)
     if out_dir is None:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = f"outputs/{args.data_group_name}/{timestamp}_seed{args.seed}"
     os.makedirs(out_dir, exist_ok=True)
+    ablation_config.save(out_dir)
 
     ds_tag = f"[{dataset}] " if dataset else ""
     log_file = f"{out_dir}/training_log.txt"
@@ -197,8 +216,9 @@ def run_env(
                     persistence=args.persistence,
                     min_signals_for_anomaly=args.min_signals_for_anomaly,
                     rca_lookback=args.rca_lookback,
-                    pagerank_alpha=args.pagerank_alpha,
-                    use_pagerank=not args.no_pagerank,
+                    pagerank_alpha=ablation_config.pagerank_alpha,
+                    use_pagerank=ablation_config.use_pagerank,
+                    ablation_config=ablation_config,
                     log_file=log_file,
                     csv_file=eval_csv,
                     save_dir=out_dir,
@@ -216,8 +236,9 @@ def run_env(
                     persistence=args.persistence,
                     min_signals_for_anomaly=args.min_signals_for_anomaly,
                     rca_lookback=args.rca_lookback,
-                    pagerank_alpha=args.pagerank_alpha,
-                    use_pagerank=not args.no_pagerank,
+                    pagerank_alpha=ablation_config.pagerank_alpha,
+                    use_pagerank=ablation_config.use_pagerank,
+                    ablation_config=ablation_config,
                     log_file=log_file,
                     csv_file=eval_csv,
                     save_dir=out_dir,
@@ -450,8 +471,9 @@ def run_env(
             persistence=args.persistence,
             min_signals_for_anomaly=args.min_signals_for_anomaly,
             rca_lookback=args.rca_lookback,
-            pagerank_alpha=args.pagerank_alpha,
-            use_pagerank=not args.no_pagerank,
+            pagerank_alpha=ablation_config.pagerank_alpha,
+            use_pagerank=ablation_config.use_pagerank,
+            ablation_config=ablation_config,
             log_file=log_file,
             csv_file=eval_csv,
             save_dir=out_dir,
@@ -532,6 +554,7 @@ def run_env(
     test_summary_df = pd.DataFrame(
         {
             "round": ["test"],
+            "experiment": [ablation_config.name()],
             "test_rec_loss": [w_test_rec_loss],
             "test_ad_f1": [w_test_ad_f1],
             "test_ad_prec": [w_test_ad_prec],
@@ -540,6 +563,9 @@ def run_env(
             "test_macro_avg5": [w_test_macro_avg_5],
             "test_gs_avg5": [w_test_gs_avg_5],
             "test_gs_macro_avg5": [w_test_gs_macro_avg_5],
+            "runtime_sec": [time.perf_counter() - run_start],
+            "memory_mb": [resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0],
+            "communication_cost_bytes": [_estimate_communication_cost(clients, COMMUNICATION_ROUNDS, args)],
         }
     )
     test_summary_df.to_csv(log_csv, mode="a", header=False, index=False)

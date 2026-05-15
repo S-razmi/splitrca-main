@@ -8,11 +8,13 @@ import torch
 from pathlib import Path
 from datetime import datetime
 from prettytable import PrettyTable
+from model.ablation import AblationConfig, SIGNAL_KEYS, str2bool
 from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 
 
 def process_fedrca(args, parent_dir=None, split_seed=None):
+    ablation_config = AblationConfig.from_args(args)
     # --- Discover all candidate dataset directories (2 levels deep under processed_dir) ---
     processed_root = Path(args.processed_dir)
     all_dirs = [
@@ -39,7 +41,7 @@ def process_fedrca(args, parent_dir=None, split_seed=None):
         out_dir = os.path.join(parent_dir, f"{timestamp}_seed{args.seed}")
     else:
         out_dir = os.path.join(
-            args.outbase, args.data_group_name, f"{timestamp}_seed{args.seed}"
+            args.outbase, args.data_group_name, ablation_config.name(), f"{timestamp}_seed{args.seed}"
         )
     os.makedirs(out_dir, exist_ok=True)
 
@@ -105,6 +107,7 @@ def process_fedrca(args, parent_dir=None, split_seed=None):
 
 _TEST_COLS = [
     "round",
+    "experiment",
     "test_rec_loss",
     "test_ad_f1",
     "test_ad_prec",
@@ -113,6 +116,9 @@ _TEST_COLS = [
     "test_macro_avg5",
     "test_gs_avg5",
     "test_gs_macro_avg5",
+    "runtime_sec",
+    "memory_mb",
+    "communication_cost_bytes",
 ]
 
 
@@ -147,7 +153,7 @@ def _read_training_log(csv_path):
         else pd.DataFrame(columns=_TEST_COLS)
     )
     for col in _TEST_COLS:
-        if col != "round":
+        if col not in {"round", "experiment"}:
             test_df[col] = pd.to_numeric(test_df[col], errors="coerce")
 
     return train_df, test_df
@@ -241,6 +247,7 @@ _EVAL_DETAIL_NUMERIC = [
     "GS@3",
     "GS@5",
     "GS Avg@5",
+    "GS Entropy",
 ]
 
 
@@ -307,7 +314,7 @@ def aggregate_repeat_results(repeat_dirs, repeats_root):
 
     if test_dfs:
         combined_test = pd.concat(test_dfs)
-        numeric_cols = [c for c in _TEST_COLS if c != "round"]
+        numeric_cols = [c for c in _TEST_COLS if c not in {"round", "experiment"}]
         avg_test = combined_test[numeric_cols].mean().to_frame().T
         avg_test.insert(0, "round", "test")
         rows.append(avg_test)
@@ -495,12 +502,14 @@ def repeat_fedrca(args):
     """Run process_fedrca num_repeats times with different seeds, then average results."""
     num_repeats = args.num_repeats
     base_seed = args.seed
+    ablation_config = AblationConfig.from_args(args)
 
     # All repeats live under one shared root folder
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     repeats_root = os.path.join(
         args.outbase,
         args.data_group_name,
+        ablation_config.name(),
         f"{timestamp}_repeats{num_repeats}_seed{base_seed}",
     )
     os.makedirs(repeats_root, exist_ok=True)
@@ -695,6 +704,51 @@ if __name__ == "__main__":
         type=float,
         default=None,
     )
+    parser.add_argument(
+        "--ablation_config",
+        type=str,
+        default=None,
+        help="Path to a JSON file containing ablation switches.",
+    )
+    parser.add_argument("--experiment_name", type=str, default=None)
+    parser.add_argument("--use_floor_removal", type=str2bool, default=None)
+    parser.add_argument("--use_confidence_weighting", type=str2bool, default=None)
+    parser.add_argument("--use_pagerank", type=str2bool, default=None)
+    parser.add_argument(
+        "--num_probe_channels", type=int, choices=[1, 4], default=None
+    )
+    parser.add_argument(
+        "--disabled_signals",
+        nargs="*",
+        choices=SIGNAL_KEYS,
+        default=None,
+        help="Golden signals to exclude from AD and RCA.",
+    )
+    parser.add_argument("--use_entropy_trigger", type=str2bool, default=None)
+    parser.add_argument("--use_std_trigger", type=str2bool, default=None)
+    parser.add_argument("--use_mean_trigger", type=str2bool, default=None)
+    parser.add_argument(
+        "--ad_mode",
+        choices=["geometry", "percentile"],
+        default=None,
+    )
+    parser.add_argument(
+        "--signal_vote_threshold",
+        type=int,
+        default=None,
+        help="Number of enabled golden signals that must fire for a system anomaly.",
+    )
+    parser.add_argument("--signal_vote_window", type=int, default=None)
+    parser.add_argument(
+        "--per_signal_trigger_threshold",
+        type=int,
+        default=None,
+        help="Number of geometry triggers required for a per-signal flag.",
+    )
+    parser.add_argument("--use_persistence", type=str2bool, default=None)
+    parser.add_argument("--use_cusum", type=str2bool, default=None)
+    parser.add_argument("--cusum_drift", type=float, default=None)
+    parser.add_argument("--cusum_threshold", type=float, default=None)
     parser.add_argument(
         "--no_pagerank",
         action="store_true",

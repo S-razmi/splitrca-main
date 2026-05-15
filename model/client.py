@@ -7,6 +7,7 @@ from typing import List
 from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
 
+from model.ablation import AblationConfig
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
 from model.golden_signal_rca import rank_root_causes as gs_rank_root_causes
 
@@ -304,6 +305,8 @@ class RCAClient:
         rca_lookback=0,
         pagerank_alpha=0.85,
         use_pagerank=True,
+        ablation_config=None,
+        percentile_q=95.0,
         log_file=None,
         csv_file=None,
         save_dir=None,
@@ -317,6 +320,7 @@ class RCAClient:
             m.eval()
         device = self.args.device
         loader = self.dataLoader[loader_name]
+        ablation_config = ablation_config or AblationConfig.from_args(self.args)
 
         # storage for node_loss_map sequences
         node_loss_sequences = {}
@@ -362,6 +366,8 @@ class RCAClient:
                         "gs_ac1": [],
                         "gs_ac3": [],
                         "gs_ac5": [],
+                        "gs_avg5": [],
+                        "gs_entropy": [],
                         "sample_recon": [],
                         "count": 0,
                     }
@@ -395,6 +401,8 @@ class RCAClient:
                 sig_std_hist = {s: [] for s in _AD_SIGNALS}
                 sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
                 sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
+                sig_final_flag_hist = {s: [] for s in _AD_SIGNALS}
+                sig_cusum = {s: 0.0 for s in _AD_SIGNALS}
 
                 running_cum_scores = None
                 pre_alarm_buffer = []
@@ -478,6 +486,7 @@ class RCAClient:
                     if _t < ad_window:
                         for _sig in _AD_SIGNALS:
                             sig_raw_flag_hist[_sig].append(0)
+                            sig_final_flag_hist[_sig].append(0)
                         sample_anomaly_state.append(False)
                         sample_pred_rc.append("init")
                         continue
@@ -485,11 +494,16 @@ class RCAClient:
                     # --- Evaluate each signal against its rolling window ---
                     _active_signals = 0
                     for _sig in _AD_SIGNALS:
+                        if not ablation_config.enabled_signals.get(_sig, False):
+                            sig_raw_flag_hist[_sig].append(0)
+                            sig_final_flag_hist[_sig].append(0)
+                            continue
+
                         _H_prior = sig_entropy_hist[_sig][_t - ad_window:_t]
                         _H_cur = sig_entropy_hist[_sig][_t]
                         _H_max = max(_H_prior)
                         _flag_H = 0
-                        if _H_max > entropy_floor:
+                        if ablation_config.use_entropy_trigger and _H_max > entropy_floor:
                             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
                             if _d_H > entropy_drop_thresh:
                                 _flag_H = 1
@@ -498,7 +512,7 @@ class RCAClient:
                         _L_cur = sig_mean_hist[_sig][_t]
                         _L_min = min(_L_prior)
                         _flag_L = 0
-                        if _L_cur > mean_floor:
+                        if ablation_config.use_mean_trigger and _L_cur > mean_floor:
                             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
                             if _e_L > mean_elev_thresh:
                                 _flag_L = 1
@@ -507,19 +521,54 @@ class RCAClient:
                         _S_cur = sig_std_hist[_sig][_t]
                         _S_min = min(_S_prior)
                         _flag_S = 0
-                        if _S_cur > std_floor:
+                        if ablation_config.use_std_trigger and _S_cur > std_floor:
                             _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
                             if _e_S > std_elev_thresh:
                                 _flag_S = 1
 
-                        _raw = _flag_H | _flag_L | _flag_S
+                        if ablation_config.ad_mode == "percentile":
+                            _prior = sig_mean_hist[_sig][_t - ad_window:_t]
+                            _raw = int(_L_cur > np.percentile(_prior, percentile_q))
+                        else:
+                            _raw = int(
+                                (_flag_H + _flag_L + _flag_S)
+                                >= ablation_config.per_signal_trigger_threshold
+                            )
                         sig_raw_flag_hist[_sig].append(_raw)
 
-                        # Persistence: signal only counts if flagged for last `persistence` steps
-                        if all(sig_raw_flag_hist[_sig][-persistence:]):
+                        persistence_fire = (
+                            all(sig_raw_flag_hist[_sig][-persistence:])
+                            if ablation_config.use_persistence
+                            else False
+                        )
+                        if ablation_config.use_cusum:
+                            sig_cusum[_sig] = max(
+                                0.0,
+                                sig_cusum[_sig] + _raw - ablation_config.cusum_drift,
+                            )
+                            cusum_fire = sig_cusum[_sig] > ablation_config.cusum_threshold
+                        else:
+                            cusum_fire = False
+
+                        if not ablation_config.use_persistence and not ablation_config.use_cusum:
+                            final_signal_flag = bool(_raw)
+                        else:
+                            final_signal_flag = persistence_fire or cusum_fire
+                        sig_final_flag_hist[_sig].append(int(final_signal_flag))
+
+                        if final_signal_flag:
                             _active_signals += 1
 
-                    is_alarm_raw = _active_signals >= min_signals_for_anomaly
+                    _vote_window = ablation_config.signal_vote_window
+                    _active_signals_windowed = sum(
+                        any(sig_final_flag_hist[_sig][-_vote_window:])
+                        for _sig in _AD_SIGNALS
+                        if ablation_config.enabled_signals.get(_sig, False)
+                    )
+                    is_alarm_raw = (
+                        _active_signals_windowed
+                        >= ablation_config.signal_vote_threshold
+                    )
 
                     if not has_alarmed:
                         is_alarm_confirmed = is_alarm_raw
@@ -662,6 +711,7 @@ class RCAClient:
 
                 # --- Golden-signal RCA (always computed, regardless of save_dir) ---
                 _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
+                _gs_entropy = 0.0
                 ref_graph = (
                     seq[t_fault]
                     if t_fault is not None and t_fault < len(seq)
@@ -690,6 +740,8 @@ class RCAClient:
                     _gs_sample_data = {
                         "loss_map": np.stack(sample_loss_maps, axis=0),
                         "run": sample[0].run,
+                        "dataset": self.name,
+                        "client": self.name,
                         "root_cause": root_cause,
                         "node_names": node_names,
                         "fault_type": fault_type,
@@ -704,17 +756,24 @@ class RCAClient:
                         "signal_std_history": {s: list(sig_std_hist[s]) for s in _AD_SIGNALS},
                         "signal_entropy_history": {s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS},
                         "signal_raw_flags": {s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS},
+                        "signal_final_flags": {s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS},
                     }
-                    gs_result = gs_rank_root_causes(_gs_sample_data)
+                    gs_result = gs_rank_root_causes(_gs_sample_data, ablation_config)
                     gs_ranked = gs_result["ranked_nodes"]
                     _gs_ac1 = 1.0 if root_cause in gs_ranked[:1] else 0.0
                     _gs_ac3 = 1.0 if root_cause in gs_ranked[:3] else 0.0
                     _gs_ac5 = 1.0 if root_cause in gs_ranked[:5] else 0.0
+                    _gs_entropy = float(np.mean(list(gs_result["entropy"].values())))
                 except Exception:
+                    _gs_entropy = 0.0
                     pass
                 per_fault_stats[fault_type]["gs_ac1"].append(_gs_ac1)
                 per_fault_stats[fault_type]["gs_ac3"].append(_gs_ac3)
                 per_fault_stats[fault_type]["gs_ac5"].append(_gs_ac5)
+                per_fault_stats[fault_type]["gs_avg5"].append(
+                    np.mean([_gs_ac1, _gs_ac3, _gs_ac5])
+                )
+                per_fault_stats[fault_type]["gs_entropy"].append(_gs_entropy)
 
                 # Save loss maps
                 if save_dir:
@@ -928,6 +987,7 @@ class RCAClient:
                 gs3 = np.mean(stats["gs_ac3"]) if stats["gs_ac3"] else 0.0
                 gs5 = np.mean(stats["gs_ac5"]) if stats["gs_ac5"] else 0.0
                 gs_avg5 = np.mean([gs1, gs3, gs5])
+                gs_entropy = np.mean(stats["gs_entropy"]) if stats["gs_entropy"] else 0.0
 
                 fault_rows.append(
                     [
@@ -949,6 +1009,7 @@ class RCAClient:
                         f"{gs3:.2f}",
                         f"{gs5:.2f}",
                         f"{gs_avg5:.2f}",
+                        f"{gs_entropy:.4f}",
                     ]
                 )
 
@@ -1000,6 +1061,7 @@ class RCAClient:
                         "GS@3",
                         "GS@5",
                         "GS Avg@5",
+                        "GS Entropy",
                     ]
                     for r in fault_rows:
                         t.add_row(r)
@@ -1025,36 +1087,39 @@ class RCAClient:
         # --- Writing to CSV ---
         if csv_file:
             # Append detailed per-fault rows to the csv if provided
+            colnames = [
+                "Client",
+                "Phase",
+                "Fault Type",
+                "Train #",
+                "Train Loss",
+                "Samples",
+                "TP/Total",
+                "FN/Total",
+                "FP/Total",
+                "TN/Total",
+                "Avg Delay",
+                "Recon Loss",
+                "AC@1",
+                "AC@3",
+                "AC@5",
+                "Avg@5",
+                "GS@1",
+                "GS@3",
+                "GS@5",
+                "GS Avg@5",
+                "GS Entropy",
+            ]
             all_eval_rows = []
             for r in fault_rows:
                 all_eval_rows.append([self.name, loader_name] + r)
             for r in normal_rows:
-                # Normal rows have fewer columns, pad with "N/A"
-                all_eval_rows.append([self.name, loader_name] + r + ["N/A"] * 5)
+                # Normal rows have fewer columns, pad the metric columns not defined for normal samples.
+                all_eval_rows.append(
+                    [self.name, loader_name] + r + ["N/A"] * (len(colnames) - 2 - len(r))
+                )
 
             if all_eval_rows:
-                colnames = [
-                    "Client",
-                    "Phase",
-                    "Fault Type",
-                    "Train #",
-                    "Train Loss",
-                    "Samples",
-                    "TP/Total",
-                    "FN/Total",
-                    "FP/Total",
-                    "TN/Total",
-                    "Avg Delay",
-                    "Recon Loss",
-                    "AC@1",
-                    "AC@3",
-                    "AC@5",
-                    "Avg@5",
-                    "GS@1",
-                    "GS@3",
-                    "GS@5",
-                    "GS Avg@5",
-                ]
                 df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
                 df_eval.to_csv(
                     csv_file, mode="a", header=not os.path.exists(csv_file), index=False
