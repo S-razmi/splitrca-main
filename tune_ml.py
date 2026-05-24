@@ -1,0 +1,466 @@
+"""
+tune_ml.py – Tune ML model parameters for FedRCA using Optuna (RandomSampler).
+
+Only architecture / optimisation parameters are searched:
+    model, hidden, lr, local_epoch, and model-specific hyper-parameters.
+
+Signal-detection / windowing parameters (ad_window, entropy thresholds, etc.)
+are treated as *fixed* and are read from a best_hyperparams.txt produced by a
+previous tune_algo.py (or the legacy tune.py) run.  The path is set with
+--algo_params_file.  If multiple Pareto-front trials exist in that file the
+one with the highest GS Avg@5 is used.
+
+Output
+------
+After the search the best Pareto-front trial is written to:
+    <outbase>/<study_name>/best_ml_params.json
+
+This JSON file is later consumed by tune_algo.py.
+
+Usage examples
+--------------
+# 30 trials, RE2-SS dataset, algo params from previous run
+python tune_ml.py --n_trials 30 --data_group RE2-SS
+
+# Override the algo-params source
+python tune_ml.py --n_trials 30 --data_group RE2-OB \\
+    --algo_params_file outputs/fedrca_tune_OB/best_hyperparams.txt
+
+# Resume / parallel
+python tune_ml.py --n_trials 50 --data_group RE2-TT \\
+    --storage sqlite:///tune_ml.db --study_name fedrca_tune_ml --n_jobs 4
+"""
+
+import argparse
+import json
+import os
+import random
+import re
+import warnings
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+import optuna
+from optuna.samplers import RandomSampler
+
+from model.setup import prepare_datasets, setup_devices
+
+warnings.filterwarnings("ignore")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Algorithm-params loader  (reads best_hyperparams.txt)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_ALGO_PARAMS = {
+    "window_size", "normalization_window_size",
+    "ad_window", "entropy_drop_thresh", "entropy_floor",
+    "mean_elev_thresh", "mean_floor",
+    "std_elev_thresh", "std_floor",
+    "persistence", "min_signals_for_anomaly",
+}
+
+
+def _infer_algo_params_file(data_group: list[str] | str, outbase: str) -> str | None:
+    """Derive a default algo-params path from the dataset name.
+
+    RE2-OB  →  <outbase>/fedrca_tune_OB/best_hyperparams.txt
+    RE2-SS  →  <outbase>/fedrca_tune_SS/best_hyperparams.txt
+    RE2-TT  →  <outbase>/fedrca_tune_TT/best_hyperparams.txt
+    """
+    key = data_group[0] if isinstance(data_group, list) else data_group
+    suffix = key.split("-")[-1]          # e.g. "OB", "SS", "TT"
+    candidate = os.path.join(outbase, f"fedrca_tune_{suffix}", "best_hyperparams.txt")
+    return candidate if Path(candidate).exists() else None
+
+
+def load_best_algo_params(filepath: str) -> dict:
+    """Parse best_hyperparams.txt and return the best trial's algo params.
+
+    Selects the Pareto trial with the highest GS Avg@5 score.
+    Only keys that belong to *algorithm* parameters are returned.
+    """
+    text = Path(filepath).read_text()
+    lines = text.splitlines()
+
+    trials: list[dict] = []
+    current: dict | None = None
+
+    for line in lines:
+        # Header line:  "Trial #N | |Delay|=X.XX steps | GS Avg@5=Y.YYYY"
+        m = re.match(r"Trial #\d+\s*\|.*\|Delay\|=([0-9.]+).*GS Avg@5=([0-9.]+)", line)
+        if m:
+            current = {"_delay": float(m.group(1)), "_gs": float(m.group(2))}
+            trials.append(current)
+            continue
+
+        if current is not None:
+            # Param line:  "  param_name = value"
+            m2 = re.match(r"\s+([\w_]+)\s*=\s*(\S+)", line)
+            if m2:
+                k, raw = m2.group(1), m2.group(2)
+                try:
+                    current[k] = int(raw)
+                except ValueError:
+                    current[k] = float(raw)
+
+    if not trials:
+        return {}
+
+    best = max(trials, key=lambda t: t["_gs"])
+    # Keep only recognised algo params
+    return {k: v for k, v in best.items() if k in _ALGO_PARAMS}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ML search space
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def suggest_ml_hyperparams(trial: optuna.Trial) -> dict:
+    """Sample ML model / optimisation hyperparameters.
+
+    Signal-detection parameters are NOT part of this search space.
+    """
+    model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
+
+    params = dict(
+        model=model,
+        hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64]),
+        lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
+        local_epoch=trial.suggest_int("local_epoch", 1, 10),
+        batch_size=1,
+    )
+
+    if model == "tcn":
+        params.update(
+            tcn_levels=trial.suggest_int("tcn_levels", 1, 5),
+            tcn_kernel=trial.suggest_categorical("tcn_kernel", [2, 3, 5, 7]),
+            tcn_dropout=trial.suggest_float("tcn_dropout", 0.0, 0.5),
+            gru_layers=1,
+            gru_dropout=0.0,
+        )
+    elif model == "gru":
+        params.update(
+            gru_layers=trial.suggest_int("gru_layers", 1, 4),
+            gru_dropout=trial.suggest_float("gru_dropout", 0.0, 0.5),
+            tcn_levels=3,
+            tcn_kernel=3,
+            tcn_dropout=0.1,
+        )
+    elif model == "xlstm":
+        params.update(
+            xlstm_layers=trial.suggest_int("xlstm_layers", 1, 4),
+            xlstm_dropout=trial.suggest_float("xlstm_dropout", 0.0, 0.5),
+        )
+    elif model == "transformer":
+        params.update(
+            transformer_layers=trial.suggest_int("transformer_layers", 1, 4),
+            transformer_nhead=trial.suggest_categorical("transformer_nhead", [2, 4, 8]),
+            transformer_dropout=trial.suggest_float("transformer_dropout", 0.0, 0.5),
+        )
+
+    return params
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Build args
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def build_args(
+    ml_hp: dict,
+    algo_params: dict,
+    cli_args: argparse.Namespace,
+) -> SimpleNamespace:
+    """Merge tuned ML params + fixed algo params + CLI settings into a namespace."""
+    return SimpleNamespace(
+        # ── CLI fixed ─────────────────────────────────────────────────────
+        seed=cli_args.seed,
+        device="cuda" if torch.cuda.is_available() else "cpu",
+        data_group=cli_args.data_group,
+        data_group_name=(
+            "_".join(cli_args.data_group)
+            if isinstance(cli_args.data_group, list)
+            else cli_args.data_group
+        ),
+        processed_dir=cli_args.processed_dir,
+        outbase=cli_args.outbase,
+        num_rounds=cli_args.num_rounds,
+        enable_fl=cli_args.enable_fl,
+        use_logs=cli_args.use_logs,
+        use_traces=cli_args.use_traces,
+        use_metrics=cli_args.use_metrics,
+        from_cache=cli_args.from_cache,
+        input_freq=cli_args.input_freq,
+        split_ratio=cli_args.split_ratio,
+        repeat=None,
+        save_weights=cli_args.save_weights,
+        save_pickles=cli_args.save_pickles,
+        load_weights=cli_args.load_weights,
+        # ── algorithm params (fixed, from best_hyperparams.txt) ──────────
+        **algo_params,
+        # ── tuned ML params (may override algo_params keys if any clash) ─
+        **ml_hp,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Objective
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def objective(
+    trial: optuna.Trial,
+    cli_args: argparse.Namespace,
+    algo_params: dict,
+) -> tuple[float, float]:
+    """Minimise |avg_delay|, maximise GS RCA Macro-Avg@5."""
+    ml_hp = suggest_ml_hyperparams(trial)
+    args = build_args(ml_hp, algo_params, cli_args)
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(args.seed)
+
+    processed_root = Path(args.processed_dir)
+    dirs = [
+        tb
+        for phase in sorted(processed_root.iterdir())
+        if phase.is_dir()
+        for tb in sorted(phase.iterdir())
+        if tb.is_dir()
+    ]
+    dirs = [d for d in dirs if d.name in args.data_group]
+
+    if not dirs:
+        raise optuna.exceptions.TrialPruned(
+            f"No datasets found matching {args.data_group}"
+        )
+
+    exclude_features = [
+        "trace-in-edge-cv",
+        "trace-out-edge-reqcount",
+        "trace-in-edge-reqcount",
+        "trace-in-edge-p95",
+        "trace-cp-ratio",
+        "trace-out-edge-cv",
+        "trace-cp-contribution",
+        "trace-out-edge-p95",
+    ]
+
+    for dataset_dir in dirs:
+        try:
+            splited_data = prepare_datasets(
+                dataset=dataset_dir,
+                batch_size=args.batch_size,
+                seed=args.seed,
+                train_ratio=args.split_ratio,
+                use_logs=args.use_logs,
+                use_traces=args.use_traces,
+                use_metrics=args.use_metrics,
+                from_cache=args.from_cache,
+                input_freq=args.input_freq,
+                exclude_features=exclude_features,
+                normalization_window_size=args.normalization_window_size,
+            )
+        except Exception as exc:
+            print(f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}")
+            continue
+
+        if not splited_data:
+            continue
+
+        try:
+            clients, server, _ = setup_devices(splited_data, args)
+        except Exception as exc:
+            print(f"[Trial {trial.number}] setup_devices failed: {exc}")
+            continue
+
+        try:
+            if args.enable_fl:
+                for client in clients:
+                    server.sync_to_client(client)
+
+            for _ in range(1, args.num_rounds + 1):
+                for client in clients:
+                    client.local_train(args.local_epoch)
+                if args.enable_fl:
+                    server.aggregate_weights(clients, weighted=True)
+                    for client in clients:
+                        server.sync_to_client(client)
+        except Exception as exc:
+            print(f"[Trial {trial.number}] Training failed: {exc}")
+            continue
+
+        try:
+            eval_res = client.evaluate(
+                loader_name="val",
+                ad_window=args.ad_window,
+                entropy_drop_thresh=args.entropy_drop_thresh,
+                entropy_floor=args.entropy_floor,
+                mean_elev_thresh=args.mean_elev_thresh,
+                mean_floor=args.mean_floor,
+                std_elev_thresh=args.std_elev_thresh,
+                std_floor=args.std_floor,
+                persistence=args.persistence,
+                min_signals_for_anomaly=args.min_signals_for_anomaly,
+            )
+            avg_delay = eval_res["avg_delay_steps"]
+            abs_delay = abs(avg_delay)
+            gs_avg5 = eval_res["gs_rca_macro_avg5"]
+
+            print(
+                f"\n[Trial {trial.number}] "
+                f"|Delay|={abs_delay:.2f} | GS Avg@5={gs_avg5:.4f} | "
+                f"ML params: { {k: v for k, v in ml_hp.items()} }"
+            )
+            return abs_delay, gs_avg5
+        except Exception as exc:
+            print(f"[Trial {trial.number}] Evaluation failed: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLI
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Optuna ML-parameter tuning for FedRCA (algo params fixed from file)"
+    )
+
+    # ── Optuna ────────────────────────────────────────────────────────────
+    parser.add_argument("--n_trials", type=int, default=50)
+    parser.add_argument("--n_jobs", type=int, default=1)
+    parser.add_argument("--study_name", type=str, default="fedrca_tune_ml")
+    parser.add_argument("--storage", type=str, default=None)
+    parser.add_argument("--timeout", type=float, default=None)
+
+    # ── Algo-params source ────────────────────────────────────────────────
+    parser.add_argument(
+        "--algo_params_file",
+        type=str,
+        default=None,
+        help=(
+            "Path to best_hyperparams.txt produced by tune_algo.py. "
+            "Defaults to outputs/fedrca_tune_{DATASET_SUFFIX}/best_hyperparams.txt."
+        ),
+    )
+
+    # ── Dataset / experiment ──────────────────────────────────────────────
+    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-SS"])
+    parser.add_argument("--processed_dir", type=str, default="processed_data")
+    parser.add_argument("--outbase", type=str, default="outputs")
+    parser.add_argument("--seed", type=int, default=123)
+    parser.add_argument("--num_rounds", type=int, default=1)
+    parser.add_argument("--enable_fl", type=bool, default=False)
+    parser.add_argument("--use_logs", type=bool, default=True)
+    parser.add_argument("--use_traces", type=bool, default=True)
+    parser.add_argument("--use_metrics", type=bool, default=True)
+    parser.add_argument("--from_cache", type=bool, default=True)
+    parser.add_argument("--input_freq", type=str, default="15s")
+    parser.add_argument("--split_ratio", type=float, default=0.4)
+    parser.add_argument("--save_weights", action="store_true")
+    parser.add_argument("--save_pickles", action="store_true", default=False)
+    parser.add_argument("--load_weights", type=str, default="")
+
+    return parser.parse_args()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Entry point
+# ─────────────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    cli_args = parse_args()
+
+    # ── Resolve algo params ───────────────────────────────────────────────
+    algo_file = cli_args.algo_params_file or _infer_algo_params_file(
+        cli_args.data_group, cli_args.outbase
+    )
+
+    if algo_file and Path(algo_file).exists():
+        algo_params = load_best_algo_params(algo_file)
+        print(f"[tune_ml] Loaded algo params from: {algo_file}")
+        for k, v in algo_params.items():
+            print(f"  {k} = {v}")
+    else:
+        raise FileNotFoundError(
+            f"Algorithm params file not found: {algo_file!r}. "
+            "Run tune_algo.py first, or pass --algo_params_file explicitly."
+        )
+
+    # ── Optuna storage ────────────────────────────────────────────────────
+    if cli_args.storage is None:
+        opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
+        os.makedirs(opt_dir, exist_ok=True)
+        cli_args.storage = f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
+
+    sampler = RandomSampler(seed=cli_args.seed)
+
+    try:
+        existing = optuna.load_study(
+            study_name=cli_args.study_name, storage=cli_args.storage
+        )
+        if len(existing.directions) != 2:
+            print(f"Dropping existing study '{cli_args.study_name}' (wrong # objectives).")
+            optuna.delete_study(study_name=cli_args.study_name, storage=cli_args.storage)
+    except Exception:
+        pass
+
+    study = optuna.create_study(
+        study_name=cli_args.study_name,
+        directions=["minimize", "maximize"],
+        sampler=sampler,
+        storage=cli_args.storage,
+        load_if_exists=True,
+    )
+
+    study.optimize(
+        lambda trial: objective(trial, cli_args, algo_params),
+        n_trials=cli_args.n_trials,
+        n_jobs=cli_args.n_jobs,
+        timeout=cli_args.timeout,
+        catch=(Exception,),
+    )
+
+    # ── Results summary ───────────────────────────────────────────────────
+    pareto = study.best_trials
+    print("\n" + "=" * 70)
+    print(f"Pareto-optimal ML trials ({len(pareto)} total):")
+    for t in pareto:
+        abs_delay, gs5 = t.values
+        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} | GS Avg@5={gs5:.4f}")
+        for k, v in t.params.items():
+            print(f"      {k:35s} = {v}")
+    print("=" * 70)
+
+    # ── Save Pareto front text summary ────────────────────────────────────
+    opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
+    os.makedirs(opt_dir, exist_ok=True)
+
+    summary_path = os.path.join(opt_dir, "best_ml_params.txt")
+    with open(summary_path, "w") as f:
+        f.write(f"Study : {cli_args.study_name}\n")
+        f.write("Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n")
+        f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
+        for t in pareto:
+            abs_delay, gs5 = t.values
+            f.write(f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n")
+            for k, v in t.params.items():
+                f.write(f"  {k} = {v}\n")
+            f.write("\n")
+    print(f"Summary saved to: {summary_path}")
+
+    # ── Save best ML params as JSON (for use by tune_algo.py) ────────────
+    if pareto:
+        best_trial = max(pareto, key=lambda t: t.values[1])   # highest GS Avg@5
+        json_path = os.path.join(opt_dir, "best_ml_params.json")
+        with open(json_path, "w") as f:
+            json.dump(best_trial.params, f, indent=2)
+        print(f"Best ML params (Trial #{best_trial.number}) saved to: {json_path}")
