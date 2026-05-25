@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH --partition=IFIall
+#SBATCH --partition=IFIgpu
 #SBATCH --job-name=fedrca_tune_ml
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
@@ -9,7 +9,7 @@
 #SBATCH --error=slurm_logs/tune_ml.%N.%A_%a.err
 #SBATCH --time=0-72:00:00
 #SBATCH --cpus-per-task=50
-#SBATCH --mem=128G
+#SBATCH --mem=64G
 
 echo "=== SLURM tune_ml job started on $(hostname) at $(date) ==="
 mkdir -p slurm_logs
@@ -49,7 +49,7 @@ echo " Dataset          : $DATASET"
 echo " Study name       : $STUDY_NAME"
 echo " Storage          : sqlite:///$DB_PATH"
 echo " Algo params file : $ALGO_PARAMS_FILE"
-echo " Workers          : 50"
+echo " Workers          : 4"
 echo "=========================================="
 
 python tune_ml.py \
@@ -58,8 +58,8 @@ python tune_ml.py \
     --storage "sqlite:///$DB_PATH" \
     --algo_params_file "$ALGO_PARAMS_FILE" \
     --n_trials 300 \
-    --n_jobs 50 \
-    --num_rounds 1 \
+    --n_jobs 4 \
+    --num_rounds 5 \
     --seed 123 \
     --from_cache True
 
