@@ -145,8 +145,13 @@ from rca_eval.utility import (
     load_json,
 )
 
+try:
+    from rca_eval.utility import is_py310 as _is_py310
+except ImportError:
+    def _is_py310(): return False  # noqa: E731
 
-if is_py312():
+
+if is_py312() or _is_py310():
     from rca_eval.e2e import (
         baro,
         causalrca,
@@ -181,7 +186,7 @@ if is_py312():
 elif is_py38():
     from rca_eval.e2e import dummy, e_diagnosis, ht, rcd, mmrcd
 else:
-    print("Please use Python 3.8 or 3.12")
+    print("Please use Python 3.8, 3.10, or 3.12")
     exit(1)
 
 try:
@@ -191,6 +196,42 @@ try:
     from rca_eval.e2e.causalrca import causalrca
 except ImportError:
     pass
+
+
+def _ad_from_ground_truth(inject_time):
+    """For methods that have no built-in anomaly detection, treat the ground-truth
+    inject_time as the detection time (zero-delay oracle).  This allows every
+    method to produce the same unified output schema as baro / pdiagnose."""
+    return {
+        "ad_detected": True,
+        "ad_detected_time": float(inject_time),
+        "ad_detected_steps": 0,
+        "_ad_source": "ground_truth",
+    }
+
+
+# ── Multiprocessing worker initialiser ────────────────────────────────────────
+# On Linux, multiprocessing uses fork so globals are inherited from the parent
+# process at fork time.  The initialiser is still needed to guarantee that
+# args / result_path / _logger are set correctly in each worker even if the
+# pool is created before those globals exist in the parent scope.
+def _init_worker(_args, _result_path, _log_path):
+    """Set per-worker globals so that process() works inside Pool workers."""
+    global args, result_path, _logger
+    args = _args
+    result_path = _result_path
+    # Give each worker its own logger that appends to the shared log file.
+    _wlogger = logging.getLogger(f"rcaeval.worker.{os.getpid()}")
+    if not _wlogger.handlers:
+        _wlogger.setLevel(logging.DEBUG)
+        fmt = logging.Formatter(
+            "%(asctime)s  %(levelname)-7s  %(message)s", datefmt="%H:%M:%S"
+        )
+        fh = logging.FileHandler(_log_path, mode="a", encoding="utf-8")
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(fmt)
+        _wlogger.addHandler(fh)
+    _logger = _wlogger
 
 
 def parse_args():
@@ -264,7 +305,11 @@ def parse_args():
     parser.add_argument(
         "--test",
         action="store_true",
-        help="Perform smoke test on certain methods without fully run on all data",
+        help=(
+            "Smoke-test mode: run on the first 2 samples only.  Works for all methods "
+            "and verifies the full pipeline (data loading → RCA → AD metrics → saving) "
+            "without waiting for a complete evaluation."
+        ),
     )
     parser.add_argument(
         "--split",
@@ -296,6 +341,12 @@ def parse_args():
         type=int,
         default=1,
         help="Number of times to repeat the experiment with different seeds (seed, seed+1, …).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of parallel worker processes for sample evaluation (default: 1 = sequential).",
     )
     args = parser.parse_args()
 
@@ -345,8 +396,9 @@ def _avg_at_5(ranks, gt):
     return float(np.mean([_acc_at_k(ranks, gt, k) for k in range(1, 6)]))
 
 
-# Methods that perform their own anomaly detection and return ad_* keys
-_AD_METHODS = {"baro", "pdiagnose"}
+# baro and pdiagnose self-detect; all other methods fall back to ground-truth
+# inject_time via _ad_from_ground_truth().  The set is kept for documentation.
+_AD_METHODS = {"baro", "pdiagnose"}  # noqa: F841 – informational only
 
 
 def _col_to_service(col):
@@ -487,10 +539,10 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                             "Split",
                             "Samples",
                             "Detection Rate",
-                            "Mean Delay (s)",
-                            "Median Delay (s)",
-                            "Mean Delay (ts)",
-                            "Median Delay (ts)",
+                            "Mean |Delay| (s)",
+                            "Median |Delay| (s)",
+                            "Mean |Delay| (ts)",
+                            "Median |Delay| (ts)",
                             "Precision",
                             "Recall",
                             "F1",
@@ -681,37 +733,49 @@ def process(data_path):
         for i in range(1, 11):
             row[f"pred_{i}"] = ranks[i - 1] if len(ranks) >= i else ""
 
-        # Anomaly detection metrics (only for methods that perform AD)
-        if args.method in _AD_METHODS:
-            ad_detected = out.get("ad_detected", False)
-            ad_detected_time = out.get("ad_detected_time")
-            ad_delay_s = (
-                float(ad_detected_time) - float(inject_time)
-                if (ad_detected and ad_detected_time is not None)
-                else float("nan")
-            )
-            row["ad_detected"] = int(ad_detected)
-            row["ad_delay_s"] = ad_delay_s
-            row["ad_delay_ts"] = float(out["ad_detected_steps"]) if (ad_detected and out.get("ad_detected_steps") is not None) else float("nan")
+        # ── Anomaly-detection metrics (all methods) ───────────────────────────
+        # Methods in _AD_METHODS supply ad_detected / ad_detected_time themselves.
+        # All other methods fall back to the ground-truth inject_time (oracle,
+        # zero detection delay) so the output schema is uniform across methods.
+        if "ad_detected" not in out:
+            out.update(_ad_from_ground_truth(inject_time))
 
-            # Per-timestep binary classification metrics
-            if "time" in data.columns:
-                t = data["time"].values.astype(float)
-                y_true = (t >= float(inject_time)).astype(int)
-                if ad_detected and ad_detected_time is not None:
-                    y_pred = (t >= float(ad_detected_time)).astype(int)
-                else:
-                    y_pred = np.zeros(len(t), dtype=int)
-                tp = int(((y_true == 1) & (y_pred == 1)).sum())
-                fp = int(((y_true == 0) & (y_pred == 1)).sum())
-                fn = int(((y_true == 1) & (y_pred == 0)).sum())
-                ad_precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-                ad_recall    = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-                ad_f1 = (2 * ad_precision * ad_recall / (ad_precision + ad_recall)
-                         if (ad_precision + ad_recall) > 0 else 0.0)
-                row["ad_precision"] = ad_precision
-                row["ad_recall"] = ad_recall
-                row["ad_f1"] = ad_f1
+        ad_detected = out.get("ad_detected", False)
+        ad_detected_time = out.get("ad_detected_time")
+        ad_delay_s = (
+            abs(float(ad_detected_time) - float(inject_time))
+            if (ad_detected and ad_detected_time is not None)
+            else float("nan")
+        )
+        row["ad_detected"] = int(ad_detected)
+        row["ad_delay_s"] = ad_delay_s
+        row["ad_delay_ts"] = (
+            float(out["ad_detected_steps"])
+            if (ad_detected and out.get("ad_detected_steps") is not None)
+            else float("nan")
+        )
+
+        # Per-timestep binary-classification metrics (precision / recall / F1)
+        if "time" in data.columns:
+            t = data["time"].values.astype(float)
+            y_true = (t >= float(inject_time)).astype(int)
+            if ad_detected and ad_detected_time is not None:
+                y_pred = (t >= float(ad_detected_time)).astype(int)
+            else:
+                y_pred = np.zeros(len(t), dtype=int)
+            tp = int(((y_true == 1) & (y_pred == 1)).sum())
+            fp = int(((y_true == 0) & (y_pred == 1)).sum())
+            fn = int(((y_true == 1) & (y_pred == 0)).sum())
+            ad_precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            ad_recall    = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            ad_f1 = (
+                2 * ad_precision * ad_recall / (ad_precision + ad_recall)
+                if (ad_precision + ad_recall) > 0
+                else 0.0
+            )
+            row["ad_precision"] = ad_precision
+            row["ad_recall"]    = ad_recall
+            row["ad_f1"]        = ad_f1
 
         _logger.info(
             f"  -> {args.method.upper():<12} | Pred: {row['pred_1']} | "
@@ -788,35 +852,64 @@ def run_once(run_args, out_dir):
         f"Cases            : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
     )
 
+    n_workers = getattr(args, "workers", 1)
+    _logger.info(f"Workers          : {n_workers}")
+
     start_time = datetime.now()
     _sorted_paths = sorted(data_paths)
-    _skipped = 0
-    try:
-        for data_path in tqdm(_sorted_paths):
-            _svc, _met = basename(dirname(dirname(data_path))).split("_")
-            _case = basename(dirname(data_path))
-            _sample_key = f"{_svc}_{_met}_{_case}"
-            if _sample_key in _completed_keys:
-                _skipped += 1
-                continue
 
-            row = process(data_path)
-            if row is not None:
-                all_rows.append(row)
-                _completed_keys.add(_sample_key)
-                with open(_rows_jsonl, "a", encoding="utf-8") as _f:
-                    _f.write(json.dumps(row) + "\n")
+    # Filter out already-completed samples so both sequential and parallel paths
+    # benefit from the resume mechanism.
+    _pending_paths = []
+    _skipped = 0
+    for _p in _sorted_paths:
+        _svc, _met = basename(dirname(dirname(_p))).split("_")
+        _case = basename(dirname(_p))
+        _key = f"{_svc}_{_met}_{_case}"
+        if _key in _completed_keys:
+            _skipped += 1
+        else:
+            _pending_paths.append(_p)
+    if _skipped:
+        _logger.info(f"Skipped {_skipped} already-completed samples (resuming).")
+
+    def _record_row(row):
+        """Append one result row to the in-memory list and the JSONL checkpoint."""
+        if row is None:
+            return
+        all_rows.append(row)
+        _completed_keys.add(f"{row['fault_type']}_{row['run']}")
+        with open(_rows_jsonl, "a", encoding="utf-8") as _f:
+            _f.write(json.dumps(row) + "\n")
+
+    try:
+        if n_workers > 1 and _pending_paths:
+            _logger.info(
+                f"Parallel mode: dispatching {len(_pending_paths)} samples "
+                f"across {n_workers} workers."
+            )
+            with Pool(
+                processes=n_workers,
+                initializer=_init_worker,
+                initargs=(args, result_path, str(out_dir / "run.log")),
+            ) as pool:
+                for row in tqdm(
+                    pool.imap_unordered(process, _pending_paths),
+                    total=len(_pending_paths),
+                    desc=f"{args.method}@{args.dataset}",
+                ):
+                    _record_row(row)
+        else:
+            # Sequential path — supports live resume via _completed_keys.
+            for data_path in tqdm(_pending_paths, desc=f"{args.method}@{args.dataset}"):
+                _record_row(process(data_path))
     except KeyboardInterrupt:
         _logger.warning("Run interrupted by user — saving partial results.")
     finally:
-        if _skipped:
-            _logger.info(f"Skipped {_skipped} already-completed samples.")
-
         end_time = datetime.now()
         time_taken = end_time - start_time
-        avg_speed = round(
-            time_taken.total_seconds() / max(len(_sorted_paths) - _skipped, 1), 2
-        )
+        processed = len(_pending_paths)
+        avg_speed = round(time_taken.total_seconds() / max(processed, 1), 2)
 
         try:
             save_results(all_rows, out_dir, [args.dataset], _logger, args=args)
