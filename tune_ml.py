@@ -24,7 +24,7 @@ python tune_ml.py --n_trials 30 --data_group RE2-SS
 
 # Override the algo-params source
 python tune_ml.py --n_trials 30 --data_group RE2-OB \\
-    --algo_params_file outputs/fedrca_tune_OB/best_hyperparams.txt
+    --algo_params_file outputs/fedrca_tune_RE2-OB/best_hyperparams.txt
 
 # Resume / parallel
 python tune_ml.py --n_trials 50 --data_group RE2-TT \\
@@ -72,9 +72,9 @@ _ALGO_PARAMS = {
 def _infer_algo_params_file(data_group: list[str] | str, outbase: str) -> str | None:
     """Derive a default algo-params path from the dataset name.
 
-    RE2-OB  →  <outbase>/fedrca_tune_OB/best_hyperparams.txt
-    RE2-SS  →  <outbase>/fedrca_tune_SS/best_hyperparams.txt
-    RE2-TT  →  <outbase>/fedrca_tune_TT/best_hyperparams.txt
+    RE2-OB  →  <outbase>/fedrca_tune_RE2-OB/best_hyperparams.txt
+    RE2-SS  →  <outbase>/fedrca_tune_RE2-SS/best_hyperparams.txt
+    RE2-TT  →  <outbase>/fedrca_tune_RE2-TT/best_hyperparams.txt
     """
     key = data_group[0] if isinstance(data_group, list) else data_group
     # suffix = key.split("-")[-1]          # e.g. "OB", "SS", "TT"
@@ -356,7 +356,8 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Path to best_hyperparams.txt produced by tune_algo.py. "
-            "Defaults to outputs/fedrca_tune_{DATASET_SUFFIX}/best_hyperparams.txt."
+            "Defaults to outputs/fedrca_tune_{DATASET_NAME}/best_hyperparams.txt "
+            "(e.g. outputs/fedrca_tune_RE2-OB/best_hyperparams.txt)."
         ),
     )
 
