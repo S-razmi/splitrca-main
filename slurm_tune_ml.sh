@@ -39,7 +39,7 @@ DATASET="${DATASETS[$SLURM_ARRAY_TASK_ID]}"
 SUFFIX="${DATASET##*-}"                          # OB, SS, or TT
 STUDY_NAME="fedrca_tune_ml_${SUFFIX}"
 DB_PATH="outputs/${STUDY_NAME}/${STUDY_NAME}.db"
-ALGO_PARAMS_FILE="outputs/fedrca_tune_${SUFFIX}/best_hyperparams.txt"
+ALGO_PARAMS_FILE="outputs/fedrca_tune_${DATASET}/best_hyperparams.txt"
 
 mkdir -p "outputs/${STUDY_NAME}"
 
