@@ -8,7 +8,6 @@
 #SBATCH --output=slurm_logs/tune_ml.%N.%A_%a.out
 #SBATCH --error=slurm_logs/tune_ml.%N.%A_%a.err
 #SBATCH --time=0-72:00:00
-#SBATCH --cpus-per-task=50
 #SBATCH --mem=64G
 
 echo "=== SLURM tune_ml job started on $(hostname) at $(date) ==="
