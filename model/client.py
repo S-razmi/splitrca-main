@@ -665,7 +665,7 @@ class RCAClient:
                     y_det_true.append(ts_gt)
                     y_det_pred.append(ts_pred)
 
-                    # Capture first alarm step regardless of t_fault (enables negative delays)
+                    # Capture first alarm step regardless of t_fault (signed delay; abs taken when averaging)
                     if is_alarm_confirmed and detection_time is None:
                         detection_time = current_step
 
@@ -931,7 +931,7 @@ class RCAClient:
         for f_type, stats in per_fault_stats.items():
             if f_type != "Normal":
                 all_delays.extend(stats["delays"])
-        avg_delay_steps = float(np.mean(all_delays)) if all_delays else 0.0
+        avg_delay_steps = float(np.mean([abs(d) for d in all_delays])) if all_delays else 0.0
 
         # --- Table Generation ---
         fault_rows = []
@@ -974,7 +974,7 @@ class RCAClient:
                 fn_r = stats["fn"] / total_steps if total_steps > 0 else 0.0
                 fp_r = stats["fp"] / total_steps if total_steps > 0 else 0.0
                 tn_r = stats["tn"] / total_steps if total_steps > 0 else 0.0
-                avg_d = np.mean(stats["delays"]) if stats["delays"] else 0.0
+                avg_d = np.mean([abs(d) for d in stats["delays"]]) if stats["delays"] else 0.0
                 avg_l = np.mean(stats["sample_recon"]) if stats["sample_recon"] else 0.0
 
                 ac1 = np.mean(stats["sample_ac1"]) if stats["sample_ac1"] else 0.0
