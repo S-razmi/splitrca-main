@@ -55,11 +55,17 @@ warnings.filterwarnings("ignore")
 # ─────────────────────────────────────────────────────────────────────────────
 
 _ALGO_PARAMS = {
-    "window_size", "normalization_window_size",
-    "ad_window", "entropy_drop_thresh", "entropy_floor",
-    "mean_elev_thresh", "mean_floor",
-    "std_elev_thresh", "std_floor",
-    "persistence", "min_signals_for_anomaly",
+    "window_size",
+    "normalization_window_size",
+    "ad_window",
+    "entropy_drop_thresh",
+    "entropy_floor",
+    "mean_elev_thresh",
+    "mean_floor",
+    "std_elev_thresh",
+    "std_floor",
+    "persistence",
+    "min_signals_for_anomaly",
 }
 
 
@@ -71,8 +77,8 @@ def _infer_algo_params_file(data_group: list[str] | str, outbase: str) -> str | 
     RE2-TT  →  <outbase>/fedrca_tune_TT/best_hyperparams.txt
     """
     key = data_group[0] if isinstance(data_group, list) else data_group
-    suffix = key.split("-")[-1]          # e.g. "OB", "SS", "TT"
-    candidate = os.path.join(outbase, f"fedrca_tune_{suffix}", "best_hyperparams.txt")
+    # suffix = key.split("-")[-1]          # e.g. "OB", "SS", "TT"
+    candidate = os.path.join(outbase, f"fedrca_tune_{key}", "best_hyperparams.txt")
     return candidate if Path(candidate).exists() else None
 
 
@@ -269,7 +275,9 @@ def objective(
                 normalization_window_size=args.normalization_window_size,
             )
         except Exception as exc:
-            print(f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}")
+            print(
+                f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}"
+            )
             continue
 
         if not splited_data:
@@ -399,7 +407,9 @@ if __name__ == "__main__":
     if cli_args.storage is None:
         opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
         os.makedirs(opt_dir, exist_ok=True)
-        cli_args.storage = f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
+        cli_args.storage = (
+            f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
+        )
 
     sampler = RandomSampler(seed=cli_args.seed)
 
@@ -408,8 +418,12 @@ if __name__ == "__main__":
             study_name=cli_args.study_name, storage=cli_args.storage
         )
         if len(existing.directions) != 2:
-            print(f"Dropping existing study '{cli_args.study_name}' (wrong # objectives).")
-            optuna.delete_study(study_name=cli_args.study_name, storage=cli_args.storage)
+            print(
+                f"Dropping existing study '{cli_args.study_name}' (wrong # objectives)."
+            )
+            optuna.delete_study(
+                study_name=cli_args.study_name, storage=cli_args.storage
+            )
     except Exception:
         pass
 
@@ -447,11 +461,15 @@ if __name__ == "__main__":
     summary_path = os.path.join(opt_dir, "best_ml_params.txt")
     with open(summary_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write("Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n")
+        f.write(
+            "Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n"
+        )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             abs_delay, gs5 = t.values
-            f.write(f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n")
+            f.write(
+                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+            )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")
             f.write("\n")
@@ -459,7 +477,7 @@ if __name__ == "__main__":
 
     # ── Save best ML params as JSON (for use by tune_algo.py) ────────────
     if pareto:
-        best_trial = max(pareto, key=lambda t: t.values[1])   # highest GS Avg@5
+        best_trial = max(pareto, key=lambda t: t.values[1])  # highest GS Avg@5
         json_path = os.path.join(opt_dir, "best_ml_params.json")
         with open(json_path, "w") as f:
             json.dump(best_trial.params, f, indent=2)
