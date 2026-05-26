@@ -26,7 +26,9 @@ def _estimate_communication_cost(clients, rounds: int, args) -> int:
     total_param_bytes = 0
     for client in clients:
         for model in client.node_models.values():
-            total_param_bytes += sum(p.numel() * p.element_size() for p in model.parameters())
+            total_param_bytes += sum(
+                p.numel() * p.element_size() for p in model.parameters()
+            )
     # One upload and one download per round.
     return int(total_param_bytes * max(1, rounds) * 2)
 
@@ -275,9 +277,13 @@ def run_env(
                 metrics["train_ad_rec_score"].append(train_eval_results["ad_rec_score"])
                 metrics["train_avg_delay"].append(train_eval_results["avg_delay_steps"])
                 metrics["train_avg_5"].append(train_eval_results["rca_acc"][3])
-                metrics["train_macro_avg_5"].append(train_eval_results["rca_macro_avg5"])
+                metrics["train_macro_avg_5"].append(
+                    train_eval_results["rca_macro_avg5"]
+                )
                 metrics["train_gs_avg_5"].append(train_eval_results["gs_rca_acc"][3])
-                metrics["train_gs_macro_avg_5"].append(train_eval_results["gs_rca_macro_avg5"])
+                metrics["train_gs_macro_avg_5"].append(
+                    train_eval_results["gs_rca_macro_avg5"]
+                )
 
                 _freq_s = _freq_to_seconds(args.input_freq)
                 _val_delay_s = eval_results["avg_delay_steps"] * _freq_s
@@ -400,11 +406,11 @@ def run_env(
                 args, "load_weights", ""
             ):
                 # combined_val_score = (w_val_ad_f1 + w_val_macro_avg_5) / 2.0
-                if w_val_macro_avg_5 > best_val_res:
-                    best_val_res = w_val_macro_avg_5
+                if w_val_gs_macro_avg_5 > best_val_res:
+                    best_val_res = w_val_gs_macro_avg_5
                     os.makedirs(_weights_dir, exist_ok=True)
                     print(
-                        f"Validation score (F1 + Macro-Avg@5)/2 improved to {best_val_res:.4f}. Saving weights to {best_weights_path}"
+                        f"Validation score (Macro-Avg@5) improved to {best_val_res:.4f}. Saving weights to {best_weights_path}"
                     )
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
                         torch.save(
@@ -568,7 +574,9 @@ def run_env(
             "test_gs_macro_avg5": [w_test_gs_macro_avg_5],
             "runtime_sec": [time.perf_counter() - run_start],
             "memory_mb": [resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0],
-            "communication_cost_bytes": [_estimate_communication_cost(clients, COMMUNICATION_ROUNDS, args)],
+            "communication_cost_bytes": [
+                _estimate_communication_cost(clients, COMMUNICATION_ROUNDS, args)
+            ],
         }
     )
     test_summary_df.to_csv(
