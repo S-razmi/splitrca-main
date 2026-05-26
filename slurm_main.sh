@@ -84,5 +84,5 @@ python main.py \
     --std_floor "$SF" \
     --persistence "$PERSIST" \
     --min_signals_for_anomaly "$MIN_SIG" \
-    --save_pickle
+    --save_pickles
 echo "=== Job completed at $(date) ==="
