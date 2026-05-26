@@ -40,6 +40,8 @@ class AblationConfig:
     use_cusum: bool = True
     cusum_drift: float = 0.3
     cusum_threshold: float = 1.5
+    use_gap_ratio: bool = True       # include gap-ratio term in _signal_confidence
+    use_ad_floors: bool = True       # enforce entropy/mean/std floor thresholds in AD
     experiment_name: str | None = None
 
     @classmethod
@@ -147,6 +149,10 @@ class AblationConfig:
             parts.append("no_persistence")
         elif not self.use_cusum:
             parts.append("no_cusum")
+        if not self.use_gap_ratio:
+            parts.append("no_gap_ratio")
+        if not self.use_ad_floors:
+            parts.append("no_floors")
         return "_".join(parts)
 
     def save(self, out_dir: str | Path) -> str:

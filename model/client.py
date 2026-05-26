@@ -491,6 +491,11 @@ class RCAClient:
                         continue
 
                     # --- Evaluate each signal against its rolling window ---
+                    # Floors can be disabled via ablation config (use_ad_floors=False)
+                    _eff_entropy_floor = entropy_floor if ablation_config.use_ad_floors else 0.0
+                    _eff_mean_floor    = mean_floor    if ablation_config.use_ad_floors else 0.0
+                    _eff_std_floor     = std_floor     if ablation_config.use_ad_floors else 0.0
+
                     _active_signals = 0
                     for _sig in _AD_SIGNALS:
                         if not ablation_config.enabled_signals.get(_sig, False):
@@ -502,7 +507,7 @@ class RCAClient:
                         _H_cur = sig_entropy_hist[_sig][_t]
                         _H_max = max(_H_prior)
                         _flag_H = 0
-                        if ablation_config.use_entropy_trigger and _H_max > entropy_floor:
+                        if ablation_config.use_entropy_trigger and _H_max > _eff_entropy_floor:
                             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
                             if _d_H > entropy_drop_thresh:
                                 _flag_H = 1
@@ -511,7 +516,7 @@ class RCAClient:
                         _L_cur = sig_mean_hist[_sig][_t]
                         _L_min = min(_L_prior)
                         _flag_L = 0
-                        if ablation_config.use_mean_trigger and _L_cur > mean_floor:
+                        if ablation_config.use_mean_trigger and _L_cur > _eff_mean_floor:
                             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
                             if _e_L > mean_elev_thresh:
                                 _flag_L = 1
@@ -520,7 +525,7 @@ class RCAClient:
                         _S_cur = sig_std_hist[_sig][_t]
                         _S_min = min(_S_prior)
                         _flag_S = 0
-                        if ablation_config.use_std_trigger and _S_cur > std_floor:
+                        if ablation_config.use_std_trigger and _S_cur > _eff_std_floor:
                             _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
                             if _e_S > std_elev_thresh:
                                 _flag_S = 1
