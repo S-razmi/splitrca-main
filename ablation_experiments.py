@@ -36,34 +36,37 @@ def default_experiments() -> list[dict]:
         return cfg
 
     experiments = [
+        # --- Core baseline ---
         exp("GS_default"),
-        exp("GS_no_floor", use_floor_removal=False),
-        exp("GS_no_confidence", use_confidence_weighting=False),
+
+        # --- Remove individual components ---
+        exp("GS_no_floor",       use_floor_removal=False),
+        exp("GS_no_confidence",  use_confidence_weighting=False),
+        exp("GS_one_scalar",     num_probe_channels=1),
         exp("GS_pagerank_alpha_085", use_pagerank=True, pagerank_alpha=0.85),
-        exp("GS_one_scalar", num_probe_channels=1),
-        exp("GS_percentile_ad", ad_mode="percentile"),
+
+        # --- Disable individual golden signals ---
+        exp("GS_no_latency",    enabled_signals={**base["enabled_signals"], "latency":    False}),
+        exp("GS_no_errors",     enabled_signals={**base["enabled_signals"], "errors":     False}),
+        exp("GS_no_traffic",    enabled_signals={**base["enabled_signals"], "traffic":    False}),
+        exp("GS_no_saturation", enabled_signals={**base["enabled_signals"], "saturation": False}),
+
+        # --- Disable individual AD sub-triggers ---
+        exp("GS_no_entropy_trigger", use_entropy_trigger=False),
+        exp("GS_no_std_trigger",     use_std_trigger=False),
+        exp("GS_no_mean_trigger",    use_mean_trigger=False),
+
+        # --- Persistence / CUSUM ---
+        exp("GS_no_persistence",          use_persistence=False),
+        exp("GS_no_cusum",                use_cusum=False),
+        exp("GS_no_persistence_no_cusum", use_persistence=False, use_cusum=False),
+
+        # --- Confidence-scoring variants ---
+        exp("GS_no_gap_ratio", use_gap_ratio=False),
+
+        # --- AD floor variants ---
+        exp("GS_no_floors", use_ad_floors=False),
     ]
-
-    for signal in ["latency", "errors", "traffic", "saturation"]:
-        enabled = dict(base["enabled_signals"])
-        enabled[signal] = False
-        experiments.append(exp(f"GS_no_{signal}", enabled_signals=enabled))
-
-    for trigger in ["entropy", "std", "mean"]:
-        experiments.append(exp(f"GS_no_{trigger}_trigger", **{f"use_{trigger}_trigger": False}))
-
-    for threshold in [1, 2, 3, 4]:
-        experiments.append(
-            exp(f"GS_vote_{threshold}of4", signal_vote_threshold=threshold)
-        )
-
-    experiments.extend(
-        [
-            exp("GS_no_persistence", use_persistence=False),
-            exp("GS_no_cusum", use_cusum=False),
-            exp("GS_no_persistence_no_cusum", use_persistence=False, use_cusum=False),
-        ]
-    )
     return experiments
 
 
