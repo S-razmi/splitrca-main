@@ -83,6 +83,6 @@ python main.py \
     --std_elev_thresh "$SET" \
     --std_floor "$SF" \
     --persistence "$PERSIST" \
-    --min_signals_for_anomaly "$MIN_SIG"
-
+    --min_signals_for_anomaly "$MIN_SIG" \
+    --save_pickle
 echo "=== Job completed at $(date) ==="

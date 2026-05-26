@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH --partition=IFIcpu
+#SBATCH --partition=IFIall
 #SBATCH --job-name=rca_baselines
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
@@ -7,9 +7,8 @@
 #SBATCH --array=0-83          # 28 methods × 3 datasets = 84 tasks (0-indexed)
 #SBATCH --output=slurm_logs/baselines.%N.%A_%a.out
 #SBATCH --error=slurm_logs/baselines.%N.%A_%a.err
-#SBATCH --time=0-08:00:00
-#SBATCH --cpus-per-task=4     # matches --workers below
-#SBATCH --mem=16G
+#SBATCH --time=0-72:00:00
+#SBATCH --mem=64G
 
 echo "=== SLURM baselines started on $(hostname) at $(date) ==="
 echo "SLURM_ARRAY_TASK_ID : $SLURM_ARRAY_TASK_ID"

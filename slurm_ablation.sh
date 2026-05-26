@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH --partition=IFIall
+#SBATCH --partition=IFIgpu
 #SBATCH --job-name=fedrca_ablation
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
@@ -7,9 +7,8 @@
 #SBATCH --array=0-59
 #SBATCH --output=slurm_logs/ablation.%N.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%N.%A_%a.err
-#SBATCH --time=0-72:00:00
+#SBATCH --time=0-2:00:00
 #SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 
 echo "=== SLURM ablation job started on $(hostname) at $(date) ==="
@@ -82,8 +81,8 @@ python main.py \
     --ablation_config "$CONFIG_PATH" \
     --outbase "outputs/ablation_study" \
     --device gpu \
-    --num_repeats 3 \
-    --from_cache True \
+    --num_repeats 5 \
+    --num_rounds 5 \
     --window_size "$WS" \
     --normalization_window_size "$NWS" \
     --ad_window "$ADW" \
