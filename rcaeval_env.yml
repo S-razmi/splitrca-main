@@ -1,0 +1,73 @@
+name: rcaeval
+
+channels:
+  - conda-forge
+  - defaults
+
+dependencies:
+  - python=3.12
+  - pip
+
+  # Scientific stack
+  - numpy
+  - scipy
+  - pandas
+  - scikit-learn
+  - matplotlib
+  - networkx
+  - numba
+  - joblib
+
+  # Visualization / graph tools
+  - graphviz
+  - python-igraph
+
+  # ML / causal inference
+  - pytorch
+
+  # Utilities
+  - pyyaml
+  - requests
+  - tqdm
+  - jinja2
+  - filelock
+
+  # AWS / storage
+  - boto3
+
+  - pip:
+
+      # Async / distributed
+      - aiohttp
+      - aiobotocore
+      - aiohttp-retry
+      - asyncssh
+      - celery
+      - kombu
+
+      # Causal / RCA
+      - causal-learn==0.1.3.3
+      - causality==0.0.10
+
+      # Experiment management
+      - hydra-core==1.3.2
+      - alembic
+      - diskcache
+
+      # Git / versioning
+      - gitpython
+      - dulwich
+
+      # Utility packages
+      - flatten-dict
+      - dictdiffer
+      - dpath
+      - funcy
+      - colorlog
+
+      # Visualization
+      - cairosvg
+      - cairocffi
+
+      # Optional
+      - littleutils

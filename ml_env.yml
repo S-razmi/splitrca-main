@@ -1,0 +1,50 @@
+name: ml
+
+channels:
+  - conda-forge
+  - defaults
+
+dependencies:
+  - python=3.10
+
+  # Core ML / scientific stack
+  - numpy
+  - scipy
+  - pandas
+  - scikit-learn
+  - joblib
+
+  # Deep learning
+  - pytorch
+  - torchvision
+  - torchaudio
+
+  # NLP / transformers
+  - transformers
+  - huggingface_hub
+  - tokenizers
+  - sentencepiece
+  - accelerate
+
+  # Data / storage
+  - pyarrow
+  - protobuf
+
+  # Utilities
+  - requests
+  - tqdm
+  - pyyaml
+  - regex
+  - filelock
+  - packaging
+
+  # AWS / cloud
+  - boto3
+  - botocore
+
+  # Pip support
+  - pip
+
+  # Optional pip packages
+  - pip:
+      - lightning
