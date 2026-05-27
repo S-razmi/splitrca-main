@@ -410,19 +410,27 @@ def run_env(
                 if w_val_gs_macro_avg_5 > best_val_res:
                     best_val_res = w_val_gs_macro_avg_5
                     # --- Capture snapshot in memory (always) ---
+                    # get_public_weights() → {node_name: state_dict}
+                    # state_dict            → {param_name: tensor}
+                    # We must clone at the tensor level (two levels deep).
+                    def _clone_weights(node_weights: dict) -> dict:
+                        return {
+                            node_name: {
+                                param: t.cpu().clone()
+                                for param, t in sd.items()
+                            }
+                            for node_name, sd in node_weights.items()
+                        }
+
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
                         _best_weights_snapshot = {
-                            "aggregated_node_weights": {
-                                k: v.cpu().clone()
-                                for k, v in server.aggregated_node_weights.items()
-                            }
+                            "aggregated_node_weights": _clone_weights(
+                                server.aggregated_node_weights
+                            )
                         }
                     else:
                         _best_weights_snapshot = {
-                            client.id: {
-                                k: v.cpu().clone()
-                                for k, v in client.get_public_weights().items()
-                            }
+                            client.id: _clone_weights(client.get_public_weights())
                             for client in clients
                         }
                     print(
