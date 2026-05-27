@@ -70,8 +70,8 @@ python main.py \
     --data_group "$DATASET" \
     --outbase outputs/main_runs \
     --device gpu \
-    --num_repeats 3 \
-    --num_rounds 10 \
+    --num_repeats 5 \
+    --num_rounds 5 \
     --from_cache True \
     --window_size "$WS" \
     --normalization_window_size "$NWS" \
