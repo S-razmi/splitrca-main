@@ -122,11 +122,15 @@ def run_env(
         COMMUNICATION_ROUNDS = 1
 
     best_val_res = -1.0
+    # Best weights are always kept in memory so that parallel SLURM jobs writing
+    # to the same filesystem cannot clobber each other's checkpoint files.
+    # When save_weights=True the snapshot is ALSO written to out_dir for archival,
+    # but the in-memory copy is always what's used to restore before test eval.
+    _best_weights_snapshot: dict | None = None   # in-memory checkpoint
 
-    # Pre-compute the path so we can reload it after training
-    _weights_dir = "weights"
-    _weight_filename = f"best_weights_{dataset}.pt" if dataset else "best_weights.pt"
-    best_weights_path = os.path.join(_weights_dir, _weight_filename)
+    # Disk path (only used when save_weights=True)
+    _weight_filename = "best_weights.pt"
+    best_weights_path = os.path.join(out_dir, _weight_filename) if out_dir else None
 
     # -----------------------------------------------------------
     # Main Communication Loop
@@ -400,28 +404,35 @@ def run_env(
             )
 
             # ----------------------------------------------------
-            # Save Weights if Better
+            # Track Best Weights (always in memory; optionally on disk)
             # ----------------------------------------------------
-            if getattr(args, "save_weights", False) and not getattr(
-                args, "load_weights", ""
-            ):
-                # combined_val_score = (w_val_ad_f1 + w_val_macro_avg_5) / 2.0
+            if not getattr(args, "load_weights", ""):
                 if w_val_gs_macro_avg_5 > best_val_res:
                     best_val_res = w_val_gs_macro_avg_5
-                    os.makedirs(_weights_dir, exist_ok=True)
-                    print(
-                        f"Validation score (Macro-Avg@5) improved to {best_val_res:.4f}. Saving weights to {best_weights_path}"
-                    )
+                    # --- Capture snapshot in memory (always) ---
                     if args.enable_fl and hasattr(server, "aggregated_node_weights"):
-                        torch.save(
-                            {"aggregated_node_weights": server.aggregated_node_weights},
-                            best_weights_path,
-                        )
-                    else:
-                        client_weights = {
-                            client.id: client.get_public_weights() for client in clients
+                        _best_weights_snapshot = {
+                            "aggregated_node_weights": {
+                                k: v.cpu().clone()
+                                for k, v in server.aggregated_node_weights.items()
+                            }
                         }
-                        torch.save(client_weights, best_weights_path)
+                    else:
+                        _best_weights_snapshot = {
+                            client.id: {
+                                k: v.cpu().clone()
+                                for k, v in client.get_public_weights().items()
+                            }
+                            for client in clients
+                        }
+                    print(
+                        f"Validation score (Macro-Avg@5) improved to {best_val_res:.4f}."
+                        + (f" Saving weights to {best_weights_path}" if getattr(args, "save_weights", False) and best_weights_path else "")
+                    )
+                    # --- Optionally persist to disk inside out_dir ---
+                    if getattr(args, "save_weights", False) and best_weights_path:
+                        os.makedirs(os.path.dirname(best_weights_path), exist_ok=True)
+                        torch.save(_best_weights_snapshot, best_weights_path)
 
     # -----------------------------------------------------------
     # Post-Training: Test Evaluation (only when --test is set)
@@ -429,25 +440,23 @@ def run_env(
     if not getattr(args, "test", False):
         return
 
-    # Load best weights before testing
-    if (
-        getattr(args, "save_weights", False)
-        and not getattr(args, "load_weights", "")
-        and os.path.exists(best_weights_path)
-    ):
-        print(f"\nLoading best weights from {best_weights_path} for test evaluation...")
+    # Restore best weights before testing — always from the in-memory snapshot
+    # so that parallel SLURM jobs cannot interfere via a shared checkpoint file.
+    if _best_weights_snapshot is not None and not getattr(args, "load_weights", ""):
+        print("\nRestoring best validation weights from memory for test evaluation...")
         try:
-            saved = torch.load(best_weights_path, map_location=args.device)
-            if "aggregated_node_weights" in saved:
+            if "aggregated_node_weights" in _best_weights_snapshot:
                 for client in clients:
-                    client.set_public_weights(saved["aggregated_node_weights"])
+                    client.set_public_weights(
+                        _best_weights_snapshot["aggregated_node_weights"]
+                    )
             else:
                 for client in clients:
-                    if client.id in saved:
-                        client.set_public_weights(saved[client.id])
-            print("Best weights loaded successfully.")
+                    if client.id in _best_weights_snapshot:
+                        client.set_public_weights(_best_weights_snapshot[client.id])
+            print("Best weights restored successfully.")
         except Exception as e:
-            print(f"Warning: failed to load best weights for test evaluation: {e}")
+            print(f"Warning: failed to restore best weights: {e}")
 
     print(f"\n{'='*75}")
     print(f"{ds_tag}TEST EVALUATION")
