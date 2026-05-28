@@ -70,14 +70,12 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             # ── signal-based anomaly detection ──────────────────────────────
             ad_window=trial.suggest_int("ad_window", 5, 20),
             entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
-            entropy_floor=trial.suggest_float("entropy_floor", 0.1, 1.0),
             mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
-            mean_floor=trial.suggest_float("mean_floor", 0.1, 1.0),
             std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
-            std_floor=trial.suggest_float("std_floor", 0.1, 1.0),
-            persistence=trial.suggest_int("persistence", 1, 5),
-            min_signals_for_anomaly=trial.suggest_int("min_signals_for_anomaly", 2, 4),
-            # rca_lookback=trial.suggest_int("rca_lookback", 0, 5),
+            # only latency signal active; floors fixed at 0; persistence fixed at 1
+            disabled_signals=["errors", "traffic", "saturation"],
+            min_signals_for_anomaly=1,
+            rca_lookback=trial.suggest_int("rca_lookback", 0, 15, step=5),
             # pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
         )
     )
@@ -157,8 +155,8 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
 
 def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float, float]:
     """
-    Multi-objective: minimise avg detection delay (steps), maximise GS RCA Macro-Avg@5.
-    Returns (avg_delay_steps, gs_macro_avg5).
+    Multi-objective: maximise AD F1, maximise GS RCA Macro-Avg@5.
+    Returns (ad_f1, gs_macro_avg5).
     """
     hp = suggest_hyperparams(trial)
     args = build_args(hp, cli_args)
@@ -251,27 +249,26 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
                 loader_name="val",
                 ad_window=args.ad_window,
                 entropy_drop_thresh=args.entropy_drop_thresh,
-                entropy_floor=args.entropy_floor,
+                entropy_floor=0,
                 mean_elev_thresh=args.mean_elev_thresh,
-                mean_floor=args.mean_floor,
+                mean_floor=0,
                 std_elev_thresh=args.std_elev_thresh,
-                std_floor=args.std_floor,
-                persistence=args.persistence,
+                std_floor=0,
+                persistence=1,
                 min_signals_for_anomaly=args.min_signals_for_anomaly,
-                # rca_lookback=args.rca_lookback,
+                rca_lookback=args.rca_lookback,
                 # pagerank_alpha=args.pagerank_alpha,
             )
-            avg_delay = eval_res["avg_delay_steps"]
-            abs_delay = abs(avg_delay)
+            ad_f1 = eval_res["ad_f1_score"]
             gs_avg5 = eval_res["gs_rca_macro_avg5"]
 
             print(
                 f"\n[Trial {trial.number}] "
-                f"Avg Delay = {avg_delay:.2f} steps (|delay|={abs_delay:.2f}) | "
+                f"AD F1 = {ad_f1:.4f} | "
                 f"GS Macro-Avg@5 = {gs_avg5:.4f} | "
                 f"Params: { {k: v for k, v in hp.items()} }"
             )
-            return abs_delay, gs_avg5
+            return ad_f1, gs_avg5
         except Exception as exc:
             print(
                 f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}"
@@ -395,7 +392,7 @@ if __name__ == "__main__":
 
     study = optuna.create_study(
         study_name=cli_args.study_name,
-        directions=["minimize", "maximize"],  # minimize |delay|, maximize GS Avg@5
+        directions=["maximize", "maximize"],  # maximize AD F1, maximize GS Avg@5
         sampler=sampler,
         storage=cli_args.storage,
         load_if_exists=True,
@@ -414,9 +411,9 @@ if __name__ == "__main__":
     print("\n" + "=" * 70)
     print(f"Pareto-optimal trials ({len(pareto)} total):")
     for t in pareto:
-        abs_delay, gs5 = t.values
+        ad_f1, gs5 = t.values
         print(
-            f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}"
+            f"  Trial #{t.number:3d} | AD F1={ad_f1:.4f} | GS Avg@5={gs5:.4f}"
         )
         for k, v in t.params.items():
             print(f"      {k:35s} = {v}")
@@ -429,13 +426,13 @@ if __name__ == "__main__":
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
         f.write(
-            f"Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n"
+            f"Objectives : maximize ad_f1_score, maximize gs_rca_macro_avg5\n\n"
         )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
-            abs_delay, gs5 = t.values
+            ad_f1, gs5 = t.values
             f.write(
-                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+                f"Trial #{t.number} | AD F1={ad_f1:.4f} | GS Avg@5={gs5:.4f}\n"
             )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")
