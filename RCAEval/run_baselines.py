@@ -154,6 +154,7 @@ except ImportError:
 if is_py312() or _is_py310():
     from rca_eval.e2e import (
         baro,
+        mmbaro,
         causalrca,
         circa,
         cloudranger,
@@ -170,6 +171,7 @@ if is_py312() or _is_py310():
         lingam_randomwalk,
         micro_diag,
         microcause,
+        microrca,
         microrank,
         mscred,
         nsigma,
@@ -234,6 +236,10 @@ def _init_worker(_args, _result_path, _log_path):
     _logger = _wlogger
 
 
+# Methods that require a multi-modal dict input instead of a plain metrics DataFrame
+_MM_METHODS = frozenset({"mmbaro"})
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="RCAEval evaluation")
     parser.add_argument(
@@ -259,7 +265,9 @@ def parse_args():
             "lingam_randomwalk",
             "micro_diag",
             "microcause",
+            "microrca",
             "microrank",
+            "mmbaro",
             "mscred",
             "nsigma",
             "ntlr_pagerank",
@@ -365,6 +373,13 @@ def parse_args():
 
     if args.method not in globals():
         raise ValueError(f"{args.method=} not defined. Please check imported methods.")
+
+    _MM_SS_DATASETS = {"sock-shop-1", "sock-shop-2", "re1-ss", "re2-ss", "re3-ss"}
+    if args.method in _MM_METHODS and args.dataset in _MM_SS_DATASETS:
+        parser.error(
+            f"'{args.method}' requires multi-modal data (logs/traces) which is not "
+            f"available for sock-shop datasets. Use an OB or TT dataset instead."
+        )
 
     return args
 
@@ -694,6 +709,32 @@ def process(data_path):
 
     known_svcs = {c.split("_")[0] for c in data.columns if c != "time"}
 
+    # Keep a reference to the preprocessed metric DataFrame for AD timestep metrics.
+    # For multi-modal methods data is replaced with a dict below, so this must come first.
+    _metric_df = data
+
+    # For multi-modal methods, load all modalities and build the expected dict.
+    # The metric key receives the already-preprocessed windowed DataFrame above.
+    # Other modalities are loaded raw with basic NaN handling and split by inject_time
+    # inside the method itself.
+    if args.method in _MM_METHODS:
+        def _load_modal(fname):
+            fpath = join(data_dir, fname)
+            _df = pd.read_csv(fpath)
+            _df = _df.replace([np.inf, -np.inf], np.nan)
+            _df = _df.fillna(method="ffill").fillna(0)
+            return _df
+
+        data = {
+            "metric": _metric_df,
+            "logs": _load_modal("logs.csv"),
+            "logts": _load_modal("logts.csv"),
+            "traces": _load_modal("traces.csv"),
+            "tracets_err": _load_modal("tracets_err.csv"),
+            "tracets_lat": _load_modal("tracets_lat.csv"),
+            "cluster_info": None,
+        }
+
     _logger.info(
         f"[{args.dataset}] Fault: {service}_{metric} | Run: {case} | Root Cause: {service}"
     )
@@ -756,8 +797,8 @@ def process(data_path):
         )
 
         # Per-timestep binary-classification metrics (precision / recall / F1)
-        if "time" in data.columns:
-            t = data["time"].values.astype(float)
+        if "time" in _metric_df.columns:
+            t = _metric_df["time"].values.astype(float)
             y_true = (t >= float(inject_time)).astype(int)
             if ad_detected and ad_detected_time is not None:
                 y_pred = (t >= float(ad_detected_time)).astype(int)

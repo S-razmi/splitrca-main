@@ -182,6 +182,10 @@ def baro(
     }
 
 
+# Datasets that carry trace modalities (tracets_err, tracets_lat).
+_MM_TRACE_DATASETS = frozenset({"mm-ob", "mm-tt", "re2-ob", "re2-tt"})
+
+
 def mmnsigma(
     data,
     inject_time=None,
@@ -228,7 +232,7 @@ def mmnsigma(
     anomal_logts = logts[logts["time"] >= inject_time].drop(columns=["time"])
 
     # == traces_err ==
-    if dataset == "mm-tt" or dataset == "mm-ob":
+    if dataset in _MM_TRACE_DATASETS:
         traces_err = traces_err.fillna(method="ffill")
         traces_err = traces_err.fillna(0)
         traces_err = drop_constant(traces_err)
@@ -241,7 +245,7 @@ def mmnsigma(
         )
 
     # == traces_lat ==
-    if dataset == "mm-tt" or dataset == "mm-ob":
+    if dataset in _MM_TRACE_DATASETS:
         traces_lat = traces_lat.fillna(method="ffill")
         traces_lat = traces_lat.fillna(0)
         traces_lat = drop_constant(traces_lat)
@@ -278,7 +282,7 @@ def mmnsigma(
         ranks.append((col, score))
 
     # == traces_err ==
-    if dataset == "mm-tt" or dataset == "mm-ob":
+    if dataset in _MM_TRACE_DATASETS:
         for col in normal_traces_err.columns:
             a = normal_traces_err[col].to_numpy()[:-2]
             b = anomal_traces_err[col].to_numpy()
@@ -289,7 +293,7 @@ def mmnsigma(
             ranks.append((col, score))
 
     # == traces_lat ==
-    if dataset == "mm-tt" or dataset == "mm-ob":
+    if dataset in _MM_TRACE_DATASETS:
         for col in normal_traces_lat.columns:
             a = normal_traces_lat[col].to_numpy()
             b = anomal_traces_lat[col].to_numpy()
@@ -320,7 +324,16 @@ def mmbaro(
     anomalies=None,
     **kwargs,
 ):
-    return mmnsigma(
+    # Anomaly detection via BOCPD on the metric modality (same as baro)
+    metric_df = data["metric"]
+    bocpd_result = bocpd(metric_df)
+    bocpd_detected = bool(bocpd_result)
+    ad_detected_time = None
+    if bocpd_result and "time" in metric_df.columns:
+        idx = min(bocpd_result[0], len(metric_df) - 1)
+        ad_detected_time = float(metric_df["time"].iloc[idx])
+
+    result = mmnsigma(
         data=data,
         inject_time=inject_time,
         dataset=dataset,
@@ -328,3 +341,6 @@ def mmbaro(
         scaler_function=RobustScaler,
         **kwargs,
     )
+    result["ad_detected"] = bocpd_detected
+    result["ad_detected_time"] = ad_detected_time
+    return result
