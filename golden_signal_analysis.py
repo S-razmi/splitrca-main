@@ -12,6 +12,7 @@ Hyper-parameters match the pr0 runs (pagerank_alpha=0 → no topology mixing,
 but the full PageRank code path is executed identically to client.py).
 """
 
+import argparse
 import os
 import sys
 import zipfile
@@ -43,7 +44,7 @@ def _pr_dir(dataset: str, pr: str) -> str:
 BASELINE_SAMPLES = 3
 THRESHOLD_MULTIPLIER = 1.2
 CONSECUTIVE_STEPS = 1
-RCA_LOOKBACK = 0
+RCA_LOOKBACK = 0  # module-level fallback; main() overrides via --rca_lookback
 
 OUT_DIR = "outputs/golden_signal_analysis"
 
@@ -90,6 +91,7 @@ def _evaluate_sample(
     cat_indices: dict,  # output of categorize_features
     dataset_name: str,
     pagerank_alpha: float = 0.0,
+    rca_lookback: int = 0,
 ) -> dict:
     """Replay the client.py detection+RCA loop and return per-signal AC@k.
 
@@ -154,7 +156,7 @@ def _evaluate_sample(
             if is_alarm_confirmed:
                 rca_started = True
                 running_cum = np.zeros((N, F))
-                start_buf = max(0, len(pre_alarm_buf) - 1 - RCA_LOOKBACK)
+                start_buf = max(0, len(pre_alarm_buf) - 1 - rca_lookback)
                 for _, past in pre_alarm_buf[start_buf:]:
                     running_cum += past
         else:
@@ -267,7 +269,8 @@ def load_test_items(dataset_name: str, pr0_dir: str, split: str = "val") -> list
 
 
 def compute_signal_metrics(
-    items: list, dataset_name: str, pagerank_alpha: float = 0.0
+    items: list, dataset_name: str, pagerank_alpha: float = 0.0,
+    rca_lookback: int = 0,
 ) -> tuple:
     """Return (metrics_dict, top5_rows).
 
@@ -314,6 +317,7 @@ def compute_signal_metrics(
         sample_result = _evaluate_sample(
             loss_map, labels, root_cause, node_names,
             cat_indices, dataset_name, pagerank_alpha,
+            rca_lookback=rca_lookback,
         )
         if sample_result is None:
             continue
@@ -381,7 +385,7 @@ def _overall_table(sig_metrics: dict, fault_types: list) -> PrettyTable:
 
 def generate_report(
     all_metrics: dict, out_dir: str, pagerank_alpha: float = 0.0,
-    all_top5_rows: list = None,
+    all_top5_rows: list = None, rca_lookback: int = 0,
 ) -> str:
     os.makedirs(out_dir, exist_ok=True)
     report_path = os.path.join(out_dir, "golden_signal_report.txt")
@@ -394,7 +398,7 @@ def generate_report(
         f.write(f"baseline_samples  : {BASELINE_SAMPLES}\n")
         f.write(f"threshold_mult    : {THRESHOLD_MULTIPLIER}\n")
         f.write(f"pagerank_alpha    : {pagerank_alpha}\n")
-        f.write(f"rca_lookback      : {RCA_LOOKBACK}\n")
+        f.write(f"rca_lookback      : {rca_lookback}\n")
         f.write("Signals           : latency, errors, traffic, saturation, all\n")
         f.write("=" * 70 + "\n")
 
@@ -552,6 +556,16 @@ def generate_merged_report(df: pd.DataFrame, out_dir: str):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Golden Signal Analysis")
+    parser.add_argument(
+        "--rca_lookback",
+        type=int,
+        default=0,
+        help="Number of steps before the first detected anomaly to include in "
+             "RCA loss accumulation (0 = start exactly at detection).",
+    )
+    args = parser.parse_args()
+
     SPLIT = "val"
     alpha = 0.0
     all_metrics  = {}
@@ -569,7 +583,9 @@ def main():
             continue
 
         print(f"  Loaded {len(items)} samples — replaying evaluation loop…")
-        sig_metrics, top5_rows = compute_signal_metrics(items, dataset, alpha)
+        sig_metrics, top5_rows = compute_signal_metrics(
+            items, dataset, alpha, rca_lookback=args.rca_lookback,
+        )
         all_metrics[dataset] = sig_metrics
         all_top5.extend(top5_rows)
 
@@ -582,6 +598,7 @@ def main():
         all_metrics, out_dir,
         pagerank_alpha=alpha,
         all_top5_rows=all_top5,
+        rca_lookback=args.rca_lookback,
     )
     print()
     with open(report_path) as f:

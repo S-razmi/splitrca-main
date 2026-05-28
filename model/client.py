@@ -469,7 +469,9 @@ class RCAClient:
                     for _sig in _AD_SIGNALS:
                         _fidx = _fci.get(_sig, [])
                         if _fidx:
-                            _node_sig_loss = loss_vector_np[:, _fidx].mean(axis=1)  # [N]
+                            _node_sig_loss = loss_vector_np[:, _fidx].mean(
+                                axis=1
+                            )  # [N]
                             _m = float(_node_sig_loss.mean())
                             _s = float(_node_sig_loss.std())
                             _dist = _node_sig_loss / (_node_sig_loss.sum() + 1e-10)
@@ -492,9 +494,13 @@ class RCAClient:
 
                     # --- Evaluate each signal against its rolling window ---
                     # Floors can be disabled via ablation config (use_ad_floors=False)
-                    _eff_entropy_floor = entropy_floor if ablation_config.use_ad_floors else 0.0
-                    _eff_mean_floor    = mean_floor    if ablation_config.use_ad_floors else 0.0
-                    _eff_std_floor     = std_floor     if ablation_config.use_ad_floors else 0.0
+                    _eff_entropy_floor = (
+                        entropy_floor if ablation_config.use_ad_floors else 0.0
+                    )
+                    _eff_mean_floor = (
+                        mean_floor if ablation_config.use_ad_floors else 0.0
+                    )
+                    _eff_std_floor = std_floor if ablation_config.use_ad_floors else 0.0
 
                     _active_signals = 0
                     for _sig in _AD_SIGNALS:
@@ -503,25 +509,31 @@ class RCAClient:
                             sig_final_flag_hist[_sig].append(0)
                             continue
 
-                        _H_prior = sig_entropy_hist[_sig][_t - ad_window:_t]
+                        _H_prior = sig_entropy_hist[_sig][_t - ad_window : _t]
                         _H_cur = sig_entropy_hist[_sig][_t]
                         _H_max = max(_H_prior)
                         _flag_H = 0
-                        if ablation_config.use_entropy_trigger and _H_max > _eff_entropy_floor:
+                        if (
+                            ablation_config.use_entropy_trigger
+                            and _H_max > _eff_entropy_floor
+                        ):
                             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
                             if _d_H > entropy_drop_thresh:
                                 _flag_H = 1
 
-                        _L_prior = sig_mean_hist[_sig][_t - ad_window:_t]
+                        _L_prior = sig_mean_hist[_sig][_t - ad_window : _t]
                         _L_cur = sig_mean_hist[_sig][_t]
                         _L_min = min(_L_prior)
                         _flag_L = 0
-                        if ablation_config.use_mean_trigger and _L_cur > _eff_mean_floor:
+                        if (
+                            ablation_config.use_mean_trigger
+                            and _L_cur > _eff_mean_floor
+                        ):
                             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
                             if _e_L > mean_elev_thresh:
                                 _flag_L = 1
 
-                        _S_prior = sig_std_hist[_sig][_t - ad_window:_t]
+                        _S_prior = sig_std_hist[_sig][_t - ad_window : _t]
                         _S_cur = sig_std_hist[_sig][_t]
                         _S_min = min(_S_prior)
                         _flag_S = 0
@@ -531,7 +543,7 @@ class RCAClient:
                                 _flag_S = 1
 
                         if ablation_config.ad_mode == "percentile":
-                            _prior = sig_mean_hist[_sig][_t - ad_window:_t]
+                            _prior = sig_mean_hist[_sig][_t - ad_window : _t]
                             _raw = int(_L_cur > np.percentile(_prior, percentile_q))
                         else:
                             _raw = int(
@@ -550,11 +562,16 @@ class RCAClient:
                                 0.0,
                                 sig_cusum[_sig] + _raw - ablation_config.cusum_drift,
                             )
-                            cusum_fire = sig_cusum[_sig] > ablation_config.cusum_threshold
+                            cusum_fire = (
+                                sig_cusum[_sig] > ablation_config.cusum_threshold
+                            )
                         else:
                             cusum_fire = False
 
-                        if not ablation_config.use_persistence and not ablation_config.use_cusum:
+                        if (
+                            not ablation_config.use_persistence
+                            and not ablation_config.use_cusum
+                        ):
                             final_signal_flag = bool(_raw)
                         else:
                             final_signal_flag = persistence_fire or cusum_fire
@@ -742,8 +759,16 @@ class RCAClient:
                                 for _cat, _idx in self.feature_category_indices.items()
                                 if _cat in _CATEGORY_WEIGHTS
                             }
+                    # Trim loss_map to [detection - rca_lookback, end) so GS RCA
+                    # only scores the post-detection (plus lookback) window.
+                    if detection_time is not None:
+                        _det_buf_idx = detection_time - window_size
+                        _gs_start = max(0, _det_buf_idx - rca_lookback)
+                        _gs_loss_map = np.stack(sample_loss_maps[_gs_start:], axis=0)
+                    else:
+                        _gs_loss_map = np.stack(sample_loss_maps, axis=0)
                     _gs_sample_data = {
-                        "loss_map": np.stack(sample_loss_maps, axis=0),
+                        "loss_map": _gs_loss_map,
                         "run": sample[0].run,
                         "dataset": self.name,
                         "client": self.name,
@@ -757,11 +782,21 @@ class RCAClient:
                         "feature_categories": self.feature_category_indices,
                         "node_info": node_info,
                         "feature_names": feature_names,
-                        "signal_mean_history": {s: list(sig_mean_hist[s]) for s in _AD_SIGNALS},
-                        "signal_std_history": {s: list(sig_std_hist[s]) for s in _AD_SIGNALS},
-                        "signal_entropy_history": {s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS},
-                        "signal_raw_flags": {s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS},
-                        "signal_final_flags": {s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS},
+                        "signal_mean_history": {
+                            s: list(sig_mean_hist[s]) for s in _AD_SIGNALS
+                        },
+                        "signal_std_history": {
+                            s: list(sig_std_hist[s]) for s in _AD_SIGNALS
+                        },
+                        "signal_entropy_history": {
+                            s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS
+                        },
+                        "signal_raw_flags": {
+                            s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS
+                        },
+                        "signal_final_flags": {
+                            s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS
+                        },
                     }
                     gs_result = gs_rank_root_causes(_gs_sample_data, ablation_config)
                     gs_ranked = gs_result["ranked_nodes"]
@@ -844,7 +879,7 @@ class RCAClient:
                         per_fault_stats[fault_type]["delays"].append(delay)
                 else:
                     # per_fault_stats[fault_type]['fn'] += 1  # DEPRECATED: now step-based
-                    pass
+                    per_fault_stats[fault_type]["delays"].append(len(seq))
 
                 # Store Detailed Resutls
                 if "detailed_rows" not in locals():
@@ -936,7 +971,9 @@ class RCAClient:
         for f_type, stats in per_fault_stats.items():
             if f_type != "Normal":
                 all_delays.extend(stats["delays"])
-        avg_delay_steps = float(np.mean([abs(d) for d in all_delays])) if all_delays else 0.0
+        avg_delay_steps = (
+            float(np.mean([abs(d) for d in all_delays])) if all_delays else 0.0
+        )
 
         # --- Table Generation ---
         fault_rows = []
@@ -979,7 +1016,11 @@ class RCAClient:
                 fn_r = stats["fn"] / total_steps if total_steps > 0 else 0.0
                 fp_r = stats["fp"] / total_steps if total_steps > 0 else 0.0
                 tn_r = stats["tn"] / total_steps if total_steps > 0 else 0.0
-                avg_d = np.mean([abs(d) for d in stats["delays"]]) if stats["delays"] else 0.0
+                avg_d = (
+                    np.mean([abs(d) for d in stats["delays"]])
+                    if stats["delays"]
+                    else 0.0
+                )
                 avg_l = np.mean(stats["sample_recon"]) if stats["sample_recon"] else 0.0
 
                 ac1 = np.mean(stats["sample_ac1"]) if stats["sample_ac1"] else 0.0
@@ -991,7 +1032,9 @@ class RCAClient:
                 gs3 = np.mean(stats["gs_ac3"]) if stats["gs_ac3"] else 0.0
                 gs5 = np.mean(stats["gs_ac5"]) if stats["gs_ac5"] else 0.0
                 gs_avg5 = np.mean([gs1, gs3, gs5])
-                gs_entropy = np.mean(stats["gs_entropy"]) if stats["gs_entropy"] else 0.0
+                gs_entropy = (
+                    np.mean(stats["gs_entropy"]) if stats["gs_entropy"] else 0.0
+                )
 
                 fault_rows.append(
                     [
@@ -1120,7 +1163,9 @@ class RCAClient:
             for r in normal_rows:
                 # Normal rows have fewer columns, pad the metric columns not defined for normal samples.
                 all_eval_rows.append(
-                    [self.name, loader_name] + r + ["N/A"] * (len(colnames) - 2 - len(r))
+                    [self.name, loader_name]
+                    + r
+                    + ["N/A"] * (len(colnames) - 2 - len(r))
                 )
 
             if all_eval_rows:
