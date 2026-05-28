@@ -20,6 +20,10 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+# causallearn uses np.mat which was removed in NumPy 2.0
+if not hasattr(np, "mat"):
+    np.mat = np.asmatrix
+
 # ── Import business-service lists from the main project ───────────────────────
 sys.path.insert(0, dirname(dirname(abspath(__file__))))
 from utils.service_names import (
