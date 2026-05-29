@@ -74,7 +74,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
             # only latency signal active; floors fixed at 0; persistence fixed at 1
             disabled_signals=["errors", "traffic", "saturation"],
-            min_signals_for_anomaly=1,
+            signal_vote_threshold=1,
             rca_lookback=trial.suggest_int("rca_lookback", 0, 15, step=5),
             # pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
         )
@@ -255,7 +255,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
                 std_elev_thresh=args.std_elev_thresh,
                 std_floor=0,
                 persistence=1,
-                min_signals_for_anomaly=args.min_signals_for_anomaly,
+                min_signals_for_anomaly=1,
                 rca_lookback=args.rca_lookback,
                 # pagerank_alpha=args.pagerank_alpha,
             )
