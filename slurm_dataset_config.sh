@@ -2,57 +2,57 @@
 # Sourced by Slurm experiment scripts.
 
 declare -A WINDOW_SIZE=(
-    ["RE2-OB"]=18
+    ["RE2-OB"]=14
     ["RE2-SS"]=14
-    ["RE2-TT"]=7
+    ["RE2-TT"]=3
 )
 
 declare -A NORM_WINDOW_SIZE=(
-    ["RE2-OB"]=22
-    ["RE2-SS"]=23
-    ["RE2-TT"]=33
+    ["RE2-OB"]=20
+    ["RE2-SS"]=26
+    ["RE2-TT"]=36
 )
 
 declare -A AD_WINDOW=(
-    ["RE2-OB"]=10
-    ["RE2-SS"]=15
-    ["RE2-TT"]=5
+    ["RE2-OB"]=16
+    ["RE2-SS"]=12
+    ["RE2-TT"]=11
 )
 
 declare -A ENTROPY_DROP_THRESH=(
-    ["RE2-OB"]=0.5807828421548284
-    ["RE2-SS"]=0.23114056828052434
-    ["RE2-TT"]=0.5874935130098673
+    ["RE2-OB"]=0.4143019751997189
+    ["RE2-SS"]=0.42419214798980137
+    ["RE2-TT"]=0.41875078796326537
 )
 
 declare -A ENTROPY_FLOOR=(
-    ["RE2-OB"]=0.3464579904877682
-    ["RE2-SS"]=0.36487625099874055
-    ["RE2-TT"]=0.13482962651101993
+    ["RE2-OB"]=0.0
+    ["RE2-SS"]=0.0
+    ["RE2-TT"]=0.0
 )
 
 declare -A MEAN_ELEV_THRESH=(
-    ["RE2-OB"]=1.4275180792110609
-    ["RE2-SS"]=2.529897557989438
-    ["RE2-TT"]=3.9209461606355185
+    ["RE2-OB"]=0.564514929262067
+    ["RE2-SS"]=4.403569221570947
+    ["RE2-TT"]=1.114813246610503
 )
 
 declare -A MEAN_FLOOR=(
-    ["RE2-OB"]=0.402705576097115
-    ["RE2-SS"]=0.3583929607529468
-    ["RE2-TT"]=0.3070809617484618
+    ["RE2-OB"]=0.0
+    ["RE2-SS"]=0.0
+    ["RE2-TT"]=0.0
 )
 
 declare -A STD_ELEV_THRESH=(
-    ["RE2-OB"]=1.9719495167697554
-    ["RE2-SS"]=4.147310553216669
-    ["RE2-TT"]=0.904243401825638
+    ["RE2-OB"]=2.3738015180816014
+    ["RE2-SS"]=3.2949897920602176
+    ["RE2-TT"]=2.201634142264936
 )
 
 declare -A STD_FLOOR=(
-    ["RE2-OB"]=0.8940484910769546
-    ["RE2-SS"]=0.2180035946374272
-    ["RE2-TT"]=0.683604740718143
+    ["RE2-OB"]=0.0
+    ["RE2-SS"]=0.0
+    ["RE2-TT"]=0.0
 )
 
 declare -A PERSISTENCE=(
@@ -65,4 +65,10 @@ declare -A MIN_SIGNALS_FOR_ANOMALY=(
     ["RE2-OB"]=4
     ["RE2-SS"]=4
     ["RE2-TT"]=4
+)
+
+declare -A RCA_LOOKBACK=(
+    ["RE2-OB"]=10
+    ["RE2-SS"]=0
+    ["RE2-TT"]=0
 )
