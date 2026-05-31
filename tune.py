@@ -74,7 +74,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
             # only latency signal active; floors fixed at 0; persistence fixed at 1
             # disabled_signals=["errors", "traffic", "saturation"],
-            signal_vote_threshold=4,
+            signal_vote_threshold=3,
             rca_lookback=trial.suggest_int("rca_lookback", 0, 15, step=5),
             # pagerank_alpha=trial.suggest_float("pagerank_alpha", 0.1, 0.99),
         )
@@ -254,8 +254,6 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
                 mean_floor=0,
                 std_elev_thresh=args.std_elev_thresh,
                 std_floor=0,
-                persistence=2,
-                min_signals_for_anomaly=4,
                 rca_lookback=args.rca_lookback,
                 # pagerank_alpha=args.pagerank_alpha,
             )
@@ -394,7 +392,10 @@ if __name__ == "__main__":
 
     study = optuna.create_study(
         study_name=cli_args.study_name,
-        directions=["minimize", "maximize"],  # minimize avg_delay_steps, maximize GS Avg@5
+        directions=[
+            "minimize",
+            "maximize",
+        ],  # minimize avg_delay_steps, maximize GS Avg@5
         sampler=sampler,
         storage=cli_args.storage,
         load_if_exists=True,
@@ -414,7 +415,9 @@ if __name__ == "__main__":
     print(f"Pareto-optimal trials ({len(pareto)} total):")
     for t in pareto:
         avg_delay, gs5 = t.values
-        print(f"  Trial #{t.number:3d} | Avg Delay={avg_delay:.2f} steps | GS Avg@5={gs5:.4f}")
+        print(
+            f"  Trial #{t.number:3d} | Avg Delay={avg_delay:.2f} steps | GS Avg@5={gs5:.4f}"
+        )
         for k, v in t.params.items():
             print(f"      {k:35s} = {v}")
     print("=" * 70)
@@ -425,11 +428,15 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write(f"Objectives : minimize avg_delay_steps, maximize gs_rca_macro_avg5\n\n")
+        f.write(
+            f"Objectives : minimize avg_delay_steps, maximize gs_rca_macro_avg5\n\n"
+        )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             avg_delay, gs5 = t.values
-            f.write(f"Trial #{t.number} | Avg Delay={avg_delay:.2f} steps | GS Avg@5={gs5:.4f}\n")
+            f.write(
+                f"Trial #{t.number} | Avg Delay={avg_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+            )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")
             f.write("\n")

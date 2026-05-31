@@ -4,7 +4,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-
 SIGNAL_KEYS = ["latency", "errors", "traffic", "saturation"]
 
 
@@ -36,12 +35,12 @@ class AblationConfig:
     signal_vote_threshold: int = 3
     signal_vote_window: int = 5
     per_signal_trigger_threshold: int = 2
-    use_persistence: bool = True
-    use_cusum: bool = True
+    use_persistence: bool = False
+    use_cusum: bool = False
     cusum_drift: float = 0.3
     cusum_threshold: float = 1.5
-    use_gap_ratio: bool = True       # include gap-ratio term in _signal_confidence
-    use_ad_floors: bool = True       # enforce entropy/mean/std floor thresholds in AD
+    use_gap_ratio: bool = True  # include gap-ratio term in _signal_confidence
+    use_ad_floors: bool = False  # enforce entropy/mean/std floor thresholds in AD
     experiment_name: str | None = None
 
     @classmethod

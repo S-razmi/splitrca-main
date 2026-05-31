@@ -64,8 +64,7 @@ _ALGO_PARAMS = {
     "mean_floor",
     "std_elev_thresh",
     "std_floor",
-    "persistence",
-    "min_signals_for_anomaly",
+    "rca_lookback",
 }
 
 
@@ -95,8 +94,8 @@ def load_best_algo_params(filepath: str) -> dict:
     current: dict | None = None
 
     for line in lines:
-        # Header line:  "Trial #N | |Delay|=X.XX steps | GS Avg@5=Y.YYYY"
-        m = re.match(r"Trial #\d+\s*\|.*\|Delay\|=([0-9.]+).*GS Avg@5=([0-9.]+)", line)
+        # Header line:  "Trial #N | Avg Delay=X.XX steps | GS Avg@5=Y.YYYY"
+        m = re.match(r"Trial #\d+\s*\|.*Avg Delay=([0-9.]+).*GS Avg@5=([0-9.]+)", line)
         if m:
             current = {"_delay": float(m.group(1)), "_gs": float(m.group(2))}
             trials.append(current)
@@ -315,8 +314,7 @@ def objective(
                 mean_floor=args.mean_floor,
                 std_elev_thresh=args.std_elev_thresh,
                 std_floor=args.std_floor,
-                persistence=args.persistence,
-                min_signals_for_anomaly=args.min_signals_for_anomaly,
+                rca_lookback=args.rca_lookback,
             )
             avg_delay = eval_res["avg_delay_steps"]
             abs_delay = abs(avg_delay)

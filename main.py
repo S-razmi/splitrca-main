@@ -689,12 +689,6 @@ if __name__ == "__main__":
         default=2,
     )
     parser.add_argument(
-        "--min_signals_for_anomaly",
-        help="Number of signals (out of 4) that must trigger for a system anomaly",
-        type=int,
-        default=3,
-    )
-    parser.add_argument(
         "--rca_lookback",
         help="Number of steps before the first detected anomaly"
         "to include in RCA loss accumulation (0 = start exactly at detection)",
@@ -747,7 +741,7 @@ if __name__ == "__main__":
         help="Number of geometry triggers required for a per-signal flag.",
     )
     parser.add_argument("--use_persistence", type=str2bool, default=None)
-    parser.add_argument("--use_cusum", type=str2bool, default=None)
+    parser.add_argument("--use_cusum", type=str2bool, default=False)
     parser.add_argument("--cusum_drift", type=float, default=None)
     parser.add_argument("--cusum_threshold", type=float, default=None)
     parser.add_argument(

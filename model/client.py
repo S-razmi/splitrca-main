@@ -301,7 +301,6 @@ class RCAClient:
         std_elev_thresh=2.0,
         std_floor=0.5,
         persistence=2,
-        min_signals_for_anomaly=3,
         rca_lookback=0,
         pagerank_alpha=0.85,
         use_pagerank=True,
@@ -314,7 +313,7 @@ class RCAClient:
         """
         Unified Evaluation Method (Per-Sample).
         Uses golden-signal anomaly detection: entropy collapse + mean/std elevation
-        per signal; alarm fires when >= min_signals_for_anomaly of 4 signals trigger.
+        per signal; alarm fires when >= signal_vote_threshold (AblationConfig) of 4 signals trigger.
         """
         for m in self.node_models.values():
             m.eval()

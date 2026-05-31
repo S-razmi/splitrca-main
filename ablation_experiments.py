@@ -23,10 +23,12 @@ def default_experiments() -> list[dict]:
         "signal_vote_threshold": 3,
         "signal_vote_window": 5,
         "per_signal_trigger_threshold": 2,
-        "use_persistence": True,
-        "use_cusum": True,
+        "use_persistence": False,
+        "use_cusum": False,
         "cusum_drift": 0.3,
         "cusum_threshold": 1.5,
+        "use_gap_ratio": True,
+        "use_ad_floors": False,
     }
 
     def exp(name: str, **overrides) -> dict:
@@ -38,34 +40,39 @@ def default_experiments() -> list[dict]:
     experiments = [
         # --- Core baseline ---
         exp("GS_default"),
-
         # --- Remove individual components ---
-        exp("GS_no_floor",       use_floor_removal=False),
-        exp("GS_no_confidence",  use_confidence_weighting=False),
-        exp("GS_one_scalar",     num_probe_channels=1),
+        exp("GS_no_floor", use_floor_removal=False),
+        exp("GS_no_confidence", use_confidence_weighting=False),
+        exp("GS_one_scalar", num_probe_channels=1),
         exp("GS_pagerank_alpha_085", use_pagerank=True, pagerank_alpha=0.85),
-
         # --- Disable individual golden signals ---
-        exp("GS_no_latency",    enabled_signals={**base["enabled_signals"], "latency":    False}),
-        exp("GS_no_errors",     enabled_signals={**base["enabled_signals"], "errors":     False}),
-        exp("GS_no_traffic",    enabled_signals={**base["enabled_signals"], "traffic":    False}),
-        exp("GS_no_saturation", enabled_signals={**base["enabled_signals"], "saturation": False}),
-
+        exp(
+            "GS_no_latency",
+            enabled_signals={**base["enabled_signals"], "latency": False},
+        ),
+        exp(
+            "GS_no_errors", enabled_signals={**base["enabled_signals"], "errors": False}
+        ),
+        exp(
+            "GS_no_traffic",
+            enabled_signals={**base["enabled_signals"], "traffic": False},
+        ),
+        exp(
+            "GS_no_saturation",
+            enabled_signals={**base["enabled_signals"], "saturation": False},
+        ),
         # --- Disable individual AD sub-triggers ---
         exp("GS_no_entropy_trigger", use_entropy_trigger=False),
-        exp("GS_no_std_trigger",     use_std_trigger=False),
-        exp("GS_no_mean_trigger",    use_mean_trigger=False),
-
-        # --- Persistence / CUSUM ---
-        exp("GS_no_persistence",          use_persistence=False),
-        exp("GS_no_cusum",                use_cusum=False),
-        exp("GS_no_persistence_no_cusum", use_persistence=False, use_cusum=False),
-
+        exp("GS_no_std_trigger", use_std_trigger=False),
+        exp("GS_no_mean_trigger", use_mean_trigger=False),
+        # --- Persistence / CUSUM (additive from default-off baseline) ---
+        exp("GS_with_persistence", use_persistence=True),
+        exp("GS_with_cusum", use_cusum=True),
+        exp("GS_with_persistence_and_cusum", use_persistence=True, use_cusum=True),
         # --- Confidence-scoring variants ---
         exp("GS_no_gap_ratio", use_gap_ratio=False),
-
-        # --- AD floor variants ---
-        exp("GS_no_floors", use_ad_floors=False),
+        # --- AD floor variants (additive from default-off baseline) ---
+        exp("GS_with_floors", use_ad_floors=True),
     ]
     return experiments
 
