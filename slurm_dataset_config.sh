@@ -56,19 +56,19 @@ declare -A STD_FLOOR=(
 )
 
 declare -A PERSISTENCE=(
-    ["RE2-OB"]=5
-    ["RE2-SS"]=4
-    ["RE2-TT"]=4
+    ["RE2-OB"]=2
+    ["RE2-SS"]=2
+    ["RE2-TT"]=2
 )
 
 declare -A MIN_SIGNALS_FOR_ANOMALY=(
-    ["RE2-OB"]=4
-    ["RE2-SS"]=4
-    ["RE2-TT"]=4
+    ["RE2-OB"]=1
+    ["RE2-SS"]=1
+    ["RE2-TT"]=1
 )
 
 declare -A RCA_LOOKBACK=(
-    ["RE2-OB"]=10
-    ["RE2-SS"]=0
-    ["RE2-TT"]=0
+    ["RE2-OB"]=50
+    ["RE2-SS"]=50
+    ["RE2-TT"]=50
 )
