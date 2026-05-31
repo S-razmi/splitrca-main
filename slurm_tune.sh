@@ -8,7 +8,7 @@
 #SBATCH --output=slurm_logs/tune.%N.%A_%a.out
 #SBATCH --error=slurm_logs/tune.%N.%A_%a.err
 #SBATCH --time=0-72:00:00
-#SBATCH --cpus-per-task=50
+#SBATCH --cpus-per-task=4
 #SBATCH --mem=128G
 
 echo "=== SLURM job started on $(hostname) at $(date) ==="
@@ -54,7 +54,7 @@ python tune.py \
     --study_name "$STUDY_NAME" \
     --storage "sqlite:///$DB_PATH" \
     --n_trials 300 \
-    --n_jobs 50 \
+    --n_jobs 4 \
     --num_rounds 1 \
     --seed 123 \
     --from_cache True
