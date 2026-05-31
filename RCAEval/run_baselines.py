@@ -360,6 +360,20 @@ def parse_args():
         default=1,
         help="Number of parallel worker processes for sample evaluation (default: 1 = sequential).",
     )
+    parser.add_argument(
+        "--n-chunks",
+        type=int,
+        default=1,
+        dest="n_chunks",
+        help="Split the test cases into N chunks and run only one chunk per task (for Slurm arrays).",
+    )
+    parser.add_argument(
+        "--chunk-id",
+        type=int,
+        default=0,
+        dest="chunk_id",
+        help="0-based index of the chunk this task should process (requires --n-chunks > 1).",
+    )
     args = parser.parse_args()
 
     if args.config is not None:
@@ -660,8 +674,7 @@ def process(data_path):
     data = data.replace([np.inf, -np.inf], np.nan)
 
     # handle na
-    data = data.fillna(method="ffill")
-    data = data.fillna(0)
+    data = data.ffill().fillna(0)
 
     with open(join(data_dir, "inject_time.txt")) as f:
         inject_time = int(f.readlines()[0].strip()) + args.tdelta
@@ -726,7 +739,7 @@ def process(data_path):
             fpath = join(data_dir, fname)
             _df = pd.read_csv(fpath)
             _df = _df.replace([np.inf, -np.inf], np.nan)
-            _df = _df.fillna(method="ffill").fillna(0)
+            _df = _df.ffill().fillna(0)
             return _df
 
         data = {
@@ -760,8 +773,6 @@ def process(data_path):
             **args.params,
         )
         root_causes = out.get("ranks") or []
-        dump_json(filename=rp, data={0: root_causes})
-
         ranks = _normalise_ranks(root_causes, known_svcs)
         row = {
             "dataset": args.dataset,
@@ -826,6 +837,8 @@ def process(data_path):
             f"  -> {args.method.upper():<12} | Pred: {row['pred_1']} | "
             f"AC@1: {row['ac1']}, AC@3: {row['ac3']}, AC@5: {row['ac5']}"
         )
+        # Write the full row so workers can resume independently from results/
+        dump_json(filename=rp, data=row)
         return row
 
     except Exception as e:
@@ -867,6 +880,17 @@ def run_once(run_args, out_dir):
             f"{len(data_paths)} {args.split} paths"
         )
 
+    # ── Chunk slicing (for Slurm array parallelism within one seed/dataset) ───
+    n_chunks = getattr(args, "n_chunks", 1)
+    chunk_id = getattr(args, "chunk_id", 0)
+    if n_chunks > 1:
+        data_paths = sorted(data_paths)
+        chunk_size = -(-len(data_paths) // n_chunks)  # ceiling division
+        data_paths = data_paths[chunk_id * chunk_size:(chunk_id + 1) * chunk_size]
+        print(
+            f"[chunk] {chunk_id + 1}/{n_chunks}: processing {len(data_paths)} cases"
+        )
+
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -875,19 +899,34 @@ def run_once(run_args, out_dir):
 
     _logger = _build_logger(out_dir / "run.log")
 
-    _rows_jsonl = out_dir / "rows.jsonl"
-
+    # ── Resume: scan results/ for previously completed full-row JSONs ─────────
+    # Each worker writes the full row dict to results/{svc}_{met}_{case}.json.
+    # This survives job kills and works safely across parallel workers since
+    # every experiment has a unique filename.
     _completed_keys: set[str] = set()
     all_rows: list[dict] = []
-    if _rows_jsonl.exists():
-        with open(_rows_jsonl, "r", encoding="utf-8") as _f:
-            for _line in _f:
-                _line = _line.strip()
-                if _line:
-                    _r = json.loads(_line)
-                    all_rows.append(_r)
-                    _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
-        _logger.info(f"Resuming: loaded {len(all_rows)} previously completed rows.")
+    _prev_failed = 0
+    for _rp in sorted(glob.glob(join(result_path, "*.json"))):
+        if _rp.endswith("_failed.json"):
+            _prev_failed += 1
+            continue
+        try:
+            _r = load_json(_rp)
+            # New format: full row dict with "fault_type" key.
+            # Old format ({0: [ranks]}) is ignored and the experiment re-runs.
+            if isinstance(_r, dict) and "fault_type" in _r:
+                all_rows.append(_r)
+                _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
+        except Exception:
+            pass
+
+    if all_rows:
+        _logger.info(
+            f"Resuming: {len(all_rows)} completed rows found in results/"
+            + (f", {_prev_failed} previously failed (will retry)" if _prev_failed else "")
+        )
+    else:
+        _logger.info("Starting fresh — no completed results found in results/.")
 
     _logger.info(f"Output directory : {out_dir}")
     _logger.info(f"Dataset          : {args.dataset}")
@@ -897,7 +936,8 @@ def run_once(run_args, out_dir):
         f"Cases            : {len(data_paths)} (seed={SPLIT_SEED}, train_ratio={SPLIT_TRAIN_RATIO})"
     )
 
-    n_workers = getattr(args, "workers", 1)
+    # Cap workers to the number of pending paths to avoid spawning idle processes
+    n_workers = min(getattr(args, "workers", 1), max(len(data_paths), 1))
     _logger.info(f"Workers          : {n_workers}")
 
     start_time = datetime.now()
@@ -918,14 +958,15 @@ def run_once(run_args, out_dir):
     if _skipped:
         _logger.info(f"Skipped {_skipped} already-completed samples (resuming).")
 
+    # Re-cap workers now that we know the pending count
+    n_workers = min(n_workers, max(len(_pending_paths), 1))
+
     def _record_row(row):
-        """Append one result row to the in-memory list and the JSONL checkpoint."""
+        """Append result to the in-memory list. The JSON was written by the worker."""
         if row is None:
             return
         all_rows.append(row)
         _completed_keys.add(f"{row['fault_type']}_{row['run']}")
-        with open(_rows_jsonl, "a", encoding="utf-8") as _f:
-            _f.write(json.dumps(row) + "\n")
 
     try:
         if n_workers > 1 and _pending_paths:
