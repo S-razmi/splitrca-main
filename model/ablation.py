@@ -35,12 +35,6 @@ class AblationConfig:
     signal_vote_threshold: int = 3
     signal_vote_window: int = 5
     per_signal_trigger_threshold: int = 2
-    use_persistence: bool = False
-    use_cusum: bool = False
-    cusum_drift: float = 0.3
-    cusum_threshold: float = 1.5
-    use_gap_ratio: bool = True  # include gap-ratio term in _signal_confidence
-    use_ad_floors: bool = False  # enforce entropy/mean/std floor thresholds in AD
     experiment_name: str | None = None
 
     @classmethod
@@ -142,16 +136,6 @@ class AblationConfig:
             parts.append(self.ad_mode + "_ad")
         if self.signal_vote_threshold != 3:
             parts.append(f"vote_{self.signal_vote_threshold}of4")
-        if not self.use_persistence and not self.use_cusum:
-            parts.append("no_persistence_no_cusum")
-        elif not self.use_persistence:
-            parts.append("no_persistence")
-        elif not self.use_cusum:
-            parts.append("no_cusum")
-        if not self.use_gap_ratio:
-            parts.append("no_gap_ratio")
-        if not self.use_ad_floors:
-            parts.append("no_floors")
         return "_".join(parts)
 
     def save(self, out_dir: str | Path) -> str:

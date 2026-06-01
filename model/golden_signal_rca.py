@@ -56,8 +56,7 @@ def _signal_confidence(votes: np.ndarray, config: AblationConfig) -> float:
 
     c_H = 1 - H(p) / log(N)   entropy term   [0=uniform, 1=one node]
     c_g = (p1 - p2) / p1      gap ratio       [0=tied,    1=p1 dominates]
-    Default: 0.7 * c_H + 0.3 * c_g
-    When use_gap_ratio=False: only c_H is used (pure entropy confidence).
+    Confidence: 0.7 * c_H + 0.3 * c_g
     """
     if not config.use_confidence_weighting:
         return 1.0 if config.num_probe_channels == 1 else 0.25
@@ -66,17 +65,11 @@ def _signal_confidence(votes: np.ndarray, config: AblationConfig) -> float:
     if total < EPS:
         return 0.0
 
-    p   = votes / total
-    h   = -np.sum(p * np.log(p + EPS))
+    p = votes / total
+    h = -np.sum(p * np.log(p + EPS))
     c_H = 1.0 - h / np.log(len(p))
 
-    if not config.use_gap_ratio:
-        return float(c_H)
-
-    sp  = np.sort(p)[::-1]
-    c_g = (sp[0] - sp[1]) / (sp[0] + EPS)
-
-    return 0.7 * c_H + 0.3 * c_g
+    return c_H
 
 
 def _normalized_entropy(values: np.ndarray) -> float:

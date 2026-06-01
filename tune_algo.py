@@ -3,10 +3,8 @@ tune_algo.py – Tune signal-detection / windowing parameters for FedRCA.
 
 The following parameters are searched:
     window_size, normalization_window_size,
-    ad_window, entropy_drop_thresh, entropy_floor,
-    mean_elev_thresh, mean_floor,
-    std_elev_thresh, std_floor,
-    persistence, min_signals_for_anomaly.
+    ad_window, entropy_drop_thresh,
+    mean_elev_thresh, std_elev_thresh.
 
 ML model parameters (model, hidden, lr, etc.) are treated as *fixed*.
 They are loaded from the JSON file produced by tune_ml.py
@@ -141,13 +139,8 @@ def suggest_algo_hyperparams(trial: optuna.Trial) -> dict:
         ),
         ad_window=trial.suggest_int("ad_window", 5, 20),
         entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
-        entropy_floor=trial.suggest_float("entropy_floor", 0.1, 1.0),
         mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
-        mean_floor=trial.suggest_float("mean_floor", 0.1, 1.0),
         std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
-        std_floor=trial.suggest_float("std_floor", 0.1, 1.0),
-        persistence=trial.suggest_int("persistence", 1, 5),
-        min_signals_for_anomaly=trial.suggest_int("min_signals_for_anomaly", 2, 4),
     )
 
 
@@ -288,13 +281,8 @@ def objective(
                 loader_name="val",
                 ad_window=args.ad_window,
                 entropy_drop_thresh=args.entropy_drop_thresh,
-                entropy_floor=args.entropy_floor,
                 mean_elev_thresh=args.mean_elev_thresh,
-                mean_floor=args.mean_floor,
                 std_elev_thresh=args.std_elev_thresh,
-                std_floor=args.std_floor,
-                persistence=args.persistence,
-                min_signals_for_anomaly=args.min_signals_for_anomaly,
             )
             avg_delay = eval_res["avg_delay_steps"]
             abs_delay = abs(avg_delay)

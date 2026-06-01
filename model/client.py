@@ -295,12 +295,8 @@ class RCAClient:
         loader_name="val",
         ad_window=10,
         entropy_drop_thresh=0.4,
-        entropy_floor=0.5,
         mean_elev_thresh=2.0,
-        mean_floor=0.5,
         std_elev_thresh=2.0,
-        std_floor=0.5,
-        persistence=2,
         rca_lookback=0,
         pagerank_alpha=0.85,
         use_pagerank=True,
@@ -400,7 +396,6 @@ class RCAClient:
                 sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
                 sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
                 sig_final_flag_hist = {s: [] for s in _AD_SIGNALS}
-                sig_cusum = {s: 0.0 for s in _AD_SIGNALS}
 
                 running_cum_scores = None
                 pre_alarm_buffer = []
@@ -492,15 +487,6 @@ class RCAClient:
                         continue
 
                     # --- Evaluate each signal against its rolling window ---
-                    # Floors can be disabled via ablation config (use_ad_floors=False)
-                    _eff_entropy_floor = (
-                        entropy_floor if ablation_config.use_ad_floors else 0.0
-                    )
-                    _eff_mean_floor = (
-                        mean_floor if ablation_config.use_ad_floors else 0.0
-                    )
-                    _eff_std_floor = std_floor if ablation_config.use_ad_floors else 0.0
-
                     _active_signals = 0
                     for _sig in _AD_SIGNALS:
                         if not ablation_config.enabled_signals.get(_sig, False):
@@ -512,10 +498,7 @@ class RCAClient:
                         _H_cur = sig_entropy_hist[_sig][_t]
                         _H_max = max(_H_prior)
                         _flag_H = 0
-                        if (
-                            ablation_config.use_entropy_trigger
-                            and _H_max > _eff_entropy_floor
-                        ):
+                        if ablation_config.use_entropy_trigger:
                             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
                             if _d_H > entropy_drop_thresh:
                                 _flag_H = 1
@@ -524,10 +507,7 @@ class RCAClient:
                         _L_cur = sig_mean_hist[_sig][_t]
                         _L_min = min(_L_prior)
                         _flag_L = 0
-                        if (
-                            ablation_config.use_mean_trigger
-                            and _L_cur > _eff_mean_floor
-                        ):
+                        if ablation_config.use_mean_trigger:
                             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
                             if _e_L > mean_elev_thresh:
                                 _flag_L = 1
@@ -536,7 +516,7 @@ class RCAClient:
                         _S_cur = sig_std_hist[_sig][_t]
                         _S_min = min(_S_prior)
                         _flag_S = 0
-                        if ablation_config.use_std_trigger and _S_cur > _eff_std_floor:
+                        if ablation_config.use_std_trigger:
                             _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
                             if _e_S > std_elev_thresh:
                                 _flag_S = 1
@@ -550,31 +530,7 @@ class RCAClient:
                                 >= ablation_config.per_signal_trigger_threshold
                             )
                         sig_raw_flag_hist[_sig].append(_raw)
-
-                        persistence_fire = (
-                            all(sig_raw_flag_hist[_sig][-persistence:])
-                            if ablation_config.use_persistence
-                            else False
-                        )
-                        if ablation_config.use_cusum:
-                            sig_cusum[_sig] = max(
-                                0.0,
-                                sig_cusum[_sig] + _raw - ablation_config.cusum_drift,
-                            )
-                            cusum_fire = (
-                                sig_cusum[_sig] > ablation_config.cusum_threshold
-                            )
-                        else:
-                            cusum_fire = False
-
-                        if (
-                            not ablation_config.use_persistence
-                            and not ablation_config.use_cusum
-                        ):
-                            final_signal_flag = bool(_raw)
-                        else:
-                            final_signal_flag = persistence_fire or cusum_fire
-                        sig_final_flag_hist[_sig].append(int(final_signal_flag))
+                        sig_final_flag_hist[_sig].append(_raw)
 
                         if final_signal_flag:
                             _active_signals += 1

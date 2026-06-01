@@ -59,11 +59,8 @@ _ALGO_PARAMS = {
     "normalization_window_size",
     "ad_window",
     "entropy_drop_thresh",
-    "entropy_floor",
     "mean_elev_thresh",
-    "mean_floor",
     "std_elev_thresh",
-    "std_floor",
     "rca_lookback",
 }
 
@@ -309,11 +306,8 @@ def objective(
                 loader_name="val",
                 ad_window=args.ad_window,
                 entropy_drop_thresh=args.entropy_drop_thresh,
-                entropy_floor=args.entropy_floor,
                 mean_elev_thresh=args.mean_elev_thresh,
-                mean_floor=args.mean_floor,
                 std_elev_thresh=args.std_elev_thresh,
-                std_floor=args.std_floor,
                 rca_lookback=args.rca_lookback,
             )
             avg_delay = eval_res["avg_delay_steps"]

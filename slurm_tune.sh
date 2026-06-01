@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH --partition=IFIall
+#SBATCH --partition=IFIgpu
 #SBATCH --job-name=fedrca_tune
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
@@ -7,7 +7,7 @@
 #SBATCH --array=0-2
 #SBATCH --output=slurm_logs/tune.%N.%A_%a.out
 #SBATCH --error=slurm_logs/tune.%N.%A_%a.err
-#SBATCH --time=0-72:00:00
+#SBATCH --time=0-150:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=128G
 
@@ -55,7 +55,7 @@ python tune.py \
     --storage "sqlite:///$DB_PATH" \
     --n_trials 300 \
     --n_jobs 4 \
-    --num_rounds 1 \
+    --num_rounds 3 \
     --seed 123 \
     --from_cache True
 

@@ -56,30 +56,22 @@ WS="${WINDOW_SIZE[$DATASET]}"
 NWS="${NORM_WINDOW_SIZE[$DATASET]}"
 ADW="${AD_WINDOW[$DATASET]}"
 EDT="${ENTROPY_DROP_THRESH[$DATASET]}"
-EF="${ENTROPY_FLOOR[$DATASET]}"
 MET="${MEAN_ELEV_THRESH[$DATASET]}"
-MF="${MEAN_FLOOR[$DATASET]}"
 SET="${STD_ELEV_THRESH[$DATASET]}"
-SF="${STD_FLOOR[$DATASET]}"
-PERSIST="${PERSISTENCE[$DATASET]}"
-MIN_SIG="${MIN_SIGNALS_FOR_ANOMALY[$DATASET]}"
+RCA_LKB="${RCA_LOOKBACK[$DATASET]}"
 
 echo "=========================================="
-echo " SLURM array task        : $SLURM_ARRAY_TASK_ID"
-echo " Dataset                 : $DATASET"
-echo " PageRank alpha          : $PR"
-echo " window_size             : $WS"
+echo " SLURM array task         : $SLURM_ARRAY_TASK_ID"
+echo " Dataset                  : $DATASET"
+echo " PageRank alpha           : $PR"
+echo " window_size              : $WS"
 echo " normalization_window_size: $NWS"
-echo " ad_window               : $ADW"
-echo " entropy_drop_thresh     : $EDT"
-echo " entropy_floor           : $EF"
-echo " mean_elev_thresh        : $MET"
-echo " mean_floor              : $MF"
-echo " std_elev_thresh         : $SET"
-echo " std_floor               : $SF"
-echo " persistence             : $PERSIST"
-echo " min_signals_for_anomaly : $MIN_SIG"
-echo " Output base             : $OUTBASE/${DATASET}_pr${PR}"
+echo " ad_window                : $ADW"
+echo " entropy_drop_thresh      : $EDT"
+echo " mean_elev_thresh         : $MET"
+echo " std_elev_thresh          : $SET"
+echo " rca_lookback             : $RCA_LKB"
+echo " Output base              : $OUTBASE/${DATASET}_pr${PR}"
 echo "=========================================="
 
 mkdir -p slurm_logs
@@ -95,12 +87,8 @@ python main.py \
     --normalization_window_size "$NWS" \
     --ad_window "$ADW" \
     --entropy_drop_thresh "$EDT" \
-    --entropy_floor "$EF" \
     --mean_elev_thresh "$MET" \
-    --mean_floor "$MF" \
     --std_elev_thresh "$SET" \
-    --std_floor "$SF" \
-    --persistence "$PERSIST" \
-    --min_signals_for_anomaly "$MIN_SIG"
+    --rca_lookback "$RCA_LKB"
 
 echo "=== Job completed successfully at $(date) ==="

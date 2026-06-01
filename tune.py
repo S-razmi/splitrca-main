@@ -72,7 +72,6 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
             mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
             std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
-            # only latency signal active; floors fixed at 0; persistence fixed at 1
             # disabled_signals=["errors", "traffic", "saturation"],
             signal_vote_threshold=3,
             rca_lookback=trial.suggest_int("rca_lookback", 0, 15, step=5),
@@ -231,7 +230,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
                     server.sync_to_client(client)
 
             # Training Loop
-            for round_idx in range(1, args.num_rounds + 1):
+            for _ in range(1, args.num_rounds + 1):
                 for client in clients:
                     client.local_train(args.local_epoch)
 
@@ -249,11 +248,8 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
                 loader_name="val",
                 ad_window=args.ad_window,
                 entropy_drop_thresh=args.entropy_drop_thresh,
-                entropy_floor=0,
                 mean_elev_thresh=args.mean_elev_thresh,
-                mean_floor=0,
                 std_elev_thresh=args.std_elev_thresh,
-                std_floor=0,
                 rca_lookback=args.rca_lookback,
                 # pagerank_alpha=args.pagerank_alpha,
             )

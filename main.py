@@ -659,34 +659,10 @@ if __name__ == "__main__":
         default=0.4,
     )
     parser.add_argument(
-        "--entropy_floor",
-        help="Minimum entropy to consider a drop meaningful",
-        type=float,
-        default=0.5,
-    )
-    parser.add_argument(
         "--mean_elev_thresh", help="Mean elevation threshold", type=float, default=2.0
     )
     parser.add_argument(
-        "--mean_floor",
-        help="Minimum mean to consider elevation meaningful",
-        type=float,
-        default=0.5,
-    )
-    parser.add_argument(
         "--std_elev_thresh", help="Std expansion threshold", type=float, default=2.0
-    )
-    parser.add_argument(
-        "--std_floor",
-        help="Minimum std to consider expansion meaningful",
-        type=float,
-        default=0.5,
-    )
-    parser.add_argument(
-        "--persistence",
-        help="Consecutive steps a signal must fire before counting",
-        type=int,
-        default=2,
     )
     parser.add_argument(
         "--rca_lookback",
@@ -740,10 +716,6 @@ if __name__ == "__main__":
         default=None,
         help="Number of geometry triggers required for a per-signal flag.",
     )
-    parser.add_argument("--use_persistence", type=str2bool, default=None)
-    parser.add_argument("--use_cusum", type=str2bool, default=False)
-    parser.add_argument("--cusum_drift", type=float, default=None)
-    parser.add_argument("--cusum_threshold", type=float, default=None)
     parser.add_argument(
         "--no_pagerank",
         action="store_true",
