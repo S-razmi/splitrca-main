@@ -59,6 +59,9 @@ def default_experiments() -> list[dict]:
         exp("GS_no_entropy_trigger", use_entropy_trigger=False),
         exp("GS_no_std_trigger", use_std_trigger=False),
         exp("GS_no_mean_trigger", use_mean_trigger=False),
+        # --- Disable temporal parameters ---
+        exp("GS_no_rca_lookback", rca_lookback=0),
+        exp("GS_no_signal_vote_window", signal_vote_window=1, signal_vote_threshold=0),
     ]
     return experiments
 

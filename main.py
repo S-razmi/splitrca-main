@@ -253,10 +253,24 @@ _EVAL_DETAIL_NUMERIC = [
     "GS Entropy",
 ]
 
+_TEST_SUMMARY_NUMERIC = [
+    "test_rec_loss",
+    "test_ad_f1",
+    "test_ad_prec",
+    "test_ad_rec",
+    "test_avg5",
+    "test_macro_avg5",
+    "test_gs_avg5",
+    "test_gs_macro_avg5",
+    "runtime_sec",
+    "memory_mb",
+    "communication_cost_bytes",
+]
+
 
 def aggregate_eval_details(repeat_dirs, repeats_root):
     """Average per-fault-type test rows from evaluation_details.csv across repeats.
-
+    Also appends an Overall row from averaged test_summary.csv values.
     Writes repeats_avg_eval_details.csv and returns the averaged DataFrame.
     """
     dfs = []
@@ -282,6 +296,24 @@ def aggregate_eval_details(repeat_dirs, repeats_root):
         .mean()
         .reset_index()
     )
+
+    # Append an Overall row from test_summary.csv averaged across repeats
+    summary_dfs = []
+    for d in repeat_dirs:
+        p = os.path.join(d, "test_summary.csv")
+        if os.path.exists(p):
+            s = pd.read_csv(p)
+            summary_dfs.append(s)
+
+    if summary_dfs:
+        summary_combined = pd.concat(summary_dfs, ignore_index=True)
+        for col in _TEST_SUMMARY_NUMERIC:
+            summary_combined[col] = pd.to_numeric(summary_combined[col], errors="coerce")
+        summary_avg = summary_combined[_TEST_SUMMARY_NUMERIC].mean()
+
+        overall_row = {"Client": "Overall", "Fault Type": "all"}
+        overall_row.update(summary_avg.to_dict())
+        avg = pd.concat([avg, pd.DataFrame([overall_row])], ignore_index=True)
 
     out_path = os.path.join(repeats_root, "repeats_avg_eval_details.csv")
     avg.to_csv(out_path, index=False)
