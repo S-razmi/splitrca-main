@@ -98,26 +98,6 @@ _FEATURE_CATEGORY: dict = {
     "socket": "saturation",
 }
 
-# Fixed weights for per-service score aggregation (saturation-first)
-_CATEGORY_WEIGHTS = {"saturation": 1.0, "errors": 0.9, "traffic": 0.6, "latency": 0.3}
-
-
-def _node_scores_max_signal(loss_np: np.ndarray, cat_indices: dict) -> np.ndarray:
-    """Return per-node anomaly score as the max mean-loss across the 4 golden signal categories.
-
-    loss_np: [N, F]  — per-node per-feature reconstruction loss
-    cat_indices: output of categorize_features()
-    Returns: [N] array
-    """
-    cat_scores = []
-    for _cat in _CATEGORY_WEIGHTS:
-        _idx = cat_indices.get(_cat, [])
-        if _idx:
-            cat_scores.append(loss_np[:, _idx].mean(axis=1))  # [N]
-    if cat_scores:
-        return np.max(np.stack(cat_scores, axis=0), axis=0)  # [N]
-    return loss_np.mean(axis=1)
-
 
 def categorize_features(feature_names: list) -> dict:
     """Return {category: [feature_indices]} for the four golden signals plus other.
@@ -316,6 +296,7 @@ class RCAClient:
         device = self.args.device
         loader = self.dataLoader[loader_name]
         ablation_config = ablation_config or AblationConfig.from_args(self.args)
+        _one_scalar = ablation_config.num_probe_channels == 1
         save_pickles = bool(getattr(self.args, "save_pickles", False))
         node_loss_sequences = {} if save_pickles and save_dir else None
 
@@ -396,6 +377,11 @@ class RCAClient:
                 sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
                 sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
                 sig_final_flag_hist = {s: [] for s in _AD_SIGNALS}
+                scalar_mean_hist: list = []
+                scalar_std_hist: list = []
+                scalar_entropy_hist: list = []
+                scalar_raw_flag_hist: list = []
+                scalar_final_flag_hist: list = []
 
                 running_cum_scores = None
                 pre_alarm_buffer = []
@@ -458,93 +444,146 @@ class RCAClient:
 
                     scores = loss_vector_np
 
-                    # --- Compute per-signal mean / std / entropy ---
-                    _fci = self.feature_category_indices or {}
-                    for _sig in _AD_SIGNALS:
-                        _fidx = _fci.get(_sig, [])
-                        if _fidx:
-                            _node_sig_loss = loss_vector_np[:, _fidx].mean(
-                                axis=1
-                            )  # [N]
-                            _m = float(_node_sig_loss.mean())
-                            _s = float(_node_sig_loss.std())
-                            _dist = _node_sig_loss / (_node_sig_loss.sum() + 1e-10)
-                            _dist = np.clip(_dist, 1e-10, None)
-                            _H = float(-np.sum(_dist * np.log(_dist)))
-                        else:
-                            _m, _s, _H = 0.0, 0.0, 0.0
-                        sig_mean_hist[_sig].append(_m)
-                        sig_std_hist[_sig].append(_s)
-                        sig_entropy_hist[_sig].append(_H)
+                    # --- Compute mean / std / entropy for AD ---
+                    if _one_scalar:
+                        _node_scalar = loss_vector_np.mean(axis=1)  # [N]
+                        _m = float(_node_scalar.mean())
+                        _s = float(_node_scalar.std())
+                        _dist = _node_scalar / (_node_scalar.sum() + 1e-10)
+                        _dist = np.clip(_dist, 1e-10, None)
+                        _H = float(-np.sum(_dist * np.log(_dist)))
+                        scalar_mean_hist.append(_m)
+                        scalar_std_hist.append(_s)
+                        scalar_entropy_hist.append(_H)
+                    else:
+                        _fci = self.feature_category_indices or {}
+                        for _sig in _AD_SIGNALS:
+                            _fidx = _fci.get(_sig, [])
+                            if _fidx:
+                                _node_sig_loss = loss_vector_np[:, _fidx].mean(
+                                    axis=1
+                                )  # [N]
+                                _m = float(_node_sig_loss.mean())
+                                _s = float(_node_sig_loss.std())
+                                _dist = _node_sig_loss / (_node_sig_loss.sum() + 1e-10)
+                                _dist = np.clip(_dist, 1e-10, None)
+                                _H = float(-np.sum(_dist * np.log(_dist)))
+                            else:
+                                _m, _s, _H = 0.0, 0.0, 0.0
+                            sig_mean_hist[_sig].append(_m)
+                            sig_std_hist[_sig].append(_s)
+                            sig_entropy_hist[_sig].append(_H)
 
                     _t = start_idx
                     if _t < ad_window:
-                        for _sig in _AD_SIGNALS:
-                            sig_raw_flag_hist[_sig].append(0)
-                            sig_final_flag_hist[_sig].append(0)
+                        if _one_scalar:
+                            scalar_raw_flag_hist.append(0)
+                            scalar_final_flag_hist.append(0)
+                        else:
+                            for _sig in _AD_SIGNALS:
+                                sig_raw_flag_hist[_sig].append(0)
+                                sig_final_flag_hist[_sig].append(0)
                         sample_anomaly_state.append(False)
                         sample_pred_rc.append("init")
                         continue
 
-                    # --- Evaluate each signal against its rolling window ---
+                    # --- Evaluate signal(s) against rolling window ---
                     _active_signals = 0
-                    for _sig in _AD_SIGNALS:
-                        if not ablation_config.enabled_signals.get(_sig, False):
-                            sig_raw_flag_hist[_sig].append(0)
-                            sig_final_flag_hist[_sig].append(0)
-                            continue
-
-                        _H_prior = sig_entropy_hist[_sig][_t - ad_window : _t]
-                        _H_cur = sig_entropy_hist[_sig][_t]
-                        _H_max = max(_H_prior)
+                    if _one_scalar:
+                        _H_prior = scalar_entropy_hist[_t - ad_window : _t]
+                        _H_cur = scalar_entropy_hist[_t]
+                        _H_max = max(_H_prior) if _H_prior else 0.0
                         _flag_H = 0
                         if ablation_config.use_entropy_trigger:
                             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
                             if _d_H > entropy_drop_thresh:
                                 _flag_H = 1
 
-                        _L_prior = sig_mean_hist[_sig][_t - ad_window : _t]
-                        _L_cur = sig_mean_hist[_sig][_t]
-                        _L_min = min(_L_prior)
+                        _L_prior = scalar_mean_hist[_t - ad_window : _t]
+                        _L_cur = scalar_mean_hist[_t]
+                        _L_min = min(_L_prior) if _L_prior else 0.0
                         _flag_L = 0
                         if ablation_config.use_mean_trigger:
                             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
                             if _e_L > mean_elev_thresh:
                                 _flag_L = 1
 
-                        _S_prior = sig_std_hist[_sig][_t - ad_window : _t]
-                        _S_cur = sig_std_hist[_sig][_t]
-                        _S_min = min(_S_prior)
+                        _S_prior = scalar_std_hist[_t - ad_window : _t]
+                        _S_cur = scalar_std_hist[_t]
+                        _S_min = min(_S_prior) if _S_prior else 0.0
                         _flag_S = 0
                         if ablation_config.use_std_trigger:
                             _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
                             if _e_S > std_elev_thresh:
                                 _flag_S = 1
 
-                        if ablation_config.ad_mode == "percentile":
-                            _prior = sig_mean_hist[_sig][_t - ad_window : _t]
-                            _raw = int(_L_cur > np.percentile(_prior, percentile_q))
-                        else:
-                            _raw = int(
-                                (_flag_H + _flag_L + _flag_S)
-                                >= ablation_config.per_signal_trigger_threshold
-                            )
-                        sig_raw_flag_hist[_sig].append(_raw)
-                        sig_final_flag_hist[_sig].append(_raw)
+                        _raw = int(
+                            (_flag_H + _flag_L + _flag_S)
+                            >= ablation_config.per_signal_trigger_threshold
+                        )
+                        scalar_raw_flag_hist.append(_raw)
+                        scalar_final_flag_hist.append(_raw)
+                        _active_signals = _raw
+                        _vote_window = ablation_config.signal_vote_window
+                        is_alarm_raw = bool(any(scalar_final_flag_hist[-_vote_window:]))
+                    else:
+                        for _sig in _AD_SIGNALS:
+                            if not ablation_config.enabled_signals.get(_sig, False):
+                                sig_raw_flag_hist[_sig].append(0)
+                                sig_final_flag_hist[_sig].append(0)
+                                continue
 
-                        if _raw:
-                            _active_signals += 1
+                            _H_prior = sig_entropy_hist[_sig][_t - ad_window : _t]
+                            _H_cur = sig_entropy_hist[_sig][_t]
+                            _H_max = max(_H_prior)
+                            _flag_H = 0
+                            if ablation_config.use_entropy_trigger:
+                                _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
+                                if _d_H > entropy_drop_thresh:
+                                    _flag_H = 1
 
-                    _vote_window = ablation_config.signal_vote_window
-                    _active_signals_windowed = sum(
-                        any(sig_final_flag_hist[_sig][-_vote_window:])
-                        for _sig in _AD_SIGNALS
-                        if ablation_config.enabled_signals.get(_sig, False)
-                    )
-                    is_alarm_raw = (
-                        _active_signals_windowed
-                        >= ablation_config.signal_vote_threshold
-                    )
+                            _L_prior = sig_mean_hist[_sig][_t - ad_window : _t]
+                            _L_cur = sig_mean_hist[_sig][_t]
+                            _L_min = min(_L_prior)
+                            _flag_L = 0
+                            if ablation_config.use_mean_trigger:
+                                _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
+                                if _e_L > mean_elev_thresh:
+                                    _flag_L = 1
+
+                            _S_prior = sig_std_hist[_sig][_t - ad_window : _t]
+                            _S_cur = sig_std_hist[_sig][_t]
+                            _S_min = min(_S_prior)
+                            _flag_S = 0
+                            if ablation_config.use_std_trigger:
+                                _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
+                                if _e_S > std_elev_thresh:
+                                    _flag_S = 1
+
+                            if ablation_config.ad_mode == "percentile":
+                                _prior = sig_mean_hist[_sig][_t - ad_window : _t]
+                                _raw = int(_L_cur > np.percentile(_prior, percentile_q))
+                            else:
+                                _raw = int(
+                                    (_flag_H + _flag_L + _flag_S)
+                                    >= ablation_config.per_signal_trigger_threshold
+                                )
+                            sig_raw_flag_hist[_sig].append(_raw)
+                            sig_final_flag_hist[_sig].append(_raw)
+
+                            if _raw:
+                                _active_signals += 1
+
+                        _vote_window = ablation_config.signal_vote_window
+                        _active_signals_windowed = sum(
+                            any(sig_final_flag_hist[_sig][-_vote_window:])
+                            for _sig in _AD_SIGNALS
+                            if ablation_config.enabled_signals.get(_sig, False)
+                        )
+                        is_alarm_raw = (
+                            _active_signals_windowed
+                            >= ablation_config.signal_vote_threshold
+                        )
 
                     if not has_alarmed:
                         is_alarm_confirmed = is_alarm_raw
@@ -585,12 +624,8 @@ class RCAClient:
                         running_cum_scores if running_cum_scores is not None else scores
                     )
 
-                    # Max of per-category mean losses per node across the 4 golden signals
-                    anomaly_scores_max = (
-                        _node_scores_max_signal(_cum, self.feature_category_indices)
-                        if self.feature_category_indices is not None
-                        else _cum.mean(axis=1)
-                    )
+                    # Per-node anomaly score: single scalar mean (one_scalar) or max-signal
+                    anomaly_scores_max = _cum.mean(axis=1)  # [N]
 
                     if use_pagerank and len(self.node_registry) > 0:
                         try:
@@ -712,7 +747,7 @@ class RCAClient:
                                     else None
                                 )
                                 for _cat, _idx in self.feature_category_indices.items()
-                                if _cat in _CATEGORY_WEIGHTS
+                                # if _cat in _CATEGORY_WEIGHTS
                             }
                     # Trim loss_map to [detection - rca_lookback, end) so GS RCA
                     # only scores the post-detection (plus lookback) window.
@@ -752,6 +787,15 @@ class RCAClient:
                         "signal_final_flags": {
                             s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS
                         },
+                        "scalar_mean_history": (
+                            list(scalar_mean_hist) if _one_scalar else []
+                        ),
+                        "scalar_std_history": (
+                            list(scalar_std_hist) if _one_scalar else []
+                        ),
+                        "scalar_entropy_history": (
+                            list(scalar_entropy_hist) if _one_scalar else []
+                        ),
                     }
                     gs_result = gs_rank_root_causes(_gs_sample_data, ablation_config)
                     gs_ranked = gs_result["ranked_nodes"]

@@ -81,23 +81,6 @@ def _normalized_entropy(values: np.ndarray) -> float:
     return float(h / np.log(len(values)))
 
 
-def _apply_optional_pagerank(
-    scores: np.ndarray, case: dict, config: AblationConfig
-) -> np.ndarray:
-    if not config.use_pagerank:
-        return scores
-    if scores.sum() < EPS:
-        return scores
-
-    try:
-        from model.graph import build_microservice_graph, pagerank
-
-        graph_name = case.get("dataset") or case.get("client") or case.get("run") or ""
-        A, _ = build_microservice_graph(str(graph_name), case["node_names"])
-        return pagerank(A, scores, alpha=config.pagerank_alpha)
-    except Exception:
-        return scores
-
 
 def rank_root_causes(case: dict, config: AblationConfig | None = None) -> dict:
     """
@@ -133,8 +116,6 @@ def rank_root_causes(case: dict, config: AblationConfig | None = None) -> dict:
         contrib = confidences[sig] * votes[sig]
         contributions[sig] = contrib.tolist()
         weighted_sum += contrib
-
-    weighted_sum = _apply_optional_pagerank(weighted_sum, case, config)
 
     total = weighted_sum.sum()
     probs = weighted_sum / total if total > EPS else np.ones(N) / N
