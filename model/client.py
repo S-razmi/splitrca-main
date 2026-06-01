@@ -532,7 +532,7 @@ class RCAClient:
                         sig_raw_flag_hist[_sig].append(_raw)
                         sig_final_flag_hist[_sig].append(_raw)
 
-                        if final_signal_flag:
+                        if _raw:
                             _active_signals += 1
 
                     _vote_window = ablation_config.signal_vote_window
