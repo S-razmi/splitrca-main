@@ -297,22 +297,20 @@ def aggregate_eval_details(repeat_dirs, repeats_root):
         .reset_index()
     )
 
-    # Append an Overall row from test_summary.csv averaged across repeats
-    summary_dfs = []
-    for d in repeat_dirs:
-        p = os.path.join(d, "test_summary.csv")
-        if os.path.exists(p):
-            s = pd.read_csv(p)
-            summary_dfs.append(s)
-
-    if summary_dfs:
-        summary_combined = pd.concat(summary_dfs, ignore_index=True)
-        for col in _TEST_SUMMARY_NUMERIC:
-            summary_combined[col] = pd.to_numeric(summary_combined[col], errors="coerce")
-        summary_avg = summary_combined[_TEST_SUMMARY_NUMERIC].mean()
-
-        overall_row = {"Client": "Overall", "Fault Type": "all"}
-        overall_row.update(summary_avg.to_dict())
+    # Append an Overall row computed from the already-averaged per-fault-type rows.
+    # Use a Samples-weighted mean so ratio columns aggregate correctly.
+    numeric_cols = [c for c in _EVAL_DETAIL_NUMERIC if c in avg.columns]
+    if numeric_cols:
+        if "Samples" in avg.columns and avg["Samples"].sum() > 0:
+            total_samples = avg["Samples"].sum()
+            overall_row = {"Client": "Overall", "Fault Type": "all", "Samples": total_samples}
+            for col in numeric_cols:
+                if col != "Samples":
+                    overall_row[col] = (avg[col] * avg["Samples"]).sum() / total_samples
+        else:
+            overall_row = {"Client": "Overall", "Fault Type": "all"}
+            for col in numeric_cols:
+                overall_row[col] = avg[col].mean()
         avg = pd.concat([avg, pd.DataFrame([overall_row])], ignore_index=True)
 
     out_path = os.path.join(repeats_root, "repeats_avg_eval_details.csv")
