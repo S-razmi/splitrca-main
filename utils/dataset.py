@@ -16,10 +16,13 @@ class Data:
     run: str
     node_info: Any
     feature_names: Any
+    node_feature_mask: Any = None  # [N, F_total] bool tensor — which features each node actually has
 
     def to(self, device):
         self.x = self.x.to(device)
         self.y = self.y.to(device)
+        if self.node_feature_mask is not None:
+            self.node_feature_mask = self.node_feature_mask.to(device)
         return self
 
     def clone(self):
@@ -30,7 +33,8 @@ class Data:
             root_cause=self.root_cause,
             run=self.run,
             node_info=self.node_info,
-            feature_names=self.feature_names
+            feature_names=self.feature_names,
+            node_feature_mask=self.node_feature_mask.clone() if self.node_feature_mask is not None else None,
         )
 
     def get(self, key, default=None):
@@ -77,7 +81,8 @@ class SequenceDataset(Dataset):
                 for obj in sequence:
                     x = obj["x"]
                     feature_names = obj["feature_names"]
-                    
+                    node_feature_mask = obj.get("node_feature_mask", None)
+
                     if exclude_features:
                         # Find indices of features that do NOT match any exclusion pattern
                         keep_indices = [
@@ -87,7 +92,9 @@ class SequenceDataset(Dataset):
                         if len(keep_indices) < len(feature_names):
                             x = x[:, keep_indices]
                             feature_names = [feature_names[i] for i in keep_indices]
-                            
+                            if node_feature_mask is not None:
+                                node_feature_mask = node_feature_mask[:, keep_indices]
+
                     data = Data(
                         x=x,
                         y=torch.tensor([obj["label"]], dtype=torch.long),
@@ -95,7 +102,8 @@ class SequenceDataset(Dataset):
                         root_cause=obj["root_cause"],
                         run=obj["run"],
                         node_info=obj["node_info"],
-                        feature_names=feature_names
+                        feature_names=feature_names,
+                        node_feature_mask=node_feature_mask,
                     )
                     graphs.append(data)
                 self.samples.append(graphs)

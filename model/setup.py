@@ -1,6 +1,7 @@
 from pathlib import Path
 import warnings
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
@@ -127,6 +128,40 @@ def collect_all_nodes(train_loader):
     return sorted(all_nodes)
 
 
+def collect_node_feature_indices(train_loader):
+    """
+    Scan training samples and return, for each service node, the list of feature
+    indices (into g.x) that are actually available for that node.
+
+    Availability is determined by the node_feature_mask stored in each Data object.
+    The union of available features across all samples is used so that any feature
+    observed at least once for a node is included.
+
+    Returns:
+        dict[str, list[int]]  — {node_name: [feature_idx, ...]}
+        Empty dict if no sample carries a node_feature_mask (backward-compat fallback).
+    """
+    node_masks: dict = {}
+    for sample in train_loader:
+        if not sample:
+            continue
+        node_info = sample[0].get("node_info", {})
+        mask = sample[0].get("node_feature_mask", None)
+        if mask is None:
+            continue
+        mask_np = mask.cpu().numpy()  # [N, F_total]
+        for name, info in node_info.items():
+            if info[1] != 1:  # service nodes only
+                continue
+            node_idx = info[0]
+            node_mask = mask_np[node_idx]  # [F_total] bool
+            if name not in node_masks:
+                node_masks[name] = node_mask.copy()
+            else:
+                node_masks[name] = node_masks[name] | node_mask  # union across samples
+    return {name: np.where(mask)[0].tolist() for name, mask in node_masks.items()}
+
+
 def setup_devices(splited_data, args):
     idx_clients = {}
     clients = []
@@ -147,17 +182,26 @@ def setup_devices(splited_data, args):
         train_size = len(node_registry)
         print(f"  [{ds}] Node registry ({len(node_registry)} service nodes)")
 
+        # --- Per-node available feature indices (empty dict = use all features) ---
+        node_feature_indices = collect_node_feature_indices(splited_data[ds]["train"])
+        if node_feature_indices:
+            feat_counts = {n: len(node_feature_indices[n]) for n in node_registry if n in node_feature_indices}
+            print(f"  [{ds}] Per-node feature counts: min={min(feat_counts.values(), default=num_node_features)} "
+                  f"max={max(feat_counts.values(), default=num_node_features)} (global={num_node_features})")
+
         # --- Build one model + optimizer per registered node ---
         node_models = {}
         node_optimizers = {}
         for name in node_registry:
+            feat_indices = node_feature_indices.get(name)
+            node_feat_count = len(feat_indices) if feat_indices is not None else num_node_features
             if args.model in ("fedrca", "per_node_local"):
-                m = NodeLocalModel(num_node_features, args.hidden)
+                m = NodeLocalModel(node_feat_count, args.hidden)
             elif args.model in ("dummy", "per_node_dummy"):
-                m = NodeDummyModel(num_node_features, args.hidden)
+                m = NodeDummyModel(node_feat_count, args.hidden)
             elif args.model == "tcn":
                 m = NodeTCNModel(
-                    num_node_features,
+                    node_feat_count,
                     hidden_dim=args.hidden,
                     num_levels=args.tcn_levels,
                     kernel_size=args.tcn_kernel,
@@ -165,28 +209,28 @@ def setup_devices(splited_data, args):
                 )
             elif args.model == "gru":
                 m = NodeGRUModel(
-                    num_node_features,
+                    node_feat_count,
                     hidden_dim=args.hidden,
                     num_layers=args.gru_layers,
                     dropout=args.gru_dropout,
                 )
             elif args.model == "xlstm":
                 m = NodeXLSTMModel(
-                    num_node_features,
+                    node_feat_count,
                     hidden_dim=args.hidden,
                     num_layers=args.xlstm_layers,
                     dropout=args.xlstm_dropout,
                 )
             elif args.model == "transformer":
                 m = NodeTransformerModel(
-                    num_node_features,
+                    node_feat_count,
                     hidden_dim=args.hidden,
                     num_layers=args.transformer_layers,
                     nhead=args.transformer_nhead,
                     dropout=args.transformer_dropout,
                 )
             else:
-                m = NodeLocalModel(num_node_features, args.hidden)
+                m = NodeLocalModel(node_feat_count, args.hidden)
             node_models[name] = m
             node_optimizers[name] = torch.optim.Adam(m.parameters(), lr=args.lr)
 
@@ -201,6 +245,7 @@ def setup_devices(splited_data, args):
                 node_registry,
                 args,
                 split_report=split_report,
+                node_feature_indices=node_feature_indices,
             )
         )
 

@@ -238,6 +238,7 @@ def extract_samples(
         )
         nan_fused = report_nan(fused, "fused (metrics + traces, before fillna)")
         fused = fused.fillna(0.0)
+        existing_fused_cols = set(fused.columns)  # columns actually present before zero-padding
 
 
         # ------------------- Build node features -------------------
@@ -278,6 +279,22 @@ def extract_samples(
         )
         minute_logs = minute_logs.permute(1, 0, 2)  # [T, N, Log_Dim]
 
+        # --- Compute per-node feature availability mask ---
+        # metrics+traces: available if the {node}_{feature} column existed before zero-padding
+        _mt_features = features  # features = trace + metrics at this point, before log append
+        node_mt_mask = np.array(
+            [[f"{node}_{feat}" in existing_fused_cols for feat in _mt_features] for node in nodes_list],
+            dtype=bool,
+        )  # [N, len(mt_features)]
+        # logs: available if the node actually produced any log entries
+        _log_has_data = (minute_logs.abs().sum(dim=(0, 2)) > 0).cpu().numpy()  # [N]
+        node_log_mask = np.outer(_log_has_data, np.ones(len(log_features), dtype=bool)).astype(bool)  # [N, log_dim]
+        # type flag: always available for every node
+        node_feature_mask = torch.tensor(
+            np.concatenate([node_mt_mask, node_log_mask, np.ones((len(nodes_list), 1), dtype=bool)], axis=1),
+            dtype=torch.bool,
+        )  # [N, F_total]
+
         features = features + log_features
         total_features = torch.cat(
             [all_metric_features_tensor, minute_logs, type_feat], dim=2
@@ -303,6 +320,7 @@ def extract_samples(
                 "run": run,
                 "node_info": node_info,
                 "feature_names": features,
+                "node_feature_mask": node_feature_mask,  # [N, F_total] bool — same for all timesteps
             }
             for i in range(len(total_features))
         ]

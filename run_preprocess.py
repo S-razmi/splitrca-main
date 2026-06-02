@@ -12,18 +12,20 @@ from utils.extract_samples import extract_samples, drain_logs
 from preprocess.metrics import find_common_features
 from utils.misc import get_processed_path
 
+
 def drain_worker(task):
     dataset_path, processed_dir = task
     try:
         drain_logs(dataset_path, processed_dir)
     except Exception as e:
         print(f"❌ Error draining {dataset_path}: {e}")
+
+
 def process_run(task, processed_dir, input_freq):
     run, feature_union = task
     try:
-        path = get_processed_path(run,processed_dir)
+        path = get_processed_path(run, processed_dir)
         logts_path = path
-
 
         extract_samples(
             fault_folder=run,
@@ -37,6 +39,7 @@ def process_run(task, processed_dir, input_freq):
     except Exception as e:
         print(f"\n❌ Error processing {run}: {e}")
 
+
 def main(args):
     dataset_names = [phase for phase in Path(args.datapath).iterdir() if phase.is_dir()]
     if args.data_group != "all":
@@ -46,9 +49,11 @@ def main(args):
             for client in args.data_group
             if data_dir.name == client
         ]
-    
+
     # NEW: Find Common Features across All Selected Datasets
-    print(f"🔍 Calculating Intersection of Metrics across {len(dataset_names)} datasets...")
+    print(
+        f"🔍 Calculating Intersection of Metrics across {len(dataset_names)} datasets..."
+    )
     # Filter only valid datasets first
     valid_datasets = [d for d in dataset_names if not ("RE1" in str(d)) and d.exists()]
     common_features = find_common_features(valid_datasets)
@@ -63,63 +68,83 @@ def main(args):
         if not experiment_name.exists():
             print(f"⚠️ Skipping {experiment_name}, not found")
             continue
-        
+
         # print(f"🔍 Pre-calculating feature union for {experiment_name}...")
         # feature_union = find_feature_union(experiment_name)
-        
+
         fault_dirs = [p for p in experiment_name.iterdir() if p.is_dir()]
         for path in fault_dirs:
             for run in path.iterdir():
                 if run.is_dir():
                     tasks.append((run, common_features))
-    
+
     # --- PHASE 1: DRAIN (Optional) ---
-    if args.mode in ["full","drain"]:
-        print("\n" + "="*40)
+    if args.mode in ["full", "drain"]:
+        print("\n" + "=" * 40)
         print("          PHASE 1: DRAIN LOGS")
-        print("="*40)
+        print("=" * 40)
         # Drain operates at Run level
         drain_tasks = [(run, args.processed_dir) for run, _ in tasks]
-        
+
         if drain_tasks:
             print(f"🚀 Found {len(drain_tasks)} runs to drain.")
             if args.num_workers > 1:
                 with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
-                     list(tqdm(executor.map(drain_worker, drain_tasks), total=len(drain_tasks), desc="Draining Runs"))
+                    list(
+                        tqdm(
+                            executor.map(drain_worker, drain_tasks),
+                            total=len(drain_tasks),
+                            desc="Draining Runs",
+                        )
+                    )
             else:
-                 for t in tqdm(drain_tasks, desc="Draining Runs"):
-                     drain_worker(t)
+                for t in tqdm(drain_tasks, desc="Draining Runs"):
+                    drain_worker(t)
         else:
             print("No runs found to drain.")
-            
+
     # --- PHASE 2: EXTRACTION ---
-    if args.mode in ["full","extract"]:
-        print("\n" + "="*40)
+    if args.mode in ["full", "extract"]:
+        print("\n" + "=" * 40)
         print("      PHASE 2: FEATURE EXTRACTION")
-        print("="*40)
+        print("=" * 40)
 
         if not tasks:
             print("No tasks found to process.")
             return
 
         print(f"🚀 Found {len(tasks)} runs to process.")
-        
-        worker_fn = partial(process_run, processed_dir=args.processed_dir, input_freq=args.input_freq)
-        
+
+        worker_fn = partial(
+            process_run, processed_dir=args.processed_dir, input_freq=args.input_freq
+        )
+
         if args.num_workers > 1:
             print(f"Using {args.num_workers} processes.")
             with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
                 # list() forces the generator to execute
-                list(tqdm(executor.map(worker_fn, tasks), total=len(tasks), desc="Processing runs"))
+                list(
+                    tqdm(
+                        executor.map(worker_fn, tasks),
+                        total=len(tasks),
+                        desc="Processing runs",
+                    )
+                )
         else:
             print("Using sequential processing.")
             for task in tqdm(tasks, desc="Processing runs"):
                 worker_fn(task)
 
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument("--num_workers", type=int, default=4, help="Number of workers for parallel processing.")
+    parser.add_argument(
+        "--num_workers",
+        type=int,
+        default=4,
+        help="Number of workers for parallel processing.",
+    )
     parser.add_argument(
         "--hidden", type=int, default=256, help="Number of hidden units."
     )
@@ -143,9 +168,9 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-TT"],
+        default=["RE2-OB"],
     )
-    parser.add_argument( # Add --drain flag
+    parser.add_argument(  # Add --drain flag
         "--mode",
         type=str,
         choices=["full", "drain", "extract"],
@@ -159,7 +184,10 @@ if __name__ == "__main__":
         default=False,
     )
     parser.add_argument(
-        "--input_freq", help="Input frequency for preprocessing", type=str, default="15s"
+        "--input_freq",
+        help="Input frequency for preprocessing",
+        type=str,
+        default="15s",
     )
     try:
         args = parser.parse_args()

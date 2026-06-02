@@ -130,6 +130,7 @@ class RCAClient:
         node_registry: List,  # Ordered list of ALL service node names in the training set
         args,
         split_report: str = None,
+        node_feature_indices: dict = None,  # {node_name: [feat_idx, ...]} — per-node available features
     ):
         self.node_models = {name: m.to(args.device) for name, m in node_models.items()}
         self.node_optimizers = node_optimizers
@@ -142,6 +143,9 @@ class RCAClient:
         self.dataLoader = dataLoader
         self.args = args
         self.split_report = split_report  # human-readable train/val/test sample table
+        # Per-node feature indices: only the features available for each node are used.
+        # Empty dict means all features are used for every node (backward-compat fallback).
+        self.node_feature_indices = node_feature_indices or {}
 
         self.train_stats = {
             "trainLosses": [],
@@ -230,14 +234,17 @@ class RCAClient:
                             node_model = self.node_models[node_name]
                             node_opt = self.node_optimizers[node_name]
                             node_idx = node_info[node_name][0]
+                            feat_idx = self.node_feature_indices.get(node_name)
                             # Slice this node's features across the window
-                            node_window = [
-                                g.x[node_idx] for g in input_window
-                            ]  # list of [F]
-                            node_target = target_graph.x[node_idx]  # [F]
+                            if feat_idx is not None:
+                                node_window = [g.x[node_idx][feat_idx] for g in input_window]  # list of [f_n]
+                                node_target = target_graph.x[node_idx][feat_idx]  # [f_n]
+                            else:
+                                node_window = [g.x[node_idx] for g in input_window]  # list of [F]
+                                node_target = target_graph.x[node_idx]  # [F]
 
                             node_opt.zero_grad()
-                            pred = node_model(node_window)  # [F]
+                            pred = node_model(node_window)  # [f_n] or [F]
                             loss = F.mse_loss(pred, node_target)
 
                             if self.args.model != "dummy":
@@ -400,6 +407,9 @@ class RCAClient:
                     # Nodes absent from this sample's node_info get zero loss rows
                     # so they are neutral for anomaly scoring and RCA ranking.
                     # Index i in node_loss_raw maps to self.node_registry[i].
+                    # When per-node feature indices are set, each node is run on its own
+                    # available features; losses/recons are zero-padded back to [F] so
+                    # the downstream scoring code requires no changes.
                     num_features = target_graph.x.size(1)
                     node_loss_raw = []
                     node_recons = []
@@ -412,16 +422,23 @@ class RCAClient:
                             node_loss_raw.append(zero)
                             continue
                         node_idx = node_info[node_name][0]
-                        node_window = [
-                            g.x[node_idx] for g in input_window
-                        ]  # list of [F]
-                        recon = node_model(node_window)
-                        node_recons.append(recon)
-                        node_loss_raw.append(
-                            F.mse_loss(
-                                recon, target_graph.x[node_idx], reduction="none"
-                            )
-                        )  # [F]
+                        feat_idx = self.node_feature_indices.get(node_name)
+                        if feat_idx is not None:
+                            node_window = [g.x[node_idx][feat_idx] for g in input_window]  # list of [f_n]
+                            recon = node_model(node_window)  # [f_n]
+                            feat_loss = F.mse_loss(recon, target_graph.x[node_idx][feat_idx], reduction="none")  # [f_n]
+                            # Zero-pad back to full [F] so downstream scoring is unchanged
+                            full_recon = torch.zeros(num_features, device=device)
+                            full_recon[feat_idx] = recon
+                            full_loss = torch.zeros(num_features, device=device)
+                            full_loss[feat_idx] = feat_loss
+                        else:
+                            node_window = [g.x[node_idx] for g in input_window]  # list of [F]
+                            recon = node_model(node_window)  # [F]
+                            full_recon = recon
+                            full_loss = F.mse_loss(recon, target_graph.x[node_idx], reduction="none")  # [F]
+                        node_recons.append(full_recon)
+                        node_loss_raw.append(full_loss)
                     node_loss_raw = torch.stack(node_loss_raw, dim=0)  # [N_registry, F]
                     node_recons = torch.stack(node_recons, dim=0)  # [N_registry, F]
 
