@@ -126,7 +126,8 @@ def suggest_ml_hyperparams(trial: optuna.Trial) -> dict:
 
     Signal-detection parameters are NOT part of this search space.
     """
-    model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
+    # model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
+    model = trial.suggest_categorical("model", ["xlstm"])
 
     params = dict(
         model=model,
