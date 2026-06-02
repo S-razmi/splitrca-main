@@ -4,25 +4,25 @@ tune_ml.py – Tune ML model parameters for FedRCA using Optuna (RandomSampler).
 Only architecture / optimisation parameters are searched:
     model, hidden, lr, local_epoch, and model-specific hyper-parameters.
 
-Signal-detection / windowing parameters (ad_window, entropy thresholds, etc.)
-are treated as *fixed* and are read from a best_hyperparams.txt produced by a
-previous tune_algo.py (or the legacy tune.py) run.  The path is set with
---algo_params_file.  If multiple Pareto-front trials exist in that file the
-one with the highest GS Avg@5 is used.
+Objective: minimise the average validation reconstruction loss (val_rec_loss).
+Lower reconstruction error on normal pre-fault data means the model has learned
+a tighter normality baseline, which improves anomaly sensitivity.
+
+Windowing parameters (window_size, normalization_window_size) are read from a
+best_hyperparams.txt produced by a previous tune_algo.py run (--algo_params_file).
+If the file is absent, built-in defaults are used.
 
 Output
 ------
-After the search the best Pareto-front trial is written to:
+After the search the best trial is written to:
     <outbase>/<study_name>/best_ml_params.json
-
-This JSON file is later consumed by tune_algo.py.
 
 Usage examples
 --------------
-# 30 trials, RE2-SS dataset, algo params from previous run
+# 30 trials, RE2-SS dataset
 python tune_ml.py --n_trials 30 --data_group RE2-SS
 
-# Override the algo-params source
+# Explicit algo-params source
 python tune_ml.py --n_trials 30 --data_group RE2-OB \\
     --algo_params_file outputs/fedrca_tune_RE2-OB/best_hyperparams.txt
 
@@ -178,7 +178,11 @@ def build_args(
     algo_params: dict,
     cli_args: argparse.Namespace,
 ) -> SimpleNamespace:
-    """Merge tuned ML params + fixed algo params + CLI settings into a namespace."""
+    """Merge tuned ML params + fixed algo params + CLI settings into a namespace.
+
+    Algo params that are not in the file fall back to sensible defaults so that
+    the script can run without a pre-existing best_hyperparams.txt.
+    """
     return SimpleNamespace(
         # ── CLI fixed ─────────────────────────────────────────────────────
         seed=cli_args.seed,
@@ -203,9 +207,16 @@ def build_args(
         save_weights=cli_args.save_weights,
         save_pickles=cli_args.save_pickles,
         load_weights=cli_args.load_weights,
-        # ── algorithm params (fixed, from best_hyperparams.txt) ──────────
-        **algo_params,
-        # ── tuned ML params (may override algo_params keys if any clash) ─
+        # ── windowing / normalisation params (from algo-params file or defaults) ──
+        window_size=algo_params.get("window_size", 10),
+        normalization_window_size=algo_params.get("normalization_window_size", 27),
+        # AD params are not used for the recon-loss objective but evaluate() needs them
+        ad_window=algo_params.get("ad_window", 10),
+        entropy_drop_thresh=algo_params.get("entropy_drop_thresh", 0.4),
+        mean_elev_thresh=algo_params.get("mean_elev_thresh", 2.0),
+        std_elev_thresh=algo_params.get("std_elev_thresh", 2.0),
+        rca_lookback=algo_params.get("rca_lookback", 0),
+        # ── tuned ML params ───────────────────────────────────────────────
         **ml_hp,
     )
 
@@ -219,8 +230,13 @@ def objective(
     trial: optuna.Trial,
     cli_args: argparse.Namespace,
     algo_params: dict,
-) -> tuple[float, float]:
-    """Minimise |avg_delay|, maximise GS RCA Macro-Avg@5."""
+) -> float:
+    """Minimise the average validation reconstruction loss (val_rec_loss).
+
+    Lower reconstruction error on normal pre-fault data means the model has
+    learned a tighter normality baseline, which improves anomaly sensitivity.
+    Reconstruction loss is averaged across all clients / datasets.
+    """
     ml_hp = suggest_ml_hyperparams(trial)
     args = build_args(ml_hp, algo_params, cli_args)
 
@@ -255,6 +271,8 @@ def objective(
         "trace-cp-contribution",
         "trace-out-edge-p95",
     ]
+
+    rec_losses: list[float] = []
 
     for dataset_dir in dirs:
         try:
@@ -303,26 +321,29 @@ def objective(
             continue
 
         try:
-            eval_res = client.evaluate(
-                loader_name="val",
-                ad_window=args.ad_window,
-                entropy_drop_thresh=args.entropy_drop_thresh,
-                mean_elev_thresh=args.mean_elev_thresh,
-                std_elev_thresh=args.std_elev_thresh,
-                rca_lookback=args.rca_lookback,
-            )
-            avg_delay = eval_res["avg_delay_steps"]
-            abs_delay = abs(avg_delay)
-            gs_avg5 = eval_res["gs_rca_macro_avg5"]
-
-            print(
-                f"\n[Trial {trial.number}] "
-                f"|Delay|={abs_delay:.2f} | GS Avg@5={gs_avg5:.4f} | "
-                f"ML params: { {k: v for k, v in ml_hp.items()} }"
-            )
-            return abs_delay, gs_avg5
+            for client in clients:
+                eval_res = client.evaluate(
+                    loader_name="val",
+                    ad_window=args.ad_window,
+                    entropy_drop_thresh=args.entropy_drop_thresh,
+                    mean_elev_thresh=args.mean_elev_thresh,
+                    std_elev_thresh=args.std_elev_thresh,
+                    rca_lookback=args.rca_lookback,
+                )
+                rec_losses.append(eval_res["val_rec_loss"])
         except Exception as exc:
             print(f"[Trial {trial.number}] Evaluation failed: {exc}")
+
+    if not rec_losses:
+        raise optuna.exceptions.TrialPruned("No clients produced a valid result.")
+
+    avg_rec_loss = float(np.mean(rec_losses))
+    print(
+        f"\n[Trial {trial.number}] "
+        f"Recon Loss={avg_rec_loss:.6f} | "
+        f"ML params: { {k: v for k, v in ml_hp.items()} }"
+    )
+    return avg_rec_loss
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -381,7 +402,7 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     cli_args = parse_args()
 
-    # ── Resolve algo params ───────────────────────────────────────────────
+    # ── Resolve algo params (optional — only window sizes are needed) ─────
     algo_file = cli_args.algo_params_file or _infer_algo_params_file(
         cli_args.data_group, cli_args.outbase
     )
@@ -392,9 +413,10 @@ if __name__ == "__main__":
         for k, v in algo_params.items():
             print(f"  {k} = {v}")
     else:
-        raise FileNotFoundError(
-            f"Algorithm params file not found: {algo_file!r}. "
-            "Run tune_algo.py first, or pass --algo_params_file explicitly."
+        algo_params = {}
+        print(
+            "[tune_ml] No algo params file found — using built-in defaults for "
+            "window_size and normalization_window_size."
         )
 
     # ── Optuna storage ────────────────────────────────────────────────────
@@ -411,7 +433,7 @@ if __name__ == "__main__":
         existing = optuna.load_study(
             study_name=cli_args.study_name, storage=cli_args.storage
         )
-        if len(existing.directions) != 2:
+        if len(existing.directions) != 1:
             print(
                 f"Dropping existing study '{cli_args.study_name}' (wrong # objectives)."
             )
@@ -423,7 +445,7 @@ if __name__ == "__main__":
 
     study = optuna.create_study(
         study_name=cli_args.study_name,
-        directions=["minimize", "maximize"],
+        direction="minimize",
         sampler=sampler,
         storage=cli_args.storage,
         load_if_exists=True,
@@ -438,41 +460,30 @@ if __name__ == "__main__":
     )
 
     # ── Results summary ───────────────────────────────────────────────────
-    pareto = study.best_trials
+    best_trial = study.best_trial
     print("\n" + "=" * 70)
-    print(f"Pareto-optimal ML trials ({len(pareto)} total):")
-    for t in pareto:
-        abs_delay, gs5 = t.values
-        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} | GS Avg@5={gs5:.4f}")
-        for k, v in t.params.items():
-            print(f"      {k:35s} = {v}")
+    print(f"Best trial: #{best_trial.number} | Recon Loss={best_trial.value:.6f}")
+    for k, v in best_trial.params.items():
+        print(f"  {k:35s} = {v}")
     print("=" * 70)
 
-    # ── Save Pareto front text summary ────────────────────────────────────
+    # ── Save text summary ─────────────────────────────────────────────────
     opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
     os.makedirs(opt_dir, exist_ok=True)
 
     summary_path = os.path.join(opt_dir, "best_ml_params.txt")
     with open(summary_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
+        f.write("Objective : minimize val_rec_loss\n\n")
         f.write(
-            "Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n"
+            f"Best trial: #{best_trial.number} | Recon Loss={best_trial.value:.6f}\n"
         )
-        f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
-        for t in pareto:
-            abs_delay, gs5 = t.values
-            f.write(
-                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
-            )
-            for k, v in t.params.items():
-                f.write(f"  {k} = {v}\n")
-            f.write("\n")
+        for k, v in best_trial.params.items():
+            f.write(f"  {k} = {v}\n")
     print(f"Summary saved to: {summary_path}")
 
     # ── Save best ML params as JSON (for use by tune_algo.py) ────────────
-    if pareto:
-        best_trial = max(pareto, key=lambda t: t.values[1])  # highest GS Avg@5
-        json_path = os.path.join(opt_dir, "best_ml_params.json")
-        with open(json_path, "w") as f:
-            json.dump(best_trial.params, f, indent=2)
-        print(f"Best ML params (Trial #{best_trial.number}) saved to: {json_path}")
+    json_path = os.path.join(opt_dir, "best_ml_params.json")
+    with open(json_path, "w") as f:
+        json.dump(best_trial.params, f, indent=2)
+    print(f"Best ML params (Trial #{best_trial.number}) saved to: {json_path}")
