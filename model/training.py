@@ -3,6 +3,7 @@ import os
 import resource
 import time
 from datetime import datetime
+import numpy as np
 import torch
 from pathlib import Path
 
@@ -106,31 +107,40 @@ def run_env(
     if args.load_weights:
         print(f"Loading weights from {args.load_weights}...")
         try:
-            path = Path(args.load_weights) / f"best_weights_{dataset}.pt"
-            saved_weights = torch.load(path, map_location=args.device)
-            if "aggregated_node_weights" in saved_weights:
+            _load_weights_dir = Path(args.load_weights) / "weights"
+            if _load_weights_dir.exists():
+                # Per-node format: one .pt file per node inside weights/
+                loaded_node_weights = {}
+                for pt_file in sorted(_load_weights_dir.glob("*.pt")):
+                    node_name = pt_file.stem
+                    loaded_node_weights[node_name] = torch.load(pt_file, map_location=args.device)
                 for client in clients:
-                    client.set_public_weights(saved_weights["aggregated_node_weights"])
+                    client.set_public_weights(loaded_node_weights)
+                print(f"Successfully loaded per-node weights ({len(loaded_node_weights)} nodes).")
             else:
-                for client in clients:
-                    if client.id in saved_weights:
-                        client.set_public_weights(saved_weights[client.id])
-            print(f"Successfully loaded weights.")
+                # Legacy single-file format
+                path = Path(args.load_weights) / f"best_weights_{dataset}.pt"
+                saved_weights = torch.load(path, map_location=args.device)
+                if "aggregated_node_weights" in saved_weights:
+                    for client in clients:
+                        client.set_public_weights(saved_weights["aggregated_node_weights"])
+                else:
+                    for client in clients:
+                        if client.id in saved_weights:
+                            client.set_public_weights(saved_weights[client.id])
+                print("Successfully loaded weights (legacy format).")
         except Exception as e:
             print(f"Failed to load weights: {e}")
             return
         COMMUNICATION_ROUNDS = 1
 
-    best_val_res = -1.0
-    # Best weights are always kept in memory so that parallel SLURM jobs writing
-    # to the same filesystem cannot clobber each other's checkpoint files.
-    # When save_weights=True the snapshot is ALSO written to out_dir for archival,
-    # but the in-memory copy is always what's used to restore before test eval.
-    _best_weights_snapshot: dict | None = None   # in-memory checkpoint
-
-    # Disk path (only used when save_weights=True)
-    _weight_filename = "best_weights.pt"
-    best_weights_path = os.path.join(out_dir, _weight_filename) if out_dir else None
+    # Per-node best weights tracked independently by reconstruction error.
+    # best_node_recon: {node_name -> best val recon error seen so far}
+    # _best_node_weights: {node_name -> state_dict}  (in-memory, always authoritative)
+    # On disk (when save_weights=True): {out_dir}/weights/{node_name}.pt
+    best_node_recon: dict = {}
+    _best_node_weights: dict = {}
+    _weights_dir = os.path.join(out_dir, "weights") if out_dir else None
 
     # -----------------------------------------------------------
     # Main Communication Loop
@@ -204,6 +214,8 @@ def run_env(
                 {} if getattr(args, "save_pickles", False) else None
             )
 
+            _round_node_recon: dict = {}  # {client_name: {node_name: float}}
+
             for client in clients:
                 # A. Get Training Loss (from last step of local training)
                 # Handle case where client wasn't selected this round (use last known)
@@ -226,6 +238,7 @@ def run_env(
                     csv_file=eval_csv,
                     save_dir=out_dir,
                 )
+                _round_node_recon[client.name] = eval_results.get("per_node_val_recon", {})
 
                 train_eval_results = client.evaluate(
                     loader_name="train",
@@ -394,43 +407,50 @@ def run_env(
             )
 
             # ----------------------------------------------------
-            # Track Best Weights (always in memory; optionally on disk)
+            # Track Best Weights per Node (by reconstruction error)
+            # Each node's weights are saved independently when its
+            # validation reconstruction error improves vs. its own history.
             # ----------------------------------------------------
             if not getattr(args, "load_weights", ""):
-                if w_val_gs_macro_avg_5 > best_val_res:
-                    best_val_res = w_val_gs_macro_avg_5
-                    # --- Capture snapshot in memory (always) ---
-                    # get_public_weights() → {node_name: state_dict}
-                    # state_dict            → {param_name: tensor}
-                    # We must clone at the tensor level (two levels deep).
-                    def _clone_weights(node_weights: dict) -> dict:
-                        return {
-                            node_name: {
-                                param: t.cpu().clone()
-                                for param, t in sd.items()
-                            }
-                            for node_name, sd in node_weights.items()
-                        }
+                # Aggregate per-node recon across clients (average)
+                _node_recon_agg: dict = {}
+                for _client_node_recon in _round_node_recon.values():
+                    for _node_name, _recon in _client_node_recon.items():
+                        if _node_name not in _node_recon_agg:
+                            _node_recon_agg[_node_name] = []
+                        _node_recon_agg[_node_name].append(_recon)
 
-                    if args.enable_fl and hasattr(server, "aggregated_node_weights"):
-                        _best_weights_snapshot = {
-                            "aggregated_node_weights": _clone_weights(
-                                server.aggregated_node_weights
-                            )
-                        }
-                    else:
-                        _best_weights_snapshot = {
-                            client.id: _clone_weights(client.get_public_weights())
-                            for client in clients
-                        }
-                    print(
-                        f"Validation score (Macro-Avg@5) improved to {best_val_res:.4f}."
-                        + (f" Saving weights to {best_weights_path}" if getattr(args, "save_weights", False) and best_weights_path else "")
-                    )
-                    # --- Optionally persist to disk inside out_dir ---
-                    if getattr(args, "save_weights", False) and best_weights_path:
-                        os.makedirs(os.path.dirname(best_weights_path), exist_ok=True)
-                        torch.save(_best_weights_snapshot, best_weights_path)
+                _improved_nodes = []
+                for _node_name, _recon_list in _node_recon_agg.items():
+                    _valid = [r for r in _recon_list if r < float("inf")]
+                    if not _valid:
+                        continue
+                    _avg_recon = float(np.mean(_valid))
+                    if _avg_recon < best_node_recon.get(_node_name, float("inf")):
+                        best_node_recon[_node_name] = _avg_recon
+                        # Retrieve current state_dict for this node
+                        _sd = None
+                        if args.enable_fl and hasattr(server, "aggregated_node_weights") and _node_name in server.aggregated_node_weights:
+                            _sd = server.aggregated_node_weights[_node_name]
+                        else:
+                            for _c in clients:
+                                if _node_name in _c.node_models:
+                                    _sd = _c.node_models[_node_name].state_dict()
+                                    break
+                        if _sd is not None:
+                            _best_node_weights[_node_name] = {p: t.cpu().clone() for p, t in _sd.items()}
+                            _improved_nodes.append(f"{_node_name}({_avg_recon:.4f})")
+                            if getattr(args, "save_weights", False) and _weights_dir:
+                                os.makedirs(_weights_dir, exist_ok=True)
+                                torch.save(
+                                    _best_node_weights[_node_name],
+                                    os.path.join(_weights_dir, f"{_node_name}.pt"),
+                                )
+                if _improved_nodes:
+                    _summary = ", ".join(_improved_nodes[:5])
+                    _ellipsis = "..." if len(_improved_nodes) > 5 else ""
+                    print(f"  Best weights updated for {len(_improved_nodes)} node(s): {_summary}{_ellipsis}"
+                          + (f" → {_weights_dir}/" if getattr(args, "save_weights", False) and _weights_dir else ""))
 
     # -----------------------------------------------------------
     # Post-Training: Test Evaluation (only when --test is set)
@@ -440,19 +460,12 @@ def run_env(
 
     # Restore best weights before testing — always from the in-memory snapshot
     # so that parallel SLURM jobs cannot interfere via a shared checkpoint file.
-    if _best_weights_snapshot is not None and not getattr(args, "load_weights", ""):
-        print("\nRestoring best validation weights from memory for test evaluation...")
+    if _best_node_weights and not getattr(args, "load_weights", ""):
+        print(f"\nRestoring best per-node weights from memory for test evaluation ({len(_best_node_weights)} nodes)...")
         try:
-            if "aggregated_node_weights" in _best_weights_snapshot:
-                for client in clients:
-                    client.set_public_weights(
-                        _best_weights_snapshot["aggregated_node_weights"]
-                    )
-            else:
-                for client in clients:
-                    if client.id in _best_weights_snapshot:
-                        client.set_public_weights(_best_weights_snapshot[client.id])
-            print("Best weights restored successfully.")
+            for client in clients:
+                client.set_public_weights(_best_node_weights)
+            print("Best per-node weights restored successfully.")
         except Exception as e:
             print(f"Warning: failed to restore best weights: {e}")
 

@@ -307,6 +307,7 @@ class RCAClient:
         y_det_pred = []  # per-timestep prediction:   1 if alarm confirmed, 0 otherwise
 
         recon_losses_norm = []
+        node_recon_losses_norm: dict = {name: [] for name in self.node_registry}
 
         with torch.no_grad():
             for sample_idx, sample in enumerate(loader):
@@ -440,6 +441,9 @@ class RCAClient:
 
                     if t_fault is not None and current_step < t_fault:
                         recon_losses_norm.append(loss_val)
+                        _per_node_step_loss = loss_vector_np.mean(axis=1)  # [N_registry]
+                        for _ni, _nn in enumerate(self.node_registry):
+                            node_recon_losses_norm[_nn].append(float(_per_node_step_loss[_ni]))
                     sample_losses.append(loss_val)
 
                     scores = loss_vector_np
@@ -1185,6 +1189,11 @@ class RCAClient:
             except Exception as e:
                 print(f"Failed to save node loss sequences: {e}")
 
+        per_node_val_recon = {
+            name: float(np.mean(losses)) if losses else float("inf")
+            for name, losses in node_recon_losses_norm.items()
+        }
+
         return {
             "val_rec_loss": avg_rec_val,
             "ad_f1_score": ad_f1,
@@ -1195,6 +1204,7 @@ class RCAClient:
             "rca_macro_avg5": rca_macro_avg,
             "gs_rca_acc": [gs_glob_1, gs_glob_3, gs_glob_5, gs_avg],
             "gs_rca_macro_avg5": gs_macro_avg,
+            "per_node_val_recon": per_node_val_recon,
         }
 
     def get_public_weights(self):
