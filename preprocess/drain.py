@@ -1,3 +1,4 @@
+import re
 import torch
 from drain3 import TemplateMiner
 from drain3.template_miner_config import TemplateMinerConfig
@@ -5,6 +6,32 @@ from collections import defaultdict, Counter
 import pandas as pd
 import numpy as np
 from scipy.stats import entropy
+
+# Compiled regex that matches log lines indicating an error condition.
+# Patterns are drawn from the three microservice datasets (SS, TT, OB):
+#   - "ERROR" word       — explicit Java/Go/Spring-Boot log level
+#   - exception          — Java/Python exceptions (I/O exception, ProcessingException, …)
+#   - failed             — operation failures
+#   - fatal              — fatal errors
+#   - timeout/timed out  — request or connection timeouts
+#   - connection refused/reset — network-level failures
+#   - upstream connect error   — Envoy/Istio proxy failures
+#   - service unavailable      — availability failures
+#   - HTTP 5xx in JSON body    — {"statusCode":503, …} pattern in order responses
+#   - HTTP 5xx in access log   — Nginx "GET /path HTTP/1.1" 503 format
+_ERROR_RE = re.compile(
+    r'(?<!\w)ERROR(?!\w)'               # explicit ERROR log level
+    r'|(?i)\bexception\b'               # Java/Python exceptions
+    r'|(?i)\bfailed\b'                  # operation failures
+    r'|(?i)\bfatal\b'                   # fatal errors
+    r'|(?i)\btimed?\s*out\b'            # timeout / timed out
+    r'|(?i)connection\s+refused'        # connection refused
+    r'|(?i)connection\s+reset'          # connection reset
+    r'|(?i)upstream\s+connect\s+error'  # Envoy/proxy upstream errors
+    r'|(?i)service\s+unavailable'       # service unavailability
+    r'|"statusCode"\s*:\s*5\d{2}'       # JSON HTTP 5xx (Order response bodies)
+    r'|"\s5[0-9]{2}\s'                  # access-log HTTP 5xx  ("GET /path" 503 -)
+)
 
 
 def extract_log_features(df, input_freq="1min", baseline_stats=None):
@@ -21,15 +48,17 @@ def extract_log_features(df, input_freq="1min", baseline_stats=None):
 
         probs = np.array(list(template_counts.values())) / total_logs
 
+        error_count = int(
+            g["message"].astype(str).str.contains(_ERROR_RE, regex=True).sum()
+        )
+
         feat = {
             "container": service,
             "window_start": wstart,
             "log_volume": total_logs,
-            # Entropy of template distribution
             "template_entropy": entropy(probs),
-            # Number of distinct templates
             "num_templates": len(template_counts),
-            # New template ratio
+            "error_count": error_count,
         }
 
         # Optional: KL divergence from baseline
