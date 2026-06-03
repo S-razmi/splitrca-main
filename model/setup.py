@@ -88,15 +88,25 @@ def prepare_datasets(
             use_metrics,
             window_size=normalization_window_size,
         )
+    # collate_sequence processes exactly one sequence at a time (stateful rolling
+    # window logic in client.py is incompatible with true batching).  Any
+    # batch_size > 1 would silently drop all but the first sample per batch.
+    if batch_size != 1:
+        import warnings
+        warnings.warn(
+            f"batch_size={batch_size} is ignored: collate_sequence processes one "
+            "sequence at a time. DataLoaders will use batch_size=1.",
+            stacklevel=2,
+        )
     train_loader = DataLoader(
-        train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_sequence
+        train_ds, batch_size=1, shuffle=True, collate_fn=collate_sequence
     )
 
     val_loader = DataLoader(
-        val_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
+        val_ds, batch_size=1, shuffle=False, collate_fn=collate_sequence
     )
     test_loader = DataLoader(
-        test_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_sequence
+        test_ds, batch_size=1, shuffle=False, collate_fn=collate_sequence
     )
 
     print(
