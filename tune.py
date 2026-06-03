@@ -46,7 +46,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         # ── architecture ──────────────────────────────────────────────────
         model=model,
         # hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64]),
-        hidden=16,
+        hidden=64,
         # ── optimisation ─────────────────────────────────────────────────
         # lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
         lr=1e-3,
@@ -69,9 +69,9 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             batch_size=1,
             # ── signal-based anomaly detection ──────────────────────────────
             ad_window=trial.suggest_int("ad_window", 5, 20),
-            entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.8),
-            mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 0.5, 5.0),
-            std_elev_thresh=trial.suggest_float("std_elev_thresh", 0.5, 5.0),
+            entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.9),
+            mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 1.1, 5.0),
+            std_elev_thresh=trial.suggest_float("std_elev_thresh", 1.1, 5.0),
             # disabled_signals=["errors", "traffic", "saturation"],
             signal_vote_threshold=3,
             rca_lookback=trial.suggest_int("rca_lookback", 0, 15, step=5),
@@ -197,7 +197,6 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
         try:
             splited_data = prepare_datasets(
                 dataset=dataset_dir,
-                batch_size=args.batch_size,
                 seed=args.seed,
                 train_ratio=args.split_ratio,
                 use_logs=args.use_logs,
