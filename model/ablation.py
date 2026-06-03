@@ -25,6 +25,7 @@ class AblationConfig:
     use_pagerank: bool = False
     pagerank_alpha: float = 0.85
     num_probe_channels: int = 4
+    use_gs_rca: bool = True
     enabled_signals: dict[str, bool] = field(
         default_factory=lambda: {sig: True for sig in SIGNAL_KEYS}
     )
@@ -111,7 +112,7 @@ class AblationConfig:
         if self.experiment_name:
             return self.experiment_name
 
-        parts = ["GS"]
+        parts = ["GS"] if self.use_gs_rca else ["SumRCA"]
         if not self.use_floor_removal:
             parts.append("no_floor")
         if not self.use_confidence_weighting:

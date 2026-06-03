@@ -246,11 +246,7 @@ _EVAL_DETAIL_NUMERIC = [
     "AC@3",
     "AC@5",
     "Avg@5",
-    "GS@1",
-    "GS@3",
-    "GS@5",
-    "GS Avg@5",
-    "GS Entropy",
+    "RCA Entropy",
 ]
 
 _TEST_SUMMARY_NUMERIC = [
@@ -303,7 +299,11 @@ def aggregate_eval_details(repeat_dirs, repeats_root):
     if numeric_cols:
         if "Samples" in avg.columns and avg["Samples"].sum() > 0:
             total_samples = avg["Samples"].sum()
-            overall_row = {"Client": "Overall", "Fault Type": "all", "Samples": total_samples}
+            overall_row = {
+                "Client": "Overall",
+                "Fault Type": "all",
+                "Samples": total_samples,
+            }
             for col in numeric_cols:
                 if col != "Samples":
                     overall_row[col] = (avg[col] * avg["Samples"]).sum() / total_samples
@@ -443,32 +443,8 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     "AC@3",
                     "AC@5",
                     "Avg@5",
-                    "GS@1",
-                    "GS@3",
-                    "GS@5",
-                    "GS Avg@5",
                 ]
                 for _, row in sub.iterrows():
-                    gs1 = (
-                        f"{row['GS@1']:.2f}"
-                        if "GS@1" in row.index and pd.notna(row.get("GS@1"))
-                        else "-"
-                    )
-                    gs3 = (
-                        f"{row['GS@3']:.2f}"
-                        if "GS@3" in row.index and pd.notna(row.get("GS@3"))
-                        else "-"
-                    )
-                    gs5 = (
-                        f"{row['GS@5']:.2f}"
-                        if "GS@5" in row.index and pd.notna(row.get("GS@5"))
-                        else "-"
-                    )
-                    gsav = (
-                        f"{row['GS Avg@5']:.2f}"
-                        if "GS Avg@5" in row.index and pd.notna(row.get("GS Avg@5"))
-                        else "-"
-                    )
                     t.add_row(
                         [
                             row["Fault Type"],
@@ -483,10 +459,6 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                             f"{row['AC@3']:.2f}",
                             f"{row['AC@5']:.2f}",
                             f"{row['Avg@5']:.2f}",
-                            gs1,
-                            gs3,
-                            gs5,
-                            gsav,
                         ]
                     )
                 f.write(str(t) + "\n")
@@ -636,7 +608,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-SS"],
+        default=["RE2-TT"],
     )
     parser.add_argument(
         "--window_size", help="Window size for historical graphs", type=int, default=10
@@ -757,6 +729,13 @@ if __name__ == "__main__":
         action="store_true",
         help="Save the best weights based on validation F1.",
         default=True,
+    )
+    parser.add_argument(
+        "--eval_train",
+        action="store_true",
+        default=False,
+        help="Run full RCA evaluation on the training split each round. "
+        "When disabled (default), only the training reconstruction loss is reported.",
     )
     parser.add_argument(
         "--save_pickles",

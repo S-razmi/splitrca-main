@@ -9,7 +9,7 @@ from prettytable import PrettyTable
 
 from model.ablation import AblationConfig
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
-from model.golden_signal_rca import rank_root_causes as gs_rank_root_causes
+from model.rca import rank_root_causes as _rca_rank
 
 # ---------------------------------------------------------------------------
 # Golden-signal feature categorisation — explicit per-feature lookup
@@ -285,8 +285,6 @@ class RCAClient:
         mean_elev_thresh=2.0,
         std_elev_thresh=2.0,
         rca_lookback=0,
-        pagerank_alpha=0.85,
-        use_pagerank=True,
         ablation_config=None,
         percentile_q=95.0,
         log_file=None,
@@ -343,14 +341,11 @@ class RCAClient:
                         "fp": 0,
                         "tn": 0,
                         "delays": [],
-                        "sample_ac1": [],
-                        "sample_ac3": [],
-                        "sample_ac5": [],
-                        "gs_ac1": [],
-                        "gs_ac3": [],
-                        "gs_ac5": [],
-                        "gs_avg5": [],
-                        "gs_entropy": [],
+                        "rca_ac1": [],
+                        "rca_ac3": [],
+                        "rca_ac5": [],
+                        "rca_avg5": [],
+                        "rca_entropy": [],
                         "sample_recon": [],
                         "count": 0,
                     }
@@ -366,9 +361,6 @@ class RCAClient:
                 sample_losses = []
 
                 # RCA Tracking for this sample
-                current_sample_hits_1 = 0
-                current_sample_hits_3 = 0
-                current_sample_hits_5 = 0
                 current_sample_fault_steps_gt = 0
 
                 sample_loss_maps = []
@@ -376,7 +368,7 @@ class RCAClient:
                 sample_pred_rc = []
                 sample_anomaly_state = []
                 anomaly_scores = []
-                final_rc_indices = None
+
 
                 # --- Signal-based Anomaly Detection State ---
                 _AD_SIGNALS = ["latency", "errors", "traffic", "saturation"]
@@ -645,50 +637,18 @@ class RCAClient:
                         running_cum_scores if running_cum_scores is not None else scores
                     )
 
-                    # Per-node anomaly score: single scalar mean (one_scalar) or max-signal
+                    # Per-node anomaly score: mean over features — used for per-step pred RC tracking
                     anomaly_scores_max = _cum.mean(axis=1)  # [N]
+                    rc_indices = np.argsort(anomaly_scores_max)[::-1]
 
-                    if use_pagerank and len(self.node_registry) > 0:
-                        try:
-                            A, _ = build_microservice_graph(
-                                self.name, self.node_registry
-                            )
-                            ranking = pagerank(
-                                W=A,
-                                anomaly_scores=anomaly_scores_max,
-                                alpha=pagerank_alpha,
-                            )
-                            rc_indices = np.argsort(ranking)[::-1]
-                        except Exception as e:
-                            print(
-                                f"PageRank ranking failed: {e}. Falling back to default ranking."
-                            )
-                            rc_indices = np.argsort(anomaly_scores_max)[::-1]
-                    else:
-                        rc_indices = np.argsort(anomaly_scores_max)[
-                            ::-1
-                        ]  # high score = anomaly
+                    node_names = self.node_registry  # stable list; index i == node_registry[i]
 
-                    # Check RCA Accuracy — use stable registry for name lookup
-                    true_rc_list = target_graph.get("root_cause", [None])
-                    true_rc = (
-                        true_rc_list[0]
-                        if isinstance(true_rc_list, list)
-                        else true_rc_list
-                    )
-                    node_names = (
-                        self.node_registry
-                    )  # stable list; index i == node_registry[i]
-
-                    # Record Predicted RC (Top 1)
+                    # Record Predicted RC (Top 1) for visualisation/analysis
                     if node_names and rc_indices[0] < len(node_names):
                         pred_rc_name = node_names[rc_indices[0]]
                     else:
                         pred_rc_name = str(rc_indices[0])
                     sample_pred_rc.append(pred_rc_name)
-
-                    # Update final RC indices for this step (will keep the last one after loop)
-                    final_rc_indices = rc_indices
 
                     # --- Per-timestep AD labelling ---
                     ts_gt = (
@@ -709,22 +669,6 @@ class RCAClient:
                             if not detected:
                                 detected = True
 
-                            # Check Top-K RCA
-                            # top_nodes are the indices in rc_indices
-                            top_nodes = rc_indices
-
-                            if true_rc and node_names:
-                                try:
-                                    true_idx = node_names.index(true_rc)
-                                    if true_idx in top_nodes[:1]:
-                                        current_sample_hits_1 += 1
-                                    if true_idx in top_nodes[:3]:
-                                        current_sample_hits_3 += 1
-                                    if true_idx in top_nodes[:5]:
-                                        current_sample_hits_5 += 1
-                                except ValueError:
-                                    pass
-
                     # --- Per-step TP/FN/FP/TN for the table ---
                     if ts_gt == 1:
                         if ts_pred == 1:
@@ -741,10 +685,10 @@ class RCAClient:
                 avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
                 per_fault_stats[fault_type]["sample_recon"].append(avg_sample_loss)
 
-                # --- Golden-signal RCA (always computed, regardless of save_dir) ---
-                _gs_ac1 = _gs_ac3 = _gs_ac5 = 0.0
-                _gs_entropy = 0.0
-                _gs_sample_data = None
+                # --- RCA: rank root causes via the configured method ---
+                _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
+                _rca_entropy = 0.0
+                _rca_sample_data = None
                 ref_graph = (
                     seq[t_fault]
                     if t_fault is not None and t_fault < len(seq)
@@ -768,18 +712,16 @@ class RCAClient:
                                     else None
                                 )
                                 for _cat, _idx in self.feature_category_indices.items()
-                                # if _cat in _CATEGORY_WEIGHTS
                             }
-                    # Trim loss_map to [detection - rca_lookback, end) so GS RCA
-                    # only scores the post-detection (plus lookback) window.
+                    # Trim loss_map to [detection - rca_lookback, end) for RCA scoring.
                     if detection_time is not None:
                         _det_buf_idx = detection_time - window_size
-                        _gs_start = max(0, _det_buf_idx - rca_lookback)
-                        _gs_loss_map = np.stack(sample_loss_maps[_gs_start:], axis=0)
+                        _rca_start = max(0, _det_buf_idx - rca_lookback)
+                        _rca_loss_map = np.stack(sample_loss_maps[_rca_start:], axis=0)
                     else:
-                        _gs_loss_map = np.stack(sample_loss_maps, axis=0)
-                    _gs_sample_data = {
-                        "loss_map": _gs_loss_map,
+                        _rca_loss_map = np.stack(sample_loss_maps, axis=0)
+                    _rca_sample_data = {
+                        "loss_map": _rca_loss_map,
                         "run": sample[0].run,
                         "dataset": self.name,
                         "client": self.name,
@@ -818,24 +760,25 @@ class RCAClient:
                             list(scalar_entropy_hist) if _one_scalar else []
                         ),
                     }
-                    gs_result = gs_rank_root_causes(_gs_sample_data, ablation_config)
-                    gs_ranked = gs_result["ranked_nodes"]
-                    _gs_ac1 = 1.0 if root_cause in gs_ranked[:1] else 0.0
-                    _gs_ac3 = 1.0 if root_cause in gs_ranked[:3] else 0.0
-                    _gs_ac5 = 1.0 if root_cause in gs_ranked[:5] else 0.0
-                    _gs_entropy = float(np.mean(list(gs_result["entropy"].values())))
+                    rca_result = _rca_rank(_rca_sample_data, ablation_config)
+                    rca_ranked = rca_result["ranked_nodes"]
+                    _rca_ac1 = 1.0 if root_cause in rca_ranked[:1] else 0.0
+                    _rca_ac3 = 1.0 if root_cause in rca_ranked[:3] else 0.0
+                    _rca_ac5 = 1.0 if root_cause in rca_ranked[:5] else 0.0
+                    entropy_vals = rca_result.get("entropy", {})
+                    if entropy_vals:
+                        _rca_entropy = float(np.mean(list(entropy_vals.values())))
                 except Exception:
-                    _gs_entropy = 0.0
                     pass
-                per_fault_stats[fault_type]["gs_ac1"].append(_gs_ac1)
-                per_fault_stats[fault_type]["gs_ac3"].append(_gs_ac3)
-                per_fault_stats[fault_type]["gs_ac5"].append(_gs_ac5)
-                per_fault_stats[fault_type]["gs_avg5"].append(
-                    np.mean([_gs_ac1, _gs_ac3, _gs_ac5])
+                per_fault_stats[fault_type]["rca_ac1"].append(_rca_ac1)
+                per_fault_stats[fault_type]["rca_ac3"].append(_rca_ac3)
+                per_fault_stats[fault_type]["rca_ac5"].append(_rca_ac5)
+                per_fault_stats[fault_type]["rca_avg5"].append(
+                    np.mean([_rca_ac1, _rca_ac3, _rca_ac5])
                 )
-                per_fault_stats[fault_type]["gs_entropy"].append(_gs_entropy)
+                per_fault_stats[fault_type]["rca_entropy"].append(_rca_entropy)
 
-                if node_loss_sequences is not None and _gs_sample_data is not None:
+                if node_loss_sequences is not None and _rca_sample_data is not None:
                     if fault_type not in node_loss_sequences:
                         node_loss_sequences[fault_type] = []
                     try:
@@ -859,7 +802,7 @@ class RCAClient:
                             axis=0,
                         )
                         sample_data = {
-                            **_gs_sample_data,
+                            **_rca_sample_data,
                             "predictions": pred_arr,
                             "full_seq_input": input_arr,
                             "normalized_input": norm_input_arr,
@@ -870,24 +813,6 @@ class RCAClient:
                     except Exception as e:
                         print(f"Error stacking for {fault_type}: {e}")
 
-                s_ac1, s_ac3, s_ac5 = 0.0, 0.0, 0.0
-
-                # RCA: evaluate on the last step's cumulative ranking
-                if final_rc_indices is not None and true_rc and node_names:
-                    try:
-                        true_idx = node_names.index(true_rc)
-                        if true_idx in final_rc_indices[:1]:
-                            s_ac1 = 1.0
-                        if true_idx in final_rc_indices[:3]:
-                            s_ac3 = 1.0
-                        if true_idx in final_rc_indices[:5]:
-                            s_ac5 = 1.0
-                    except ValueError:
-                        pass
-
-                per_fault_stats[fault_type]["sample_ac1"].append(s_ac1)
-                per_fault_stats[fault_type]["sample_ac3"].append(s_ac3)
-                per_fault_stats[fault_type]["sample_ac5"].append(s_ac5)
 
                 # Per-sample TP/FN for the table (detection = at least one confirmed alarm in fault window)
                 if detected:
@@ -922,12 +847,9 @@ class RCAClient:
                         det_status,
                         d_val,
                         f"{avg_sample_loss:.4f}",
-                        f"{s_ac1:.2f}",
-                        f"{s_ac3:.2f}",
-                        f"{s_ac5:.2f}",
-                        f"{_gs_ac1:.2f}",
-                        f"{_gs_ac3:.2f}",
-                        f"{_gs_ac5:.2f}",
+                        f"{_rca_ac1:.2f}",
+                        f"{_rca_ac3:.2f}",
+                        f"{_rca_ac5:.2f}",
                     ]
                 )
 
@@ -942,50 +864,23 @@ class RCAClient:
         else:
             ad_prec = ad_rec = ad_f1 = 0.0
 
-        # RCA Global (Average of per-sample averages)
-        all_ac1 = []
-        all_ac3 = []
-        all_ac5 = []
+        # RCA Global (average of per-sample scores from the active RCA method)
+        all_ac1, all_ac3, all_ac5 = [], [], []
+        fault_avg5_list = []
         for f_type, stats in per_fault_stats.items():
-            if f_type != "Normal":
-                all_ac1.extend(stats["sample_ac1"])
-                all_ac3.extend(stats["sample_ac3"])
-                all_ac5.extend(stats["sample_ac5"])
+            if f_type != "Normal" and stats["rca_ac1"]:
+                all_ac1.extend(stats["rca_ac1"])
+                all_ac3.extend(stats["rca_ac3"])
+                all_ac5.extend(stats["rca_ac5"])
+                fault_avg5_list.append(
+                    np.mean([np.mean(stats["rca_ac1"]), np.mean(stats["rca_ac3"]), np.mean(stats["rca_ac5"])])
+                )
 
         rca_glob_1 = np.mean(all_ac1) if all_ac1 else 0.0
         rca_glob_3 = np.mean(all_ac3) if all_ac3 else 0.0
         rca_glob_5 = np.mean(all_ac5) if all_ac5 else 0.0
         rca_avg = np.mean([rca_glob_1, rca_glob_3, rca_glob_5])
-
-        # Macro Avg@5: simple average of per-fault-type Avg@5 values
-        fault_avg5_list = []
-        gs_fault_avg5_list = []
-        all_gs1, all_gs3, all_gs5 = [], [], []
-        for f_type, stats in per_fault_stats.items():
-            if f_type != "Normal" and stats["sample_ac1"]:
-                ft_ac1 = np.mean(stats["sample_ac1"])
-                ft_ac3 = np.mean(stats["sample_ac3"])
-                ft_ac5 = np.mean(stats["sample_ac5"])
-                fault_avg5_list.append(np.mean([ft_ac1, ft_ac3, ft_ac5]))
-            if f_type != "Normal" and stats["gs_ac1"]:
-                all_gs1.extend(stats["gs_ac1"])
-                all_gs3.extend(stats["gs_ac3"])
-                all_gs5.extend(stats["gs_ac5"])
-                gs_fault_avg5_list.append(
-                    np.mean(
-                        [
-                            np.mean(stats["gs_ac1"]),
-                            np.mean(stats["gs_ac3"]),
-                            np.mean(stats["gs_ac5"]),
-                        ]
-                    )
-                )
         rca_macro_avg = np.mean(fault_avg5_list) if fault_avg5_list else 0.0
-        gs_glob_1 = np.mean(all_gs1) if all_gs1 else 0.0
-        gs_glob_3 = np.mean(all_gs3) if all_gs3 else 0.0
-        gs_glob_5 = np.mean(all_gs5) if all_gs5 else 0.0
-        gs_avg = np.mean([gs_glob_1, gs_glob_3, gs_glob_5])
-        gs_macro_avg = np.mean(gs_fault_avg5_list) if gs_fault_avg5_list else 0.0
 
         all_delays = []
         for f_type, stats in per_fault_stats.items():
@@ -1043,17 +938,12 @@ class RCAClient:
                 )
                 avg_l = np.mean(stats["sample_recon"]) if stats["sample_recon"] else 0.0
 
-                ac1 = np.mean(stats["sample_ac1"]) if stats["sample_ac1"] else 0.0
-                ac3 = np.mean(stats["sample_ac3"]) if stats["sample_ac3"] else 0.0
-                ac5 = np.mean(stats["sample_ac5"]) if stats["sample_ac5"] else 0.0
+                ac1 = np.mean(stats["rca_ac1"]) if stats["rca_ac1"] else 0.0
+                ac3 = np.mean(stats["rca_ac3"]) if stats["rca_ac3"] else 0.0
+                ac5 = np.mean(stats["rca_ac5"]) if stats["rca_ac5"] else 0.0
                 avg_at_5 = np.mean([ac1, ac3, ac5])
-
-                gs1 = np.mean(stats["gs_ac1"]) if stats["gs_ac1"] else 0.0
-                gs3 = np.mean(stats["gs_ac3"]) if stats["gs_ac3"] else 0.0
-                gs5 = np.mean(stats["gs_ac5"]) if stats["gs_ac5"] else 0.0
-                gs_avg5 = np.mean([gs1, gs3, gs5])
-                gs_entropy = (
-                    np.mean(stats["gs_entropy"]) if stats["gs_entropy"] else 0.0
+                rca_entropy = (
+                    np.mean(stats["rca_entropy"]) if stats["rca_entropy"] else 0.0
                 )
 
                 fault_rows.append(
@@ -1072,11 +962,7 @@ class RCAClient:
                         f"{ac3:.2f}",
                         f"{ac5:.2f}",
                         f"{avg_at_5:.2f}",
-                        f"{gs1:.2f}",
-                        f"{gs3:.2f}",
-                        f"{gs5:.2f}",
-                        f"{gs_avg5:.2f}",
-                        f"{gs_entropy:.4f}",
+                        f"{rca_entropy:.4f}",
                     ]
                 )
 
@@ -1099,9 +985,6 @@ class RCAClient:
                         "AC@1",
                         "AC@3",
                         "AC@5",
-                        "GS@1",
-                        "GS@3",
-                        "GS@5",
                     ]
                     for r in detailed_rows:
                         t_det.add_row(r)
@@ -1124,11 +1007,7 @@ class RCAClient:
                         "AC@3",
                         "AC@5",
                         "Avg@5",
-                        "GS@1",
-                        "GS@3",
-                        "GS@5",
-                        "GS Avg@5",
-                        "GS Entropy",
+                        "RCA Entropy",
                     ]
                     for r in fault_rows:
                         t.add_row(r)
@@ -1171,11 +1050,7 @@ class RCAClient:
                 "AC@3",
                 "AC@5",
                 "Avg@5",
-                "GS@1",
-                "GS@3",
-                "GS@5",
-                "GS Avg@5",
-                "GS Entropy",
+                "RCA Entropy",
             ]
             all_eval_rows = []
             for r in fault_rows:
@@ -1219,8 +1094,8 @@ class RCAClient:
             "avg_delay_steps": avg_delay_steps,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
             "rca_macro_avg5": rca_macro_avg,
-            "gs_rca_acc": [gs_glob_1, gs_glob_3, gs_glob_5, gs_avg],
-            "gs_rca_macro_avg5": gs_macro_avg,
+            "gs_rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
+            "gs_rca_macro_avg5": rca_macro_avg,
             "per_node_val_recon": per_node_val_recon,
         }
 
