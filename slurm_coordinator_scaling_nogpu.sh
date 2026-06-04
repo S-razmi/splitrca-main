@@ -23,6 +23,7 @@
 #SBATCH --job-name=fedrca_scaling
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
+#SBATCH --array=0-119
 #SBATCH --account=DPS
 #SBATCH --output=slurm_logs/scaling.%N.%A_%a.out
 #SBATCH --error=slurm_logs/scaling.%N.%A_%a.err
@@ -100,7 +101,7 @@ python coordinator_scaling_experiment.py \
     --n_scenarios 5 \
     --hidden_dim 64 \
     --n_training_windows 10 \
-    --timeout_s 3600 \
+    --timeout_s 7200 \
     --data_group RE2-TT \
     --processed_dir processed_data
 

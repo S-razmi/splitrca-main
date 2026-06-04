@@ -22,11 +22,10 @@
 #!/bin/bash -l
 #SBATCH --job-name=ablation
 #SBATCH --partition=zen2_0256_a40x2
-#SBATCH --array=0-50
+#SBATCH --array=0-59
 #SBATCH --qos=zen2_0256_a40x2
 #SBATCH --time=72:00:00
-#SBATCH --mem=128
-#SBATCH --gres=gpu:1
+#SBATCH --mem=256
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --output=slurm_logs/ablations/%x_%A_%a.out
@@ -104,7 +103,7 @@ python coordinator_scaling_experiment.py \
     --n_scenarios 5 \
     --hidden_dim 64 \
     --n_training_windows 10 \
-    --timeout_s 3600 \
+    --timeout_s 7200 \
     --data_group RE2-TT \
     --processed_dir processed_data
 
