@@ -728,7 +728,7 @@ if __name__ == "__main__":
         "--save_weights",
         action="store_true",
         help="Save the best weights based on validation F1.",
-        default=True,
+        default=False,
     )
     parser.add_argument(
         "--eval_train",
