@@ -36,7 +36,7 @@ mkdir -p slurm_logs
 DATASETS=("RE2-OB" "RE2-SS" "RE2-TT")
 
 DATASET="${DATASETS[$SLURM_ARRAY_TASK_ID]}"
-STUDY_NAME="fedrca_tune_${DATASET}"
+STUDY_NAME="fedrca_tune_${DATASET}_$(date +%Y%m%d_%H%M%S)"
 DB_PATH="outputs/${STUDY_NAME}/${STUDY_NAME}.db"
 
 mkdir -p "outputs/${STUDY_NAME}"
@@ -53,9 +53,9 @@ python tune.py \
     --data_group "$DATASET" \
     --study_name "$STUDY_NAME" \
     --storage "sqlite:///$DB_PATH" \
-    --n_trials 300 \
+    --n_trials 150 \
     --n_jobs 4 \
-    --num_rounds 3 \
+    --num_rounds 5 \
     --seed 123 \
     --from_cache True
 
