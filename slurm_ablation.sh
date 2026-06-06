@@ -74,7 +74,7 @@ python main.py \
     --outbase "outputs/ablation_study" \
     --device gpu \
     --num_repeats 5 \
-    --num_rounds 5 \
+    --num_rounds 7 \
     --window_size "$WS" \
     --normalization_window_size "$NWS" \
     --ad_window "$ADW" \
