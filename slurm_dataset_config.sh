@@ -1,48 +1,48 @@
 # Per-dataset hyperparameters from outputs/fedrca_tune_{OB,SS,TT}/best_hyperparams.txt.
 # Sourced by Slurm experiment scripts.
 # Selected trial: highest GS Avg@5 on the Pareto front per dataset.
-#   RE2-OB: Trial #441  (Delay=0.54, GS Avg@5=1.0000)
-#   RE2-SS: Trial #406  (Delay=0.67, GS Avg@5=0.9537)
-#   RE2-TT: Trial #312  (Delay=1.63, GS Avg@5=0.8796)
+#   RE2-OB: Trial #142  (Delay=8.81, GS Avg@5=1.0000)
+#   RE2-SS: Trial #24   (Delay=2.26, GS Avg@5=0.9630)
+#   RE2-TT: Trial #79   (Delay=3.52, GS Avg@5=0.7593)
 
 declare -A WINDOW_SIZE=(
-    ["RE2-OB"]=7
-    ["RE2-SS"]=9
-    ["RE2-TT"]=10
+    ["RE2-OB"]=6
+    ["RE2-SS"]=13
+    ["RE2-TT"]=9
 )
 
 declare -A NORM_WINDOW_SIZE=(
-    ["RE2-OB"]=33
-    ["RE2-SS"]=28
-    ["RE2-TT"]=20
+    ["RE2-OB"]=22
+    ["RE2-SS"]=24
+    ["RE2-TT"]=24
 )
 
 declare -A AD_WINDOW=(
-    ["RE2-OB"]=7
-    ["RE2-SS"]=11
-    ["RE2-TT"]=16
+    ["RE2-OB"]=8
+    ["RE2-SS"]=7
+    ["RE2-TT"]=12
 )
 
 declare -A ENTROPY_DROP_THRESH=(
-    ["RE2-OB"]=0.40412650787495363
-    ["RE2-SS"]=0.2153665690699779
-    ["RE2-TT"]=0.23739038137661067
+    ["RE2-OB"]=0.24130701171368224
+    ["RE2-SS"]=0.7874077735046485
+    ["RE2-TT"]=0.20122557398138102
 )
 
 declare -A MEAN_ELEV_THRESH=(
-    ["RE2-OB"]=2.193464533715856
-    ["RE2-SS"]=2.396028595183784
-    ["RE2-TT"]=0.9048841093420756
+    ["RE2-OB"]=2.3849699409562124
+    ["RE2-SS"]=1.142880227015202
+    ["RE2-TT"]=1.558160586243851
 )
 
 declare -A STD_ELEV_THRESH=(
-    ["RE2-OB"]=4.801790371506101
-    ["RE2-SS"]=1.1634901873317993
-    ["RE2-TT"]=2.4717844695572393
+    ["RE2-OB"]=2.456209040974164
+    ["RE2-SS"]=1.9380166560741223
+    ["RE2-TT"]=4.582057874234655
 )
 
 declare -A RCA_LOOKBACK=(
-    ["RE2-OB"]=40
+    ["RE2-OB"]=15
     ["RE2-SS"]=5
-    ["RE2-TT"]=0
+    ["RE2-TT"]=30
 )
