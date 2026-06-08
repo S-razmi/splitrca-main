@@ -223,18 +223,24 @@ def measure_fedrca_training(
     W = WINDOW_SIZE
     max_start = T - W - 1
 
-    models = _build_models(N, n_feat, hidden_dim, device)
-    optims = [torch.optim.Adam(m.parameters(), lr=lr) for m in models]
-
     rng = np.random.default_rng(seed)
     starts = rng.integers(0, max(1, max_start), size=n_windows).tolist()
 
     rss_before = _rss_mb()
     node_times, node_losses = [], []
 
+    # Warm up GPU with one throwaway forward+backward before timing
+    _warmup = NodeXLSTMModel(num_features=n_feat, hidden_dim=hidden_dim).to(device).train()
+    _wopt   = torch.optim.Adam(_warmup.parameters(), lr=lr)
+    _win    = _seq_to_tensors(data[0, :W], device)
+    _tgt    = torch.tensor(data[0, W], dtype=torch.float32, device=device)
+    _F.mse_loss(_warmup(_win), _tgt).backward(); _wopt.step()
+    del _warmup, _wopt, _win, _tgt
+
     for idx in range(N):
-        m, opt = models[idx], optims[idx]
-        m.train()
+        # One model + optimizer per node — realistic memory footprint
+        m   = NodeXLSTMModel(num_features=n_feat, hidden_dim=hidden_dim).to(device).train()
+        opt = torch.optim.Adam(m.parameters(), lr=lr)
         node_data = data[idx]           # [T, F]
         with _Timer() as t:
             bl = 0.0
@@ -248,6 +254,7 @@ def measure_fedrca_training(
                 bl += loss.item()
         node_times.append(t.wall)
         node_losses.append(bl / len(starts))
+        del m, opt
 
     return {
         "total_training_time_s":           float(np.sum(node_times)),
@@ -1004,6 +1011,49 @@ def _plot_scaling(df: pd.DataFrame, out_dir: Path):
     ax.legend(fontsize=9); ax.grid(True, alpha=0.3)
     plt.tight_layout()
     fig.savefig(out_dir / "memory_vs_N.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # Fig 6: Normalised relative increase (paper figure)
+    # Each algorithm's time divided by its own value at N=68 so all start at 1.
+    # Removes constant-factor differences (CUDA vs CPU, vectorised vs sequential)
+    # and shows only the rate of growth — the quantity claimed in the paper.
+    N_base = 68
+    fig, ax = plt.subplots(figsize=(8, 6))
+
+    N_range = np.array(sorted(df["N"].unique()), dtype=float)
+
+    # Reference lines anchored at 1.0
+    ax.plot(N_range, N_range / N_base,
+            color="gray", linestyle="--", linewidth=1.2, label="O(N) reference", zorder=1)
+    ax.plot(N_range, (N_range / N_base) ** 2,
+            color="gray", linestyle=":",  linewidth=1.2, label="O(N²) reference", zorder=1)
+
+    for alg in ["fedrca", "baro", "pagerank", "pc_pagerank"]:
+        sub = (df[(df["algorithm"] == alg) & ~df["timed_out"]]
+               .groupby("N")["coord_step_mean_s"].agg(["mean", "std"]).reset_index())
+        if sub.empty:
+            continue
+        base_row = sub[sub["N"] == N_base]
+        if base_row.empty:
+            continue
+        t0 = float(base_row["mean"].iloc[0])
+        norm_mean = sub["mean"] / t0
+        norm_err  = sub["std"]  / t0
+        ax.errorbar(sub["N"], norm_mean, yerr=norm_err,
+                    label=labels[alg], color=colors[alg], marker=markers[alg],
+                    linewidth=2, markersize=7, capsize=4, zorder=2)
+
+    ax.set_xscale("log", base=2)
+    ax.set_yscale("log", base=2)
+    ax.set_xlabel("Number of Nodes N", fontsize=13)
+    ax.set_ylabel("Relative runtime increase\n(normalised to N=68)", fontsize=13)
+    ax.set_title("Coordinator Scaling — Relative Rate of Increase", fontsize=13)
+    ax.set_xticks(N_range)
+    ax.set_xticklabels([str(int(n)) for n in N_range])
+    ax.legend(fontsize=10)
+    ax.grid(True, which="both", alpha=0.3)
+    plt.tight_layout()
+    fig.savefig(out_dir / "coordinator_scaling_relative.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
     print(f"Plots saved → {out_dir}/")
