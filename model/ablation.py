@@ -36,6 +36,7 @@ class AblationConfig:
     signal_vote_threshold: int = 3
     signal_vote_window: int = 5
     per_signal_trigger_threshold: int = 2
+    rca_lookback: int | None = None  # None = defer to args.rca_lookback
     experiment_name: str | None = None
 
     @classmethod
@@ -46,13 +47,18 @@ class AblationConfig:
 
         cfg = cls()
         config_path = getattr(args, "ablation_config", None)
+        json_keys: set[str] = set()
         if config_path:
             with open(config_path) as f:
                 loaded = json.load(f)
             cfg.update(loaded)
+            json_keys = set(loaded.keys())
 
+        # CLI args override defaults, but JSON-set fields take priority over CLI.
         overrides: dict[str, Any] = {}
         for field_name in cls.__dataclass_fields__:
+            if field_name in json_keys:
+                continue  # JSON already set this field; don't let CLI clobber it
             if hasattr(args, field_name):
                 value = getattr(args, field_name)
                 if value is not None:
@@ -68,6 +74,16 @@ class AblationConfig:
 
         cfg.update(overrides)
         cfg.validate()
+
+        # Propagate any ablation-overridden fields back to args so downstream
+        # code that reads args directly (e.g. training.py) sees the right value.
+        for field_name in json_keys:
+            if hasattr(args, field_name) and hasattr(cfg, field_name):
+                try:
+                    setattr(args, field_name, getattr(cfg, field_name))
+                except Exception:
+                    pass
+
         try:
             setattr(args, "_ablation_config_cache", cfg)
         except Exception:

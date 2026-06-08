@@ -176,6 +176,7 @@ _TEST_VALUES_RE = re.compile(
     r"AD_F1=(?P<ad_f1>[0-9.eE+\-]+)\s+"
     r"AD_Prec=(?P<ad_prec>[0-9.eE+\-]+)\s+"
     r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
+    r"(?:Avg_Delay=(?P<avg_delay>[0-9.eE+\-]+)steps\s+\([^)]*\)\s+)?"
     r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s+"
     r"RCA_MacroAvg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s+"
     r"GS_Avg5=(?P<gs_avg5>[0-9.eE+\-]+)\s+"
@@ -214,19 +215,20 @@ def _parse_training_log_txt(log_path):
                 m = _TEST_VALUES_RE.search(line)
                 if m:
                     g = m.groupdict()
-                    test_rows.append(
-                        {
-                            "dataset": pending_dataset,
-                            "rec_loss": float(g["rec_loss"]),
-                            "ad_f1": float(g["ad_f1"]),
-                            "ad_prec": float(g["ad_prec"]),
-                            "ad_rec": float(g["ad_rec"]),
-                            "rca_avg5": float(g["rca_avg5"]),
-                            "rca_macro_avg5": float(g["rca_macro_avg5"]),
-                            "gs_avg5": float(g["gs_avg5"]),
-                            "gs_macro_avg5": float(g["gs_macro_avg5"]),
-                        }
-                    )
+                    row_dict = {
+                        "dataset": pending_dataset,
+                        "rec_loss": float(g["rec_loss"]),
+                        "ad_f1": float(g["ad_f1"]),
+                        "ad_prec": float(g["ad_prec"]),
+                        "ad_rec": float(g["ad_rec"]),
+                        "rca_avg5": float(g["rca_avg5"]),
+                        "rca_macro_avg5": float(g["rca_macro_avg5"]),
+                        "gs_avg5": float(g["gs_avg5"]),
+                        "gs_macro_avg5": float(g["gs_macro_avg5"]),
+                    }
+                    if g.get("avg_delay") is not None:
+                        row_dict["avg_delay"] = float(g["avg_delay"])
+                    test_rows.append(row_dict)
                     pending_dataset = None
 
     return train_rows, test_rows
@@ -370,6 +372,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "ad_f1",
         "ad_prec",
         "ad_rec",
+        "avg_delay",
         "rca_avg5",
         "rca_macro_avg5",
         "gs_avg5",
@@ -443,6 +446,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     "AC@3",
                     "AC@5",
                     "Avg@5",
+                    "RCA Entropy",
                 ]
                 for _, row in sub.iterrows():
                     t.add_row(
@@ -459,6 +463,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                             f"{row['AC@3']:.2f}",
                             f"{row['AC@5']:.2f}",
                             f"{row['Avg@5']:.2f}",
+                            f"{row['RCA Entropy']:.4f}" if "RCA Entropy" in row and pd.notna(row["RCA Entropy"]) else "—",
                         ]
                     )
                 f.write(str(t) + "\n")
@@ -471,33 +476,31 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
             f.write("=" * 70 + "\n")
             f.write(f"TEST RESULTS (avg over {n} repeat(s))\n")
             f.write("=" * 70 + "\n")
-            for ds in datasets:
-                tag = f"[{ds}] " if ds else ""
-                avg = test_df[test_df["dataset"] == ds][_TEST_NUMERIC].mean()
-                f.write(
+            def _fmt_test_line(avg, tag):
+                avail = [c for c in _TEST_NUMERIC if c in avg.index and pd.notna(avg[c])]
+                delay_str = f"  Avg_Delay={avg['avg_delay']:.2f}steps" if "avg_delay" in avail else ""
+                return (
                     f"\n{tag}TEST RESULTS\n"
                     f"  RecLoss={avg['rec_loss']:.4f}  "
                     f"AD_F1={avg['ad_f1']:.4f}  "
                     f"AD_Prec={avg['ad_prec']:.4f}  "
-                    f"AD_Rec={avg['ad_rec']:.4f}  "
+                    f"AD_Rec={avg['ad_rec']:.4f}"
+                    f"{delay_str}  "
                     f"RCA_Avg5={avg['rca_avg5']:.4f}  "
                     f"RCA_MacroAvg5={avg['rca_macro_avg5']:.4f}  "
                     f"GS_Avg5={avg['gs_avg5']:.4f}  "
                     f"GS_MacroAvg5={avg['gs_macro_avg5']:.4f}\n"
                 )
+
+            for ds in datasets:
+                tag = f"[{ds}] " if ds else ""
+                avail_cols = [c for c in _TEST_NUMERIC if c in test_df.columns]
+                avg = test_df[test_df["dataset"] == ds][avail_cols].mean()
+                f.write(_fmt_test_line(avg, tag))
             if len(datasets) > 1:
-                overall = test_df[_TEST_NUMERIC].mean()
-                f.write(
-                    f"\n[OVERALL] TEST RESULTS\n"
-                    f"  RecLoss={overall['rec_loss']:.4f}  "
-                    f"AD_F1={overall['ad_f1']:.4f}  "
-                    f"AD_Prec={overall['ad_prec']:.4f}  "
-                    f"AD_Rec={overall['ad_rec']:.4f}  "
-                    f"RCA_Avg5={overall['rca_avg5']:.4f}  "
-                    f"RCA_MacroAvg5={overall['rca_macro_avg5']:.4f}  "
-                    f"GS_Avg5={overall['gs_avg5']:.4f}  "
-                    f"GS_MacroAvg5={overall['gs_macro_avg5']:.4f}\n"
-                )
+                avail_cols = [c for c in _TEST_NUMERIC if c in test_df.columns]
+                overall = test_df[avail_cols].mean()
+                f.write(_fmt_test_line(overall, "[OVERALL] "))
             f.write("\n" + "=" * 70 + "\n")
 
     print(f"  Averaged report → {report_file}")
