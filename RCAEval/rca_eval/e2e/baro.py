@@ -120,28 +120,24 @@ def baro(
     anomalies=None,
     **kwargs,
 ):
-    # Auto-detect anomaly start via BOCPD when neither inject_time nor
-    # anomalies is provided (mirrors original BARO behaviour).
-    # if anomalies is None and inject_time is None:
-    detected = bocpd(data)
-    bocpd_detected = bool(detected)
-    if detected:
-        anomalies = detected
+    # BOCPD-based anomaly detection temporarily disabled — using original split logic.
+    # detected = bocpd(data)
+    # bocpd_detected = bool(detected)
+    # if detected:
+    #     anomalies = detected
+    # else:
+    #     anomalies = [len(data) // 2]
+    # ad_detected_time = None
+    # if "time" in data.columns and anomalies:
+    #     idx = min(anomalies[0], len(data) - 1)
+    #     ad_detected_time = float(data["time"].iloc[idx])
+
+    if anomalies is None:
+        normal_df = data[data["time"] < inject_time]
+        anomal_df = data[data["time"] >= inject_time]
     else:
-        warnings.warn(
-            "baro: BOCPD found no changepoints and inject_time is unknown. "
-            "Falling back to treating the last half of the data as anomalous."
-        )
-        anomalies = [len(data) // 2]
-
-    # Capture the detected anomaly time (Unix seconds) for reporting
-    ad_detected_time = None
-    if "time" in data.columns and anomalies:
-        idx = min(anomalies[0], len(data) - 1)
-        ad_detected_time = float(data["time"].iloc[idx])
-
-    normal_df = data.head(anomalies[0])
-    anomal_df = data.tail(len(data) - anomalies[0])
+        normal_df = data.head(anomalies[0])
+        anomal_df = data.tail(len(data) - anomalies[0])
 
     normal_df = preprocess(
         data=normal_df,
@@ -177,8 +173,8 @@ def baro(
     return {
         "node_names": normal_df.columns.to_list(),
         "ranks": ranks,
-        "ad_detected": bocpd_detected,
-        "ad_detected_time": ad_detected_time,
+        "ad_detected": False,
+        "ad_detected_time": None,
     }
 
 
@@ -324,14 +320,14 @@ def mmbaro(
     anomalies=None,
     **kwargs,
 ):
-    # Anomaly detection via BOCPD on the metric modality (same as baro)
-    metric_df = data["metric"]
-    bocpd_result = bocpd(metric_df)
-    bocpd_detected = bool(bocpd_result)
-    ad_detected_time = None
-    if bocpd_result and "time" in metric_df.columns:
-        idx = min(bocpd_result[0], len(metric_df) - 1)
-        ad_detected_time = float(metric_df["time"].iloc[idx])
+    # BOCPD-based anomaly detection temporarily disabled.
+    # metric_df = data["metric"]
+    # bocpd_result = bocpd(metric_df)
+    # bocpd_detected = bool(bocpd_result)
+    # ad_detected_time = None
+    # if bocpd_result and "time" in metric_df.columns:
+    #     idx = min(bocpd_result[0], len(metric_df) - 1)
+    #     ad_detected_time = float(metric_df["time"].iloc[idx])
 
     result = mmnsigma(
         data=data,
@@ -341,6 +337,6 @@ def mmbaro(
         scaler_function=RobustScaler,
         **kwargs,
     )
-    result["ad_detected"] = bocpd_detected
-    result["ad_detected_time"] = ad_detected_time
+    result["ad_detected"] = False
+    result["ad_detected_time"] = None
     return result
