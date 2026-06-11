@@ -94,18 +94,43 @@ def find_latest_run(variant_dir: Path) -> Path | None:
 
 
 def load_eval_details(run_dir: Path) -> pd.DataFrame | None:
-    """Load per-fault-type averaged metrics."""
-    path = run_dir / "repeats_avg_eval_details.csv"
-    if not path.exists():
-        return None
-    df = pd.read_csv(path)
-    # Rename 'Client' → 'dataset' and 'Fault Type' → 'fault_type' for consistency
+    """
+    Load per-fault-type metrics from individual per-seed evaluation_details.csv files.
+    Returns a DataFrame with mean columns and _std columns for every numeric metric.
+    Falls back to repeats_avg_eval_details.csv (mean only) when per-seed files are absent.
+    """
+    seed_frames = []
+    for seed_dir in sorted(run_dir.iterdir()):
+        if not seed_dir.is_dir():
+            continue
+        p = seed_dir / "evaluation_details.csv"
+        if not p.exists():
+            continue
+        df = pd.read_csv(p)
+        df = df[df["Phase"] == "test"].copy()
+        seed_frames.append(df)
+
+    if seed_frames:
+        combined = pd.concat(seed_frames, ignore_index=True)
+        group_keys = ["Client", "Fault Type"]
+        numeric_cols = [c for c in FAULT_METRICS + ["Samples", "Train #", "Train Loss"]
+                        if c in combined.columns]
+        mean_df = combined.groupby(group_keys)[numeric_cols].mean().reset_index()
+        std_df  = combined.groupby(group_keys)[numeric_cols].std(ddof=1).reset_index()
+        std_df  = std_df.rename(columns={c: f"{c}_std" for c in numeric_cols})
+        df = pd.merge(mean_df, std_df, on=group_keys)
+    else:
+        path = run_dir / "repeats_avg_eval_details.csv"
+        if not path.exists():
+            return None
+        df = pd.read_csv(path)
+
     df = df.rename(columns={"Client": "dataset_client", "Fault Type": "fault_type"})
     return df
 
 
 def load_seed_summaries(run_dir: Path) -> pd.DataFrame | None:
-    """Load and average test_summary.csv across all seed sub-directories."""
+    """Load test_summary.csv from all seed sub-directories; return mean and std rows."""
     seed_frames = []
     for seed_dir in sorted(run_dir.iterdir()):
         if not seed_dir.is_dir():
@@ -114,7 +139,6 @@ def load_seed_summaries(run_dir: Path) -> pd.DataFrame | None:
         if not p.exists():
             continue
         df = pd.read_csv(p)
-        # Keep only the 'test' row
         df = df[df["round"] == "test"]
         seed_frames.append(df)
 
@@ -124,10 +148,12 @@ def load_seed_summaries(run_dir: Path) -> pd.DataFrame | None:
     combined = pd.concat(seed_frames, ignore_index=True)
     numeric_cols = combined.select_dtypes(include="number").columns.tolist()
     avg = combined[numeric_cols].mean().to_frame().T
+    std = combined[numeric_cols].std(ddof=1).to_frame().T
+    std = std.rename(columns={c: f"{c}_std" for c in numeric_cols})
 
-    # Carry over the experiment name from the first frame
-    avg["experiment"] = seed_frames[0]["experiment"].iloc[0]
-    return avg
+    result = pd.concat([avg.reset_index(drop=True), std.reset_index(drop=True)], axis=1)
+    result["experiment"] = seed_frames[0]["experiment"].iloc[0]
+    return result
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -174,16 +200,22 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             # ── Build macro row ───────────────────────────────────────────
             row: dict = {"dataset": dataset, "variant": variant, "run_dir": run_dir.name}
 
-            # Macro-average fault metrics
+            # Macro-average fault metrics (mean and std)
             avail_fault = [c for c in FAULT_METRICS if c in eval_df.columns]
             for col in avail_fault:
                 row[col] = round(eval_df[col].mean(), 4)
+                std_col = f"{col}_std"
+                if std_col in eval_df.columns:
+                    row[std_col] = round(eval_df[std_col].mean(), 4)
 
-            # Append overall summary metrics
+            # Append overall summary metrics (mean and std)
             if summary_df is not None:
                 for col in SUMMARY_METRICS:
                     if col in summary_df.columns:
                         row[col] = round(float(summary_df[col].iloc[0]), 4)
+                    std_col = f"{col}_std"
+                    if std_col in summary_df.columns:
+                        row[std_col] = round(float(summary_df[std_col].iloc[0]), 4)
 
             macro_rows.append(row)
 
@@ -265,22 +297,51 @@ _SUMMARY_COLS = [
 ]
 
 
-def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".4f") -> str:
-    """Render a DataFrame subset as a fixed-width text table."""
+def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".2f") -> str:
+    """
+    Render a DataFrame subset as a fixed-width text table.
+    For each column 'X' in cols, if 'X_std' also exists in df the cell is
+    rendered as 'mean±std'; otherwise just 'mean'.
+    """
     avail = [c for c in cols if c in df.columns]
     sub = df[avail].copy()
 
-    # Format floats
-    for col in sub.select_dtypes(include="number").columns:
-        sub[col] = sub[col].apply(lambda v: f"{v:{float_fmt}}" if pd.notna(v) else "—")
+    def _cell(col, val):
+        if pd.isna(val):
+            return "—"
+        std_col = f"{col}_std"
+        if std_col in df.columns:
+            std_val = df.at[val.name if hasattr(val, "name") else 0, std_col] if False else None
+        if not isinstance(val, (int, float)):
+            return str(val)
+        s = f"{val:{float_fmt}}"
+        return s
 
-    # Column widths
-    widths = {col: max(len(col), sub[col].astype(str).str.len().max()) for col in avail}
+    # Build display frame: merge mean and std into one string per cell
+    display = pd.DataFrame(index=sub.index)
+    for col in avail:
+        std_col = f"{col}_std"
+        if std_col in df.columns and pd.api.types.is_numeric_dtype(df[col]):
+            display[col] = [
+                (f"{m:{float_fmt}}±{s:{float_fmt}}"
+                 if pd.notna(m) and pd.notna(s) and s > 1e-9
+                 else (f"{m:{float_fmt}}" if pd.notna(m) else "—"))
+                for m, s in zip(df.loc[sub.index, col], df.loc[sub.index, std_col])
+            ]
+        elif pd.api.types.is_numeric_dtype(sub[col]):
+            display[col] = sub[col].apply(
+                lambda v: f"{v:{float_fmt}}" if pd.notna(v) else "—"
+            )
+        else:
+            display[col] = sub[col].astype(str)
+
+    widths = {col: max(len(col), display[col].astype(str).str.len().max())
+              for col in avail}
 
     header = "  ".join(f"{col:<{widths[col]}}" for col in avail)
-    rule = "  ".join("-" * widths[col] for col in avail)
-    lines = [header, rule]
-    for _, row in sub.iterrows():
+    rule   = "  ".join("-" * widths[col] for col in avail)
+    lines  = [header, rule]
+    for _, row in display.iterrows():
         lines.append("  ".join(f"{str(row[col]):<{widths[col]}}" for col in avail))
     return "\n".join(lines)
 
