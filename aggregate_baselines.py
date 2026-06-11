@@ -1,19 +1,19 @@
 """
 Aggregate repeat results from slurm_baselines_repeats.sh runs.
 
-Expected directory layout (written by run_baselines.py):
-    outputs/baselines_repeats/{method}/{dataset}/seed{seed}/detailed.csv
+Reads per-run JSON files from:
+    outputs/baselines_repeats/{method}/{dataset}/seed{seed}/results/{fault_type}_{run}.json
 
-Outputs per (method, dataset):
-    outputs/baselines_repeats/{method}/{dataset}/aggregate_report.txt
-    outputs/baselines_repeats/{method}/{dataset}/aggregate_detailed.csv
+Outputs per method:
+    outputs/baselines_repeats/{method}/aggregate_report.txt
 
-Master summary across all combinations:
+Master summary across all methods:
     outputs/baselines_repeats/master_report.txt
     outputs/baselines_repeats/master_summary.csv
 """
 
 import argparse
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -22,164 +22,214 @@ import numpy as np
 import pandas as pd
 from prettytable import PrettyTable
 
+_TABLE_FIELDS = [
+    "Fault Type", "Samples",
+    "TP/Total", "FN/Total", "FP/Total", "TN/Total",
+    "Avg Delay", "Recon Loss",
+    "AC@1", "AC@3", "AC@5", "Avg@5",
+    "RCA Entropy",
+]
 
-def _acc_at_k(ranks, gt, k):
-    return int(gt in ranks[:k])
-
-
-def _load_repeat_dfs(method_dataset_dir: Path) -> list[pd.DataFrame]:
-    """Load all detailed.csv files from seed* subdirs of method_dataset_dir."""
-    dfs = []
-    for seed_dir in sorted(method_dataset_dir.glob("seed*")):
-        csv = seed_dir / "detailed.csv"
-        if csv.exists():
-            df = pd.read_csv(csv)
-            df["_seed_dir"] = seed_dir.name
-            dfs.append(df)
-    return dfs
+_SKIP_DIRS = {"run"}
 
 
-def _rca_summary_table(sub: pd.DataFrame, model: str, n_seeds: int) -> str:
-    """Return a PrettyTable string with overall + per-fault-type RCA metrics."""
-    lines = []
+def _load_results(dataset_dir: Path) -> tuple[pd.DataFrame, list[str]]:
+    """
+    Load all per-run JSON files from seed*/results/ under dataset_dir.
+    Returns (DataFrame, sorted seed names).
+    Each row = one run from one seed.
+    """
+    rows = []
+    seed_names = set()
+    for seed_dir in sorted(dataset_dir.glob("seed*")):
+        results_dir = seed_dir / "results"
+        if not results_dir.is_dir():
+            continue
+        seed_names.add(seed_dir.name)
+        for json_file in sorted(results_dir.glob("*.json")):
+            if json_file.stem.endswith("_failed"):
+                continue
+            try:
+                with open(json_file) as f:
+                    data = json.load(f)
+                if "fault_type" not in data:
+                    continue
+                data["_seed"] = seed_dir.name
+                rows.append(data)
+            except Exception:
+                pass
+    if not rows:
+        return pd.DataFrame(), []
+    df = pd.DataFrame(rows)
+    # Normalise column names to match the rest of the script
+    rename = {"ac1": "AC@1", "ac3": "AC@3", "ac5": "AC@5", "avg5": "Avg@5"}
+    df.rename(columns=rename, inplace=True)
+    return df, sorted(seed_names)
 
-    # Overall row
-    fault_kind = sub["Fault Type"].str.rsplit("_", n=1).str[-1]
-    macro_avg5 = float(np.mean([
-        sub[fault_kind == ft]["Avg@5"].mean()
-        for ft in fault_kind.unique()
-    ]))
+
+def _fault_kind(fault_type: str) -> str:
+    """'checkoutservice_delay' → 'delay'  (last segment after final underscore)."""
+    return fault_type.rsplit("_", maxsplit=1)[-1]
+
+
+def _build_table(rows: list[list]) -> str:
     t = PrettyTable()
-    t.field_names = ["Model", "Seeds", "Samples", "AC@1", "AC@3", "AC@5",
-                     "Avg@5 (micro)", "Avg@5 (macro)"]
-    t.add_row([
-        model.upper(), n_seeds, len(sub),
-        f"{sub['AC@1'].mean():.4f}",
-        f"{sub['AC@3'].mean():.4f}",
-        f"{sub['AC@5'].mean():.4f}",
-        f"{sub['Avg@5'].mean():.4f}",
-        f"{macro_avg5:.4f}",
-    ])
-    lines.append("[Overall RCA Results]\n" + str(t))
-
-    # Per-fault-type breakdown
-    ft_table = PrettyTable()
-    ft_table.field_names = ["Fault Type", "Samples", "AC@1", "AC@3", "AC@5", "Avg@5"]
-    for ftype in sorted(fault_kind.unique()):
-        fs = sub[fault_kind == ftype]
-        ft_table.add_row([
-            ftype, len(fs),
-            f"{fs['AC@1'].mean():.4f}",
-            f"{fs['AC@3'].mean():.4f}",
-            f"{fs['AC@5'].mean():.4f}",
-            f"{fs['Avg@5'].mean():.4f}",
-        ])
-    lines.append("\n[Per-Fault-Type RCA Results]\n" + str(ft_table))
-
-    return "\n".join(lines)
+    t.field_names = _TABLE_FIELDS
+    for r in rows:
+        t.add_row(r)
+    return str(t)
 
 
-def _ad_summary_table(sub: pd.DataFrame) -> str | None:
-    """Return anomaly-detection metrics table string, or None if not present."""
-    ad_cols = [c for c in ["ad_detected", "ad_delay_s", "ad_delay_ts",
-                            "ad_precision", "ad_recall", "ad_f1"]
-               if c in sub.columns]
-    if not ad_cols:
-        return None
+def _row_for_kind(kind: str, sub: pd.DataFrame, n_seeds: int) -> list:
+    """One table row for a single fault kind."""
+    # Average per (fault_type, run) first, then average across those — gives
+    # equal weight to each unique experiment regardless of seed count.
+    per_run = sub.groupby(["fault_type", "run"])[
+        ["AC@1", "AC@3", "AC@5", "Avg@5", "ad_delay_ts"]
+    ].mean()
 
-    t = PrettyTable()
-    t.field_names = [
-        "Fault Type", "Samples", "Detection Rate",
-        "Mean |Delay| (s)", "Median |Delay| (s)",
-        "Mean |Delay| (ts)", "Median |Delay| (ts)",
-        "Precision", "Recall", "F1",
+    samples = len(per_run)  # unique (fault_type, run) pairs
+    delay_vals = per_run["ad_delay_ts"].dropna()
+    delay_str = f"{delay_vals.mean():.2f}" if len(delay_vals) > 0 else "—"
+
+    return [
+        kind,
+        f"{samples:.1f}",
+        "—", "—", "—", "—",
+        delay_str,
+        "—",
+        f"{per_run['AC@1'].mean():.2f}",
+        f"{per_run['AC@3'].mean():.2f}",
+        f"{per_run['AC@5'].mean():.2f}",
+        f"{per_run['Avg@5'].mean():.2f}",
+        "—",
     ]
 
-    def _row(label, sdf):
-        n = len(sdf)
-        det_rate = sdf["ad_detected"].mean() if "ad_detected" in sdf.columns else float("nan")
-        delays = sdf["ad_delay_s"].dropna() if "ad_delay_s" in sdf.columns else pd.Series(dtype=float)
-        delays_ts = sdf["ad_delay_ts"].dropna() if "ad_delay_ts" in sdf.columns else pd.Series(dtype=float)
-        mean_d   = f"{delays.mean():.1f}" if len(delays) > 0 else "N/A"
-        med_d    = f"{delays.median():.1f}" if len(delays) > 0 else "N/A"
-        mean_dts = f"{delays_ts.mean():.1f}" if len(delays_ts) > 0 else "N/A"
-        med_dts  = f"{delays_ts.median():.1f}" if len(delays_ts) > 0 else "N/A"
-        prec = f"{sdf['ad_precision'].mean():.4f}" if "ad_precision" in sdf.columns else "N/A"
-        rec  = f"{sdf['ad_recall'].mean():.4f}"    if "ad_recall"    in sdf.columns else "N/A"
-        f1   = f"{sdf['ad_f1'].mean():.4f}"        if "ad_f1"        in sdf.columns else "N/A"
-        t.add_row([label, n, f"{det_rate:.4f}", mean_d, med_d, mean_dts, med_dts, prec, rec, f1])
 
-    _row("Overall", sub)
+def _overall_row(combined: pd.DataFrame) -> list:
+    """Single 'all' row — samples-weighted average across all fault kinds."""
+    combined = combined.copy()
+    combined["_kind"] = combined["fault_type"].apply(_fault_kind)
 
-    # Per-fault-type AD rows
-    fault_kind = sub["Fault Type"].str.rsplit("_", n=1).str[-1]
-    for ftype in sorted(fault_kind.unique()):
-        _row(ftype, sub[fault_kind == ftype])
+    kind_stats = []
+    for kind, sub in combined.groupby("_kind"):
+        per_run = sub.groupby(["fault_type", "run"])[
+            ["AC@1", "AC@3", "AC@5", "Avg@5", "ad_delay_ts"]
+        ].mean()
+        samples = len(per_run)
+        delay_vals = per_run["ad_delay_ts"].dropna()
+        kind_stats.append({
+            "samples": samples,
+            "ac1":  float(per_run["AC@1"].mean()),
+            "ac3":  float(per_run["AC@3"].mean()),
+            "ac5":  float(per_run["AC@5"].mean()),
+            "avg5": float(per_run["Avg@5"].mean()),
+            "delay": float(delay_vals.mean()) if len(delay_vals) > 0 else float("nan"),
+        })
 
-    return "[Anomaly Detection Results]\n" + str(t)
+    total = sum(g["samples"] for g in kind_stats)
+    if total == 0:
+        return ["all", "0", "—", "—", "—", "—", "—", "—", "—", "—", "—", "—", "—"]
+
+    def wavg(key):
+        return sum(g[key] * g["samples"] for g in kind_stats) / total
+
+    valid = [g for g in kind_stats if not np.isnan(g["delay"])]
+    if valid:
+        d_tot = sum(g["samples"] for g in valid)
+        delay_str = f"{sum(g['delay'] * g['samples'] for g in valid) / d_tot:.2f}"
+    else:
+        delay_str = "—"
+
+    return [
+        "all",
+        f"{int(total)}",
+        "—", "—", "—", "—",
+        delay_str,
+        "—",
+        f"{wavg('ac1'):.2f}",
+        f"{wavg('ac3'):.2f}",
+        f"{wavg('ac5'):.2f}",
+        f"{wavg('avg5'):.2f}",
+        "—",
+    ]
 
 
-def aggregate_one(method: str, dataset: str, method_dataset_dir: Path) -> dict | None:
-    """Aggregate all seed runs for one (method, dataset) pair. Returns summary dict."""
-    dfs = _load_repeat_dfs(method_dataset_dir)
-    if not dfs:
-        print(f"  [SKIP] {method}/{dataset} — no detailed.csv found in seed* dirs", flush=True)
+def _write_sections(f, dataset_dfs: dict[str, pd.DataFrame]) -> None:
+    """Write [Overall] + per-dataset sections to an open file handle."""
+    combined_all = pd.concat(list(dataset_dfs.values()), ignore_index=True)
+
+    f.write("[Overall]\n")
+    f.write(_build_table([_overall_row(combined_all)]) + "\n\n")
+
+    for dataset in sorted(dataset_dfs):
+        combined = dataset_dfs[dataset].copy()
+        combined["_kind"] = combined["fault_type"].apply(_fault_kind)
+        rows = [
+            _row_for_kind(kind, combined[combined["_kind"] == kind], 0)
+            for kind in sorted(combined["_kind"].unique())
+        ]
+        f.write(f"[{dataset.upper()}]\n")
+        f.write(_build_table(rows) + "\n\n")
+
+
+def aggregate_method(method: str, method_dir: Path, only_dataset: str | None) -> dict | None:
+    """Aggregate all datasets for one method; write per-method aggregate_report.txt."""
+    dataset_dfs: dict[str, pd.DataFrame] = {}
+    all_seed_names: set[str] = set()
+
+    for ds_dir in sorted(method_dir.iterdir()):
+        if not ds_dir.is_dir():
+            continue
+        dataset = ds_dir.name
+        if only_dataset and dataset != only_dataset:
+            continue
+        df, seed_names = _load_results(ds_dir)
+        if df.empty:
+            continue
+        dataset_dfs[dataset] = df
+        all_seed_names.update(seed_names)
+
+    if not dataset_dfs:
+        print(f"  [SKIP] {method} — no results/ JSON files found", flush=True)
         return None
 
-    n_seeds = len(dfs)
-    seed_names = [df["_seed_dir"].iloc[0] for df in dfs]
-    combined = pd.concat(dfs, ignore_index=True)
+    sorted_seeds = sorted(all_seed_names)
+    n_seeds = len(sorted_seeds)
 
-    # Drop the helper column before saving
-    combined_clean = combined.drop(columns=["_seed_dir"])
-
-    # Averaged per (Fault Type, Run, Root Cause) across seeds
-    group_keys = ["Dataset", "Fault Type", "Run", "Root Cause"]
-    numeric_cols = ["AC@1", "AC@3", "AC@5", "Avg@5"]
-    ad_cols = [c for c in ["ad_precision", "ad_recall", "ad_f1", "ad_detected",
-                             "ad_delay_s", "ad_delay_ts"]
-               if c in combined.columns]
-    avg_cols = numeric_cols + ad_cols
-    avg_detailed = combined_clean.groupby(group_keys)[avg_cols].mean().reset_index()
-    avg_csv = method_dataset_dir / "aggregate_detailed.csv"
-    avg_detailed.to_csv(avg_csv, index=False)
-
-    # Human-readable report
-    report_path = method_dataset_dir / "aggregate_report.txt"
+    report_path = method_dir / "aggregate_report.txt"
     with open(report_path, "w", encoding="utf-8") as f:
         f.write("=" * 70 + "\n")
         f.write(f"Baseline Repeat Aggregate Report\n")
         f.write(f"Method   : {method.upper()}\n")
-        f.write(f"Dataset  : {dataset}\n")
-        f.write(f"Seeds    : {', '.join(seed_names)} ({n_seeds} repeats)\n")
-        f.write(f"Split    : test\n")
+        f.write(f"Seeds    : {', '.join(sorted_seeds)} ({n_seeds} repeat(s))\n")
         f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write("=" * 70 + "\n\n")
+        _write_sections(f, dataset_dfs)
 
-        f.write(_rca_summary_table(combined_clean, method, n_seeds) + "\n\n")
+    print(f"  [{method.upper():<20s}]  {n_seeds} seed(s)  →  {report_path}", flush=True)
 
-        ad_section = _ad_summary_table(combined_clean)
-        if ad_section:
-            f.write(ad_section + "\n\n")
-
-    print(f"  [{method.upper():20s} / {dataset:10s}]  "
-          f"{n_seeds} seeds  →  {report_path}", flush=True)
+    combined_all = pd.concat(list(dataset_dfs.values()), ignore_index=True)
+    combined_all["_kind"] = combined_all["fault_type"].apply(_fault_kind)
+    per_run = combined_all.groupby(["fault_type", "run"])[
+        ["AC@1", "AC@3", "AC@5", "Avg@5", "ad_delay_ts"]
+    ].mean()
+    delay_mean = per_run["ad_delay_ts"].dropna().mean()
 
     return {
         "method": method,
-        "dataset": dataset,
         "n_seeds": n_seeds,
-        "n_samples": len(combined_clean),
-        "AC@1": combined_clean["AC@1"].mean(),
-        "AC@3": combined_clean["AC@3"].mean(),
-        "AC@5": combined_clean["AC@5"].mean(),
-        "Avg@5": combined_clean["Avg@5"].mean(),
-        **({col: combined_clean[col].mean() for col in ad_cols} if ad_cols else {}),
+        "n_unique_runs": len(per_run),
+        "AC@1":  float(per_run["AC@1"].mean()),
+        "AC@3":  float(per_run["AC@3"].mean()),
+        "AC@5":  float(per_run["AC@5"].mean()),
+        "Avg@5": float(per_run["Avg@5"].mean()),
+        "avg_delay_ts": float(delay_mean) if pd.notna(delay_mean) else float("nan"),
     }
 
 
-def write_master_report(summary_rows: list[dict], out_dir: Path) -> None:
-    """Write master_report.txt and master_summary.csv from list of per-combo dicts."""
+def write_master_report(summary_rows: list[dict], out_dir: Path,
+                        method_dir_map: dict[str, Path]) -> None:
     if not summary_rows:
         print("No results to aggregate into master report.", flush=True)
         return
@@ -193,39 +243,36 @@ def write_master_report(summary_rows: list[dict], out_dir: Path) -> None:
         f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write("=" * 70 + "\n\n")
 
-        for dataset in sorted(df["dataset"].unique()):
-            sub = df[df["dataset"] == dataset].sort_values("method")
-            f.write(f"{'─'*70}\n")
-            f.write(f"Dataset: {dataset.upper()}\n")
-            f.write(f"{'─'*70}\n")
+        for method in sorted(df["method"].unique()):
+            method_dir = method_dir_map.get(method)
+            f.write(f"{'='*70}\n")
+            f.write(f"Method: {method.upper()}\n")
+            f.write(f"{'='*70}\n\n")
 
+            if method_dir is not None:
+                dataset_dfs: dict[str, pd.DataFrame] = {}
+                for ds_dir in sorted(method_dir.iterdir()):
+                    if not ds_dir.is_dir():
+                        continue
+                    ds_df, _ = _load_results(ds_dir)
+                    if not ds_df.empty:
+                        dataset_dfs[ds_dir.name] = ds_df
+                if dataset_dfs:
+                    _write_sections(f, dataset_dfs)
+                    continue
+
+            # Fallback: summary row only
+            row = df[df["method"] == method].iloc[0]
+            delay_str = f"{row['avg_delay_ts']:.2f}" if pd.notna(row.get("avg_delay_ts")) else "—"
             t = PrettyTable()
-            t.field_names = ["Method", "Seeds", "Samples",
-                              "AC@1", "AC@3", "AC@5", "Avg@5"]
-            for _, row in sub.iterrows():
-                t.add_row([
-                    row["method"].upper(),
-                    int(row["n_seeds"]),
-                    int(row["n_samples"]),
-                    f"{row['AC@1']:.4f}",
-                    f"{row['AC@3']:.4f}",
-                    f"{row['AC@5']:.4f}",
-                    f"{row['Avg@5']:.4f}",
-                ])
-            f.write(str(t) + "\n")
-
-            # AD block if present
-            ad_cols = [c for c in ["ad_detected", "ad_precision", "ad_recall", "ad_f1"]
-                       if c in sub.columns and sub[c].notna().any()]
-            if ad_cols:
-                at = PrettyTable()
-                at.field_names = ["Method"] + [c.replace("ad_", "AD ").replace("_", " ").title()
-                                                for c in ad_cols]
-                for _, row in sub.iterrows():
-                    at.add_row([row["method"].upper()] + [f"{row[c]:.4f}" for c in ad_cols])
-                f.write("\n[Anomaly Detection Summary]\n" + str(at) + "\n")
-
-            f.write("\n")
+            t.field_names = ["Seeds", "Unique Runs", "AC@1", "AC@3", "AC@5", "Avg@5", "Avg Delay (ts)"]
+            t.add_row([
+                int(row["n_seeds"]), int(row["n_unique_runs"]),
+                f"{row['AC@1']:.2f}", f"{row['AC@3']:.2f}",
+                f"{row['AC@5']:.2f}", f"{row['Avg@5']:.2f}",
+                delay_str,
+            ])
+            f.write(str(t) + "\n\n")
 
         f.write("=" * 70 + "\n")
 
@@ -235,7 +282,7 @@ def write_master_report(summary_rows: list[dict], out_dir: Path) -> None:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Aggregate slurm_baselines_repeats results across seeds."
+        description="Aggregate slurm_baselines_repeats results from results/ JSON files."
     )
     parser.add_argument(
         "--base-dir",
@@ -265,25 +312,20 @@ def main():
     print(f"Scanning {base_dir} …", flush=True)
 
     summary_rows = []
+    method_dir_map: dict[str, Path] = {}
     for method_dir in sorted(base_dir.iterdir()):
-        if not method_dir.is_dir():
+        if not method_dir.is_dir() or method_dir.name in _SKIP_DIRS:
             continue
         method = method_dir.name
         if args.method and method != args.method:
             continue
 
-        for ds_dir in sorted(method_dir.iterdir()):
-            if not ds_dir.is_dir():
-                continue
-            dataset = ds_dir.name
-            if args.dataset and dataset != args.dataset:
-                continue
+        row = aggregate_method(method, method_dir, args.dataset)
+        if row:
+            summary_rows.append(row)
+            method_dir_map[method] = method_dir
 
-            row = aggregate_one(method, dataset, ds_dir)
-            if row:
-                summary_rows.append(row)
-
-    write_master_report(summary_rows, base_dir)
+    write_master_report(summary_rows, base_dir, method_dir_map)
 
 
 if __name__ == "__main__":
