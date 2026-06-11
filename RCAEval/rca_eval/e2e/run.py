@@ -730,7 +730,7 @@ def run(data, inject_time=None, dataset=None, with_bg=False, args=None, **kwargs
     args.epochs = 1
     args.learning_rate = 0.001
     args.optimizer = "Adam"
-    args.num_workers = 8
+    args.num_workers = 0
     args.root_cause = "unknown"
 
     nrepochs = args.epochs
