@@ -235,6 +235,7 @@ def run_env(
                     log_file=log_file,
                     csv_file=eval_csv,
                     save_dir=out_dir,
+                    use_gt_anomaly=getattr(args, "rca_use_gt_anomaly", False),
                 )
                 _round_node_recon[client.name] = eval_results.get("per_node_val_recon", {})
 
@@ -250,6 +251,7 @@ def run_env(
                         log_file=log_file,
                         csv_file=eval_csv,
                         save_dir=out_dir,
+                        use_gt_anomaly=getattr(args, "rca_use_gt_anomaly", False),
                     )
                 else:
                     train_eval_results = None
@@ -521,6 +523,7 @@ def run_env(
             log_file=log_file,
             csv_file=eval_csv,
             save_dir=out_dir,
+            use_gt_anomaly=getattr(args, "rca_use_gt_anomaly", False),
         )
         test_metrics["ids"].append(client.id)
         test_metrics["sizes"].append(client.train_size)

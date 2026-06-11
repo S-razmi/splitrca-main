@@ -677,6 +677,13 @@ if __name__ == "__main__":
         default=0,
     )
     parser.add_argument(
+        "--rca_use_gt_anomaly",
+        action="store_true",
+        default=False,
+        help="Use ground-truth fault labels to trigger RCA instead of the predicted anomaly alarm. "
+        "AD metrics are still computed from predictions; only the RCA loss accumulation window changes.",
+    )
+    parser.add_argument(
         "--pagerank_alpha",
         help="Teleport probability for PageRank ranking.",
         type=float,

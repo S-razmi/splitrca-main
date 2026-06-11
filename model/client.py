@@ -290,6 +290,7 @@ class RCAClient:
         log_file=None,
         csv_file=None,
         save_dir=None,
+        use_gt_anomaly=False,
     ):
         """
         Unified Evaluation Method (Per-Sample).
@@ -611,12 +612,19 @@ class RCAClient:
                     # RCA: Cumulative Score — only accumulate AFTER the first
                     # confirmed anomaly alarm, optionally replaying rca_lookback
                     # steps that happened just before the alarm.
+                    # When use_gt_anomaly is set, use ground-truth fault time to
+                    # trigger RCA instead of the predicted anomaly alarm.
+                    rca_trigger = (
+                        (current_step >= t_fault)
+                        if (use_gt_anomaly and t_fault is not None)
+                        else is_alarm_confirmed
+                    )
                     if not rca_started:
                         # Buffer every pre-alarm step so we can replay later
                         pre_alarm_buffer.append((start_idx, scores))
 
-                        if is_alarm_confirmed:
-                            # First alarm: replay the look-back window, then this step
+                        if rca_trigger:
+                            # First trigger: replay the look-back window, then this step
                             rca_started = True
                             running_cum_scores = np.zeros_like(scores)
                             # Determine the index in the buffer from which to start
@@ -713,9 +721,15 @@ class RCAClient:
                                 )
                                 for _cat, _idx in self.feature_category_indices.items()
                             }
-                    # Trim loss_map to [detection - rca_lookback, end) for RCA scoring.
-                    if detection_time is not None:
-                        _det_buf_idx = detection_time - window_size
+                    # Trim loss_map to [trigger - rca_lookback, end) for RCA scoring.
+                    # When use_gt_anomaly is set, trim from the ground-truth fault time.
+                    _rca_ref_time = (
+                        t_fault
+                        if (use_gt_anomaly and t_fault is not None)
+                        else detection_time
+                    )
+                    if _rca_ref_time is not None:
+                        _det_buf_idx = _rca_ref_time - window_size
                         _rca_start = max(0, _det_buf_idx - rca_lookback)
                         _rca_loss_map = np.stack(sample_loss_maps[_rca_start:], axis=0)
                     else:
