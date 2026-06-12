@@ -43,7 +43,8 @@ import pandas as pd
 FAULT_METRICS = [
     "AC@1", "AC@3", "AC@5", "Avg@5",
     "Avg Delay", "Recon Loss",
-    "TP/Total", "FN/Total", "FP/Total", "TN/Total",
+    "TP", "FN", "FP", "TN",
+    "MCC",
     "RCA Entropy",
 ]
 
@@ -61,8 +62,9 @@ DISPLAY_ORDER = [
     "AC@1", "AC@3", "AC@5", "Avg@5",
     "Avg Delay",
     "test_ad_f1", "test_ad_prec", "test_ad_rec",
+    "MCC",
     "test_rec_loss", "Recon Loss",
-    "TP/Total", "FN/Total", "FP/Total", "TN/Total",
+    "TP", "FN", "FP", "TN",
     "RCA Entropy",
     "runtime_sec", "memory_mb",
 ]
@@ -108,6 +110,20 @@ def load_eval_details(run_dir: Path) -> pd.DataFrame | None:
             continue
         df = pd.read_csv(p)
         df = df[df["Phase"] == "test"].copy()
+        # MCC is scale-invariant: computable from raw counts OR /Total ratios.
+        if all(c in df.columns for c in ("TP", "TN", "FP", "FN")):
+            cols = ("TP", "TN", "FP", "FN")
+        elif all(c in df.columns for c in ("TP/Total", "TN/Total", "FP/Total", "FN/Total")):
+            cols = ("TP/Total", "TN/Total", "FP/Total", "FN/Total")
+        else:
+            cols = None
+        if cols is not None:
+            tp_c, tn_c, fp_c, fn_c = cols
+            def _row_mcc(r, _tp=tp_c, _tn=tn_c, _fp=fp_c, _fn=fn_c):
+                tp, tn, fp, fn = r[_tp], r[_tn], r[_fp], r[_fn]
+                d = (tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)
+                return (tp * tn - fp * fn) / (d ** 0.5) if d > 0 else 0.0
+            df["MCC"] = df.apply(_row_mcc, axis=1)
         seed_frames.append(df)
 
     if seed_frames:
@@ -281,7 +297,8 @@ _THIN = "-" * 78
 # Metrics shown in the per-variant detail tables
 _DETAIL_COLS = [
     "fault_type", "Samples",
-    "TP/Total", "FN/Total", "FP/Total", "TN/Total",
+    "TP", "FN", "FP", "TN",
+    "MCC",
     "Avg Delay", "Recon Loss",
     "AC@1", "AC@3", "AC@5", "Avg@5",
     "RCA Entropy",
@@ -292,6 +309,7 @@ _SUMMARY_COLS = [
     "variant",
     "test_gs_macro_avg5",
     "AC@5", "Avg@5", "Avg Delay",
+    "MCC",
     "test_ad_f1", "test_ad_prec", "test_ad_rec",
     "runtime_sec",
 ]
@@ -347,13 +365,40 @@ def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".2f") -> str
 
 
 def _pivot_text(macro_df: pd.DataFrame, metric: str) -> str:
-    """Return a formatted pivot string for one metric."""
+    """Return a formatted pivot string for one metric, with mean±std where available."""
     pivot = macro_df.pivot_table(
         index="variant", columns="dataset", values=metric, aggfunc="first"
     ).sort_index().round(4)
     pivot["MEAN"] = pivot.mean(axis=1).round(4)
     pivot.loc["MEAN"] = pivot.mean().round(4)
-    return pivot.to_string()
+
+    std_col = f"{metric}_std"
+    if std_col not in macro_df.columns:
+        return pivot.to_string()
+
+    pivot_std = macro_df.pivot_table(
+        index="variant", columns="dataset", values=std_col, aggfunc="first"
+    ).sort_index().round(4)
+    pivot_std["MEAN"] = pivot_std.mean(axis=1).round(4)
+    pivot_std.loc["MEAN"] = pivot_std.mean().round(4)
+
+    def _fmt(m, s):
+        if pd.isna(m):
+            return "—"
+        if pd.isna(s) or float(s) < 1e-9:
+            return f"{m:.4f}"
+        return f"{m:.4f}±{s:.4f}"
+
+    combined = pd.DataFrame(index=pivot.index, columns=pivot.columns, dtype=object)
+    for col in pivot.columns:
+        for idx in pivot.index:
+            m = pivot.at[idx, col]
+            s = (pivot_std.at[idx, col]
+                 if (idx in pivot_std.index and col in pivot_std.columns)
+                 else float("nan"))
+            combined.at[idx, col] = _fmt(m, s)
+
+    return combined.to_string()
 
 
 def save_text_report(
@@ -389,6 +434,7 @@ def save_text_report(
     pivot_metrics = [
         ("test_gs_macro_avg5", "RCA — GS MacroAvg@5 (macro over fault types)"),
         ("test_ad_f1",         "Anomaly Detection — F1 Score"),
+        ("MCC",                "Anomaly Detection — MCC (balanced, macro over fault types)"),
         ("Avg Delay",          "Detection Delay — avg steps (macro over fault types)"),
         ("AC@5",               "RCA — AC@5 (macro over fault types)"),
     ]

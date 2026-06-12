@@ -237,10 +237,16 @@ class RCAClient:
                             feat_idx = self.node_feature_indices.get(node_name)
                             # Slice this node's features across the window
                             if feat_idx is not None:
-                                node_window = [g.x[node_idx][feat_idx] for g in input_window]  # list of [f_n]
-                                node_target = target_graph.x[node_idx][feat_idx]  # [f_n]
+                                node_window = [
+                                    g.x[node_idx][feat_idx] for g in input_window
+                                ]  # list of [f_n]
+                                node_target = target_graph.x[node_idx][
+                                    feat_idx
+                                ]  # [f_n]
                             else:
-                                node_window = [g.x[node_idx] for g in input_window]  # list of [F]
+                                node_window = [
+                                    g.x[node_idx] for g in input_window
+                                ]  # list of [F]
                                 node_target = target_graph.x[node_idx]  # [F]
 
                             node_opt.zero_grad()
@@ -370,7 +376,6 @@ class RCAClient:
                 sample_anomaly_state = []
                 anomaly_scores = []
 
-
                 # --- Signal-based Anomaly Detection State ---
                 _AD_SIGNALS = ["latency", "errors", "traffic", "saturation"]
                 sig_mean_hist = {s: [] for s in _AD_SIGNALS}
@@ -417,19 +422,29 @@ class RCAClient:
                         node_idx = node_info[node_name][0]
                         feat_idx = self.node_feature_indices.get(node_name)
                         if feat_idx is not None:
-                            node_window = [g.x[node_idx][feat_idx] for g in input_window]  # list of [f_n]
+                            node_window = [
+                                g.x[node_idx][feat_idx] for g in input_window
+                            ]  # list of [f_n]
                             recon = node_model(node_window)  # [f_n]
-                            feat_loss = F.mse_loss(recon, target_graph.x[node_idx][feat_idx], reduction="none")  # [f_n]
+                            feat_loss = F.mse_loss(
+                                recon,
+                                target_graph.x[node_idx][feat_idx],
+                                reduction="none",
+                            )  # [f_n]
                             # Zero-pad back to full [F] so downstream scoring is unchanged
                             full_recon = torch.zeros(num_features, device=device)
                             full_recon[feat_idx] = recon
                             full_loss = torch.zeros(num_features, device=device)
                             full_loss[feat_idx] = feat_loss
                         else:
-                            node_window = [g.x[node_idx] for g in input_window]  # list of [F]
+                            node_window = [
+                                g.x[node_idx] for g in input_window
+                            ]  # list of [F]
                             recon = node_model(node_window)  # [F]
                             full_recon = recon
-                            full_loss = F.mse_loss(recon, target_graph.x[node_idx], reduction="none")  # [F]
+                            full_loss = F.mse_loss(
+                                recon, target_graph.x[node_idx], reduction="none"
+                            )  # [F]
                         node_recons.append(full_recon)
                         node_loss_raw.append(full_loss)
                     node_loss_raw = torch.stack(node_loss_raw, dim=0)  # [N_registry, F]
@@ -451,9 +466,13 @@ class RCAClient:
 
                     if t_fault is not None and current_step < t_fault:
                         recon_losses_norm.append(loss_val)
-                        _per_node_step_loss = loss_vector_np.mean(axis=1)  # [N_registry]
+                        _per_node_step_loss = loss_vector_np.mean(
+                            axis=1
+                        )  # [N_registry]
                         for _ni, _nn in enumerate(self.node_registry):
-                            node_recon_losses_norm[_nn].append(float(_per_node_step_loss[_ni]))
+                            node_recon_losses_norm[_nn].append(
+                                float(_per_node_step_loss[_ni])
+                            )
                     sample_losses.append(loss_val)
 
                     scores = loss_vector_np
@@ -497,7 +516,7 @@ class RCAClient:
                             for _sig in _AD_SIGNALS:
                                 sig_raw_flag_hist[_sig].append(0)
                                 sig_final_flag_hist[_sig].append(0)
-                        sample_anomaly_state.append(False)
+                        sample_anomaly_state.append(None)
                         sample_pred_rc.append("init")
                         continue
 
@@ -649,7 +668,9 @@ class RCAClient:
                     anomaly_scores_max = _cum.mean(axis=1)  # [N]
                     rc_indices = np.argsort(anomaly_scores_max)[::-1]
 
-                    node_names = self.node_registry  # stable list; index i == node_registry[i]
+                    node_names = (
+                        self.node_registry
+                    )  # stable list; index i == node_registry[i]
 
                     # Record Predicted RC (Top 1) for visualisation/analysis
                     if node_names and rc_indices[0] < len(node_names):
@@ -827,7 +848,6 @@ class RCAClient:
                     except Exception as e:
                         print(f"Error stacking for {fault_type}: {e}")
 
-
                 # Per-sample TP/FN for the table (detection = at least one confirmed alarm in fault window)
                 if detected:
                     # per_fault_stats[fault_type]['tp'] += 1  # DEPRECATED: now step-based
@@ -887,7 +907,13 @@ class RCAClient:
                 all_ac3.extend(stats["rca_ac3"])
                 all_ac5.extend(stats["rca_ac5"])
                 fault_avg5_list.append(
-                    np.mean([np.mean(stats["rca_ac1"]), np.mean(stats["rca_ac3"]), np.mean(stats["rca_ac5"])])
+                    np.mean(
+                        [
+                            np.mean(stats["rca_ac1"]),
+                            np.mean(stats["rca_ac3"]),
+                            np.mean(stats["rca_ac5"]),
+                        ]
+                    )
                 )
 
         rca_glob_1 = np.mean(all_ac1) if all_ac1 else 0.0
@@ -920,11 +946,10 @@ class RCAClient:
             tr_loss_str = f"{tr_loss_val:.4f}" if tr_count > 0 else "-"
 
             if f_type == "Normal":
-                total_steps = stats["tp"] + stats["fn"] + stats["fp"] + stats["tn"]
-                tp_r = stats["tp"] / total_steps if total_steps > 0 else 0.0
-                fn_r = stats["fn"] / total_steps if total_steps > 0 else 0.0
-                fp_r = stats["fp"] / total_steps if total_steps > 0 else 0.0
-                tn_r = stats["tn"] / total_steps if total_steps > 0 else 0.0
+                _tp = stats["tp"]; _fn = stats["fn"]
+                _fp = stats["fp"]; _tn = stats["tn"]
+                _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
+                _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d ** 0.5) if _mcc_d > 0 else 0.0
                 avg_l = np.mean(stats["sample_recon"]) if stats["sample_recon"] else 0.0
                 normal_rows.append(
                     [
@@ -932,19 +957,19 @@ class RCAClient:
                         tr_count,
                         tr_loss_str,
                         stats["count"],
-                        f"{tp_r:.3f}",
-                        f"{fn_r:.3f}",
-                        f"{fp_r:.3f}",
-                        f"{tn_r:.3f}",
+                        _tp,
+                        _fn,
+                        _fp,
+                        _tn,
+                        f"{_mcc:.3f}",
                         f"{avg_l:.4f}",
                     ]
                 )
             else:
-                total_steps = stats["tp"] + stats["fn"] + stats["fp"] + stats["tn"]
-                tp_r = stats["tp"] / total_steps if total_steps > 0 else 0.0
-                fn_r = stats["fn"] / total_steps if total_steps > 0 else 0.0
-                fp_r = stats["fp"] / total_steps if total_steps > 0 else 0.0
-                tn_r = stats["tn"] / total_steps if total_steps > 0 else 0.0
+                _tp = stats["tp"]; _fn = stats["fn"]
+                _fp = stats["fp"]; _tn = stats["tn"]
+                _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
+                _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d ** 0.5) if _mcc_d > 0 else 0.0
                 avg_d = (
                     np.mean([abs(d) for d in stats["delays"]])
                     if stats["delays"]
@@ -966,10 +991,11 @@ class RCAClient:
                         tr_count,
                         tr_loss_str,
                         stats["count"],
-                        f"{tp_r:.3f}",
-                        f"{fn_r:.3f}",
-                        f"{fp_r:.3f}",
-                        f"{tn_r:.3f}",
+                        _tp,
+                        _fn,
+                        _fp,
+                        _tn,
+                        f"{_mcc:.3f}",
                         f"{avg_d:.2f}",
                         f"{avg_l:.4f}",
                         f"{ac1:.2f}",
@@ -1011,10 +1037,11 @@ class RCAClient:
                         "Train #",
                         "Train Loss",
                         "Samples",
-                        "TP/Total",
-                        "FN/Total",
-                        "FP/Total",
-                        "TN/Total",
+                        "TP",
+                        "FN",
+                        "FP",
+                        "TN",
+                        "MCC",
                         "Avg Delay",
                         "Recon Loss",
                         "AC@1",
@@ -1034,10 +1061,11 @@ class RCAClient:
                         "Train #",
                         "Train Loss",
                         "Samples",
-                        "TP/Total",
-                        "FN/Total",
-                        "FP/Total",
-                        "TN/Total",
+                        "TP",
+                        "FN",
+                        "FP",
+                        "TN",
+                        "MCC",
                         "Recon Loss",
                     ]
                     for r in normal_rows:
@@ -1054,10 +1082,11 @@ class RCAClient:
                 "Train #",
                 "Train Loss",
                 "Samples",
-                "TP/Total",
-                "FN/Total",
-                "FP/Total",
-                "TN/Total",
+                "TP",
+                "FN",
+                "FP",
+                "TN",
+                "MCC",
                 "Avg Delay",
                 "Recon Loss",
                 "AC@1",

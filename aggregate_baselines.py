@@ -271,6 +271,77 @@ def write_master_report(summary_rows: list[dict], out_dir: Path,
         f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write("=" * 70 + "\n\n")
 
+        # ── Cross-method summary: overall + per dataset ───────────────────
+        # Collect per-dataset overall metrics for each method
+        _metrics = ["AC@1", "AC@3", "AC@5", "Avg@5", "ad_delay_ts"]
+        # {method: {dataset: {metric: value}}}
+        method_ds_stats: dict[str, dict[str, dict]] = {}
+        all_datasets: set[str] = set()
+        for method in sorted(df["method"].unique()):
+            method_ds_stats[method] = {}
+            m_dir = method_dir_map.get(method)
+            if m_dir is None:
+                continue
+            for ds_dir in sorted(m_dir.iterdir()):
+                if not ds_dir.is_dir():
+                    continue
+                ds_df, _ = _load_results(ds_dir)
+                if ds_df.empty:
+                    continue
+                dataset = ds_dir.name
+                all_datasets.add(dataset)
+                ds_df["_kind"] = ds_df["fault_type"].apply(_fault_kind)
+                per_run = ds_df.groupby(["fault_type", "run"])[_metrics].mean()
+                method_ds_stats[method][dataset] = {
+                    "AC@1":  float(per_run["AC@1"].mean()),
+                    "AC@3":  float(per_run["AC@3"].mean()),
+                    "AC@5":  float(per_run["AC@5"].mean()),
+                    "Avg@5": float(per_run["Avg@5"].mean()),
+                    "samples": len(per_run),
+                }
+
+        sorted_datasets = sorted(all_datasets)
+        _fields = ["AC@1", "AC@3", "AC@5", "Avg@5"]
+
+        # Overall summary (all datasets combined)
+        f.write("[Overall — All Methods]\n")
+        t_all = PrettyTable()
+        t_all.field_names = ["Method", "Seeds", "Samples"] + _fields
+        t_all.align["Method"] = "l"
+        for method in sorted(df["method"].unique()):
+            row = df[df["method"] == method].iloc[0]
+            t_all.add_row([
+                method.upper(),
+                int(row["n_seeds"]),
+                int(row["n_unique_runs"]),
+                f"{row['AC@1']:.2f}",
+                f"{row['AC@3']:.2f}",
+                f"{row['AC@5']:.2f}",
+                f"{row['Avg@5']:.2f}",
+            ])
+        f.write(str(t_all) + "\n\n")
+
+        # Per-dataset summary tables
+        for dataset in sorted_datasets:
+            f.write(f"[{dataset.upper()} — All Methods]\n")
+            t_ds = PrettyTable()
+            t_ds.field_names = ["Method", "Samples"] + _fields
+            t_ds.align["Method"] = "l"
+            for method in sorted(df["method"].unique()):
+                ds_stats = method_ds_stats.get(method, {}).get(dataset)
+                if ds_stats is None:
+                    t_ds.add_row([method.upper(), "—", "—", "—", "—", "—"])
+                else:
+                    t_ds.add_row([
+                        method.upper(),
+                        ds_stats["samples"],
+                        f"{ds_stats['AC@1']:.2f}",
+                        f"{ds_stats['AC@3']:.2f}",
+                        f"{ds_stats['AC@5']:.2f}",
+                        f"{ds_stats['Avg@5']:.2f}",
+                    ])
+            f.write(str(t_ds) + "\n\n")
+
         for method in sorted(df["method"].unique()):
             method_dir = method_dir_map.get(method)
             f.write(f"{'='*70}\n")
