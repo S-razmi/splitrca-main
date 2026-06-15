@@ -102,7 +102,7 @@ def extract_samples(
     """ 
     system_id = fault_folder.parent.parent.name.split("-")[1]
     feature_union = find_feature_union(fault_folder.parent.parent)
-    save_folder = get_processed_path(fault_folder, "processed_data")
+    save_folder = get_processed_path(fault_folder, Path("processed_data") / input_freq)
     print(f"\n=== Processing {fault_folder} ===")
     if "RE1" in str(fault_folder):
         print(f"Path {fault_folder} Skipped!")
@@ -327,6 +327,7 @@ def extract_samples(
         # ------------------- Save -------------------
         if save:
             try:
+                save_folder.mkdir(parents=True, exist_ok=True)
                 if graph_samples:
                     with open(save_folder / "sequence.pkl", "wb") as f:
                         pickle.dump(graph_samples, f)
