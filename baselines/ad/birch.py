@@ -23,6 +23,41 @@ from sklearn.cluster import Birch
 from sklearn.preprocessing import StandardScaler
 
 
+def fit_calibration(normal_dfs: list) -> dict:
+    """Fit per-column mean/std on the combined normal-period data from all training cases.
+
+    Call this once on training data (where inject_time is known and legitimate).
+    Pass the returned dict as `calibration=` to detect() for val/test cases so
+    normalization stats are never re-computed using inject_time at inference time.
+
+    Stores per-column statistics so val/test cases with a subset of columns still
+    work correctly — only columns present in the current case are used.
+
+    Parameters
+    ----------
+    normal_dfs : list of pd.DataFrame
+        Each DataFrame is the normal-period slice of one training case
+        (rows before inject_time), without the "time" column.
+
+    Returns
+    -------
+    dict with keys "col_stats" and "metric_cols", or {} if no data.
+    """
+    if not normal_dfs:
+        return {}
+
+    all_cols = sorted(set().union(*(set(df.columns) for df in normal_dfs)))
+
+    col_stats = {}
+    for col in all_cols:
+        vals = np.concatenate([df[col].values.astype(float) for df in normal_dfs if col in df.columns])
+        mean = float(vals.mean())
+        std  = float(vals.std())
+        col_stats[col] = {"mean": mean, "std": std if std > 0 else 1.0}
+
+    return {"col_stats": col_stats, "metric_cols": all_cols}
+
+
 def detect(
     data: pd.DataFrame,
     inject_time: float = None,
@@ -44,6 +79,7 @@ def detect(
     # n_init: fallback calibration size (rows) when inject_time is not given.
     n_init: int = 200,
     # ─────────────────────────────────────────────────────────────────────────
+    calibration: dict = None,
     **kwargs,
 ) -> dict:
     """
@@ -68,29 +104,41 @@ def detect(
     if not metric_cols:
         return {"ad_detected": False, "ad_detected_time": None, "ad_detected_steps": None}
 
-    # Build feature matrix
-    X = data[metric_cols].values.astype(float)
-
-    # Split calibration / detection window
-    if inject_time is not None:
-        cal_mask = data["time"].values < inject_time
-        cal_end = int(np.sum(cal_mask))
+    # Supervised global calibration: per-column mean/std from training data.
+    if calibration:
+        col_stats = calibration.get("col_stats", {})
+        cal_cols = [c for c in metric_cols if c in col_stats]
+        if not cal_cols:
+            return {"ad_detected": False, "ad_detected_time": None, "ad_detected_steps": None}
+        X = data[cal_cols].values.astype(float)
+        means = np.array([col_stats[c]["mean"] for c in cal_cols])
+        stds  = np.array([col_stats[c]["std"]  for c in cal_cols])
+        cal_end = max(5, len(X) // 2)
+        X_train_s = (X[:cal_end] - means) / stds
+        X_test_s  = (X[cal_end:] - means) / stds
     else:
-        cal_end = min(n_init, len(X) // 2)
+        # Build feature matrix
+        X = data[metric_cols].values.astype(float)
 
-    if cal_end < 5:
-        cal_end = len(X) // 2
+        # Split calibration / detection window
+        if inject_time is not None:
+            cal_mask = data["time"].values < inject_time
+            cal_end = int(np.sum(cal_mask))
+        else:
+            cal_end = min(n_init, len(X) // 2)
+
+        if cal_end < 5:
+            cal_end = len(X) // 2
+
+        _scaler = StandardScaler().fit(X[:cal_end])
+        X_train_s = _scaler.transform(X[:cal_end])
+        X_test_s  = _scaler.transform(X[cal_end:])
 
     X_train = X[:cal_end]
-    X_test = X[cal_end:]
+    X_test  = X[cal_end:]
 
     if len(X_train) < 5 or len(X_test) == 0:
         return {"ad_detected": False, "ad_detected_time": None, "ad_detected_steps": None}
-
-    # Standardise (BIRCH distance is Euclidean; scale matters)
-    scaler = StandardScaler()
-    X_train_s = scaler.fit_transform(X_train)
-    X_test_s = scaler.transform(X_test)
 
     # Fit BIRCH
     model = Birch(threshold=threshold, branching_factor=branching_factor, n_clusters=n_clusters)

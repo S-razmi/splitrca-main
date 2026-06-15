@@ -194,6 +194,64 @@ class _dSPOT(_SPOT):
         return super().step(x - drift)
 
 
+# ── Public API: supervised global calibration ─────────────────────────────────
+
+def fit_calibration(normal_dfs: list, level: float = 0.90) -> dict:
+    """Fit per-column mean/std and EVT parameters on training normals.
+
+    Call this ONCE using training cases where inject_time is known and legitimate.
+    Pass the returned dict as `calibration=` to detect() for val/test cases so
+    normalization stats and EVT params are never recomputed using ground-truth info.
+
+    Stores per-column statistics so val/test cases with a subset of columns still
+    work correctly — only columns present in the current case are used.
+
+    Parameters
+    ----------
+    normal_dfs : list of pd.DataFrame
+        Each DataFrame is the normal-period slice of one training case
+        (rows before inject_time), without the "time" column.
+    level : float
+        Quantile of calibration data used as the initial POT threshold (t).
+
+    Returns
+    -------
+    dict with keys "col_stats" (mean/std), "col_params" (EVT), "metric_cols".
+    """
+    if not normal_dfs:
+        return {}
+
+    all_cols = sorted(set().union(*(set(df.columns) for df in normal_dfs)))
+
+    col_stats  = {}
+    col_params = {}
+    for col in all_cols:
+        raw_vals = np.concatenate([
+            df[col].values.astype(float) for df in normal_dfs if col in df.columns
+        ])
+        mean = float(raw_vals.mean())
+        std  = float(raw_vals.std())
+        if std <= 0:
+            std = 1.0
+        col_stats[col] = {"mean": mean, "std": std}
+
+        # Fit EVT in standardized space
+        vals = (raw_vals - mean) / std
+        t = float(np.quantile(vals, level))
+        excesses = vals[vals > t] - t
+        tmp = _SPOT(level=level)
+        tmp._fit_gpd(excesses)
+        col_params[col] = {
+            "t":     t,
+            "gamma": float(tmp._gamma),
+            "sigma": float(tmp._sigma),
+            "n":     len(vals),
+            "Nt":    len(excesses),
+        }
+
+    return {"col_stats": col_stats, "col_params": col_params, "metric_cols": all_cols}
+
+
 # ── Public detect() function ───────────────────────────────────────────────────
 
 def detect(
@@ -218,6 +276,7 @@ def detect(
     # max_excess: max stored exceedances for GPD refits.
     max_excess: int = 200,
     # ─────────────────────────────────────────────────────────────────────────
+    calibration: dict = None,
     **kwargs,
 ) -> dict:
     """
@@ -234,42 +293,86 @@ def detect(
     time_col = data["time"].values if "time" in data.columns else np.arange(len(data))
     metric_cols = [c for c in data.columns if c != "time"]
 
-    # Split calibration / detection window
-    if inject_time is not None:
-        cal_mask = data["time"].values < inject_time
-        cal_end = int(np.sum(cal_mask))
-    else:
-        cal_end = min(n_init, len(data) // 2)
-
-    if cal_end < 10:
-        cal_end = min(n_init, len(data) // 2)
-
     first_flag_step = None
 
-    for col in metric_cols:
-        series = data[col].values.astype(float)
-        cal_data = series[:cal_end]
-        stream_data = series[cal_end:]
+    if calibration:
+        # Supervised global path: per-column mean/std + EVT params from training data.
+        # Standardize the window with global stats, then split at midpoint — no inject_time.
+        col_stats  = calibration.get("col_stats", {})
+        col_params = calibration.get("col_params", {})
+        cal_cols = [c for c in metric_cols if c in col_stats and c in col_params]
+        if not cal_cols:
+            return {"ad_detected": False, "ad_detected_time": None, "ad_detected_steps": None}
 
-        if len(cal_data) < 5 or len(stream_data) == 0:
-            continue
+        cal_end = max(10, len(data) // 2)
 
-        detector = _dSPOT(depth=depth, q=q, n_init=n_init, level=level, max_excess=max_excess)
-        try:
-            detector.fit(cal_data)
-        except Exception:
-            continue
+        for col in cal_cols:
+            raw_series = data[col].values.astype(float)
+            mean = col_stats[col]["mean"]
+            std  = col_stats[col]["std"]
+            series_norm = (raw_series - mean) / std
 
-        for offset, x in enumerate(stream_data):
-            idx = cal_end + offset
+            params = col_params[col]
+            stream = series_norm[cal_end:]
+            if len(stream) == 0:
+                continue
+
+            # Build dSPOT with globally-fitted EVT params; seed drift from cal window.
+            detector = _dSPOT(depth=depth, q=q, n_init=n_init, level=level, max_excess=max_excess)
+            cal_series = series_norm[:cal_end]
+            detector._window = list(cal_series[-min(depth, len(cal_series)):])
+            detector._t     = float(params["t"])
+            detector._gamma = float(params["gamma"])
+            detector._sigma = float(params["sigma"])
+            detector._Nt    = int(params["Nt"])
+            detector._n     = int(params["n"])
+            detector._z     = detector._compute_threshold()
+
+            for offset, x in enumerate(stream):
+                idx = cal_end + offset
+                try:
+                    alarm = detector.step(float(x))
+                except Exception:
+                    alarm = False
+                if alarm:
+                    if first_flag_step is None or idx < first_flag_step:
+                        first_flag_step = idx
+                    break
+
+    else:
+        # Unsupervised / semi-supervised path: each case calibrates independently.
+        if inject_time is not None:
+            cal_end = int(np.sum(data["time"].values < inject_time))
+        else:
+            cal_end = min(n_init, len(data) // 2)
+
+        if cal_end < 10:
+            cal_end = min(n_init, len(data) // 2)
+
+        for col in metric_cols:
+            series = data[col].values.astype(float)
+            cal_data = series[:cal_end]
+            stream_data = series[cal_end:]
+
+            if len(cal_data) < 5 or len(stream_data) == 0:
+                continue
+
+            detector = _dSPOT(depth=depth, q=q, n_init=n_init, level=level, max_excess=max_excess)
             try:
-                alarm = detector.step(x)
+                detector.fit(cal_data)
             except Exception:
-                alarm = False
-            if alarm:
-                if first_flag_step is None or idx < first_flag_step:
-                    first_flag_step = idx
-                break  # earliest flag in this column
+                continue
+
+            for offset, x in enumerate(stream_data):
+                idx = cal_end + offset
+                try:
+                    alarm = detector.step(x)
+                except Exception:
+                    alarm = False
+                if alarm:
+                    if first_flag_step is None or idx < first_flag_step:
+                        first_flag_step = idx
+                    break
 
     if first_flag_step is None:
         return {"ad_detected": False, "ad_detected_time": None, "ad_detected_steps": None}
