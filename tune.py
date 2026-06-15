@@ -17,6 +17,7 @@ python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
 
 import argparse
 import os
+import pickle
 import random
 import warnings
 from pathlib import Path
@@ -33,11 +34,54 @@ from model.setup import prepare_datasets, setup_devices
 warnings.filterwarnings("ignore")
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Normal-step budget
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def get_min_normal_steps(processed_dir: str, data_group) -> int:
+    """Peek at one sequence per matching dataset and return the minimum normal-step count."""
+    processed_root = Path(processed_dir)
+    dirs = [
+        tb
+        for phase in sorted(processed_root.iterdir())
+        if phase.is_dir()
+        for tb in sorted(phase.iterdir())
+        if tb.is_dir()
+    ]
+    dirs = [d for d in dirs if d.name in data_group]
+
+    min_normal = float("inf")
+    for dataset_dir in dirs:
+        for fault_dir in sorted(dataset_dir.iterdir()):
+            if not fault_dir.is_dir() or fault_dir.name.startswith("_"):
+                continue
+            for run_dir in sorted(fault_dir.iterdir()):
+                if not run_dir.is_dir():
+                    continue
+                seq_path = run_dir / "sequence.pkl"
+                if not seq_path.exists():
+                    continue
+                with open(seq_path, "rb") as f:
+                    sequence = pickle.load(f)
+                n_normal = sum(1 for item in sequence if item.get("label", 1) == 0)
+                min_normal = min(min_normal, n_normal)
+                break  # one sequence per dataset is sufficient
+            if min_normal != float("inf"):
+                break
+
+    if min_normal == float("inf"):
+        raise RuntimeError(
+            f"No sequence.pkl files found under {processed_dir} for data_group {data_group}"
+        )
+    return int(min_normal)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Search space
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def suggest_hyperparams(trial: optuna.Trial) -> dict:
+def suggest_hyperparams(trial: optuna.Trial, max_window_sum: int) -> dict:
     """Return a dict of hyperparameters sampled by Optuna."""
     # model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
     # model = trial.suggest_categorical("model", ["xlstm"])
@@ -54,12 +98,20 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
         local_epoch=1,
     )
 
-    window_size = trial.suggest_int("window_size", 3, 19)
-    min_norm_window = window_size + 1
-    max_norm_window = 40 - window_size
+    # Joint constraint: window_size + normalization_window_size + ad_window <= max_window_sum
+    # All upper bounds are derived from the normal-step budget; no hardcoded caps.
+    # Solve ws + (ws+1) + 3 <= budget  =>  ws <= (budget - 4) / 2
+    max_ws = (max_window_sum - 4) // 2
+    window_size = trial.suggest_int("window_size", 3, max_ws)
+
+    # Remaining after window_size, reserving 3 for minimum ad_window
+    max_norm_window = max_window_sum - window_size - 3
     normalization_window_size = trial.suggest_int(
-        "normalization_window_size", min_norm_window, max_norm_window
+        "normalization_window_size", window_size + 1, max_norm_window
     )
+
+    remaining = max_window_sum - window_size - normalization_window_size
+    ad_window = trial.suggest_int("ad_window", 3, remaining)
 
     params.update(
         dict(
@@ -68,7 +120,7 @@ def suggest_hyperparams(trial: optuna.Trial) -> dict:
             normalization_window_size=normalization_window_size,
             batch_size=1,
             # ── signal-based anomaly detection ──────────────────────────────
-            ad_window=trial.suggest_int("ad_window", 5, 20),
+            ad_window=ad_window,
             entropy_drop_thresh=trial.suggest_float("entropy_drop_thresh", 0.2, 0.9),
             mean_elev_thresh=trial.suggest_float("mean_elev_thresh", 1.1, 5.0),
             std_elev_thresh=trial.suggest_float("std_elev_thresh", 1.1, 5.0),
@@ -157,7 +209,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
     Multi-objective: minimise avg detection delay, maximise GS RCA Macro-Avg@5.
     Returns (avg_delay_steps, gs_macro_avg5).
     """
-    hp = suggest_hyperparams(trial)
+    hp = suggest_hyperparams(trial, cli_args.max_window_sum)
     args = build_args(hp, cli_args)
 
     # Seed everything for reproducibility within each trial
@@ -256,8 +308,14 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
             ad_avg_delay = eval_res["avg_delay_steps"]
             gs_avg5 = eval_res["gs_rca_macro_avg5"]
 
+            window_sum = (
+                hp["window_size"] + hp["normalization_window_size"] + hp["ad_window"]
+            )
             print(
                 f"\n[Trial {trial.number}] "
+                f"Normal steps = {cli_args.min_normal_steps} | "
+                f"max_window_sum = {cli_args.max_window_sum} | "
+                f"window_sum = {window_sum} | "
                 f"AD F1 = {ad_f1:.4f} | "
                 f"AD AVG Delay per steps = {ad_avg_delay:.4f} | "
                 f"GS Macro-Avg@5 = {gs_avg5:.4f} | "
@@ -366,6 +424,15 @@ if __name__ == "__main__":
         os.makedirs(opt_dir, exist_ok=True)
         db_path = os.path.join(opt_dir, f"{cli_args.study_name}.db")
         cli_args.storage = f"sqlite:///{db_path}"
+
+    min_normal_steps = get_min_normal_steps(cli_args.processed_dir, cli_args.data_group)
+    max_window_sum = min_normal_steps // 2  # floor at 12 (minimum feasible sum)
+    cli_args.min_normal_steps = min_normal_steps
+    cli_args.max_window_sum = max_window_sum
+    print(
+        f"[Dataset] Min normal steps = {min_normal_steps} | "
+        f"max_window_sum (= normal_steps // 2) = {max_window_sum}"
+    )
 
     sampler = RandomSampler(seed=cli_args.seed)
 
