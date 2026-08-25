@@ -79,6 +79,14 @@ def main(args):
                 if run.is_dir():
                     tasks.append((run, common_features))
 
+    if args.num_shards > 1:
+        total_tasks = len(tasks)
+        tasks = sorted(tasks, key=lambda t: str(t[0]))[args.shard_idx :: args.num_shards]
+        print(
+            f"🔀 Shard {args.shard_idx}/{args.num_shards}: "
+            f"{len(tasks)} of {total_tasks} runs."
+        )
+
     # --- PHASE 1: DRAIN (Optional) ---
     if args.mode in ["full", "drain"]:
         print("\n" + "=" * 40)
@@ -190,10 +198,27 @@ if __name__ == "__main__":
         type=str,
         default="15s",
     )
+    parser.add_argument(
+        "--num_shards",
+        type=int,
+        default=1,
+        help="Split the run list for the selected data_group(s) into this many shards.",
+    )
+    parser.add_argument(
+        "--shard_idx",
+        type=int,
+        default=0,
+        help="0-indexed shard to process out of --num_shards.",
+    )
     try:
         args = parser.parse_args()
     except IOError as msg:
         parser.error(str(msg))
+
+    if not (0 <= args.shard_idx < args.num_shards):
+        parser.error(
+            f"--shard_idx must be in [0, {args.num_shards}) but got {args.shard_idx}"
+        )
 
     random.seed(args.seed)
     np.random.seed(args.seed)
