@@ -35,6 +35,7 @@ def process_run(task, processed_dir, input_freq):
             save=True,
             load_from_cache=args.load_from_cache,
             input_freq=input_freq,
+            feature_union=feature_union,
         )
     except Exception as e:
         print(f"\n❌ Error processing {run}: {e}")

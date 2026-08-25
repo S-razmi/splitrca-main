@@ -1,9 +1,9 @@
-import pickle
 import torch
 from torch.utils.data import Dataset
 from dataclasses import dataclass
 from typing import Any
 from utils.extract_samples import extract_samples
+from utils.h5_io import load_sequence_h5
 from utils.misc import get_original_path
 from pathlib import Path
 
@@ -51,11 +51,10 @@ class SequenceDataset(Dataset):
             # list of 15 graphs
             for path in fault.iterdir():
                 if from_cache:
-                    try:
-                        seq_path = path / "sequence.pkl"
-                        with open(seq_path, "rb") as f:
-                            sequence = pickle.load(f)
-                    except FileNotFoundError:
+                    seq_path = path / "sequence.h5"
+                    if seq_path.exists():
+                        sequence = load_sequence_h5(seq_path)
+                    else:
                         print(f"Sequence not found for {path}, extracting...")
                         fault_folder = get_original_path(processed_path=path,original_root=Path("data"))
                         sequence = extract_samples(

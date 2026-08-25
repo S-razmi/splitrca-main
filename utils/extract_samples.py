@@ -1,5 +1,4 @@
 import torch
-import pickle
 import pandas as pd
 import numpy as np
 from pathlib import Path
@@ -11,6 +10,7 @@ from preprocess.traces import prep_trace_tt_ob, prep_trace_ss
 from preprocess.drain import prep_drain_features, TemplateExtractor
 from utils.loader import load_trace, load_logs, load_metrics
 from utils.misc import auto_convert_timestamp, get_processed_path, write_report_nan
+from utils.h5_io import save_sequence_h5
 from utils.service_names import *
 from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
 
@@ -93,15 +93,17 @@ def extract_samples(
     save: bool = False,
     load_from_cache: bool = False,
     input_freq: str = "1min",
+    feature_union: list = None,
 ):
     """
         Extract per-minute graph samples for RCAEval datasets and
         aggregate all normal/abnormal samples into pickle files per run.
     2
         Each run_folder is isolated: if one fails, processing continues.
-    """ 
+    """
     system_id = fault_folder.parent.parent.name.split("-")[1]
-    feature_union = find_feature_union(fault_folder.parent.parent)
+    if feature_union is None:
+        feature_union = find_feature_union(fault_folder.parent.parent)
     save_folder = get_processed_path(fault_folder, Path("processed_data") / input_freq)
     print(f"\n=== Processing {fault_folder} ===")
     if "RE1" in str(fault_folder):
@@ -329,8 +331,7 @@ def extract_samples(
             try:
                 save_folder.mkdir(parents=True, exist_ok=True)
                 if graph_samples:
-                    with open(save_folder / "sequence.pkl", "wb") as f:
-                        pickle.dump(graph_samples, f)
+                    save_sequence_h5(graph_samples, save_folder / "sequence.h5")
                     print(f"✅ Saved {save_folder}: " f"{len(graph_samples)} Samples")
                 # Write NaN report regardless of whether graph_samples is empty
                 write_report_nan(
