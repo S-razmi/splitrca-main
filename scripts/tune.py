@@ -17,7 +17,6 @@ python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
 
 import argparse
 import os
-import pickle
 import random
 import warnings
 from pathlib import Path
@@ -30,6 +29,7 @@ from optuna.samplers import RandomSampler
 
 # ── FedRCA internals ────────────────────────────────────────────────────────
 from model.setup import prepare_datasets, setup_devices
+from utils.h5_io import load_sequence_h5
 
 warnings.filterwarnings("ignore")
 
@@ -58,11 +58,10 @@ def get_min_normal_steps(processed_dir: str, data_group) -> int:
             for run_dir in sorted(fault_dir.iterdir()):
                 if not run_dir.is_dir():
                     continue
-                seq_path = run_dir / "sequence.pkl"
+                seq_path = run_dir / "sequence.h5"
                 if not seq_path.exists():
                     continue
-                with open(seq_path, "rb") as f:
-                    sequence = pickle.load(f)
+                sequence = load_sequence_h5(seq_path)
                 n_normal = sum(1 for item in sequence if item.get("label", 1) == 0)
                 min_normal = min(min_normal, n_normal)
                 break  # one sequence per dataset is sufficient
@@ -71,7 +70,7 @@ def get_min_normal_steps(processed_dir: str, data_group) -> int:
 
     if min_normal == float("inf"):
         raise RuntimeError(
-            f"No sequence.pkl files found under {processed_dir} for data_group {data_group}"
+            f"No sequence.h5 files found under {processed_dir} for data_group {data_group}"
         )
     return int(min_normal)
 

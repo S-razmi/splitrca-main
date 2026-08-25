@@ -46,7 +46,7 @@ from utils.service_names import (
     SS_BUSINESS_SERVICES,
     OB_BUSINESS_SERVICES,
 )
-from run_ad import (
+from scripts.run_ad import (
     _split_data_paths,
     DATASET_MAP,
     PROCESSED_DATASET_MAP,
@@ -61,45 +61,64 @@ from baselines.ad import spot as _spot_mod, birch as _birch_mod
 
 # ── Argument parsing ───────────────────────────────────────────────────────────
 
+
 def parse_args():
     p = argparse.ArgumentParser(
         description="Tune AD baseline hyperparameters with Optuna.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
-        "--method", required=True, choices=list(_AD_METHODS.keys()),
+        "--method",
+        required=True,
+        choices=list(_AD_METHODS.keys()),
         help="AD method to tune.",
     )
     p.add_argument(
-        "--dataset", default="re2-ob", choices=list(DATASET_MAP.keys()),
+        "--dataset",
+        default="re2-ob",
+        choices=list(DATASET_MAP.keys()),
         help="Dataset to tune on (uses its validation split).",
     )
     p.add_argument(
-        "--n_trials", type=int, default=100,
+        "--n_trials",
+        type=int,
+        default=100,
         help="Number of Optuna trials.",
     )
     p.add_argument(
-        "--length", type=int, default=20,
+        "--length",
+        type=int,
+        default=20,
         help="Window half-size in minutes (must match run_ad.py --length).",
     )
     p.add_argument(
-        "--max_val_cases", type=int, default=None,
+        "--max_val_cases",
+        type=int,
+        default=None,
         help="Cap number of val cases for faster iteration (default: use all).",
     )
     p.add_argument(
-        "--storage", type=str, default=None,
+        "--storage",
+        type=str,
+        default=None,
         help="Optuna storage URL, e.g. sqlite:///tune_ad.db (enables parallelism).",
     )
     p.add_argument(
-        "--study_name", type=str, default=None,
+        "--study_name",
+        type=str,
+        default=None,
         help="Optuna study name (auto-generated if omitted).",
     )
     p.add_argument(
-        "--n_workers", type=int, default=1,
+        "--n_workers",
+        type=int,
+        default=1,
         help="Parallel Optuna workers (use with --storage for true parallelism).",
     )
     p.add_argument(
-        "--objective", type=str, default="delay",
+        "--objective",
+        type=str,
+        default="delay",
         choices=["f1", "detection_rate", "delay", "mcc"],
         help=(
             "Objective to optimise: "
@@ -125,7 +144,9 @@ def parse_args():
         ),
     )
     p.add_argument(
-        "--use-processed", action="store_true", dest="use_processed",
+        "--use-processed",
+        action="store_true",
+        dest="use_processed",
         help=(
             "Tune on multimodal features.csv (logs+traces+metrics) from "
             "processed_data/RE2/<DATASET>/ instead of the raw metrics.csv. "
@@ -134,7 +155,8 @@ def parse_args():
         ),
     )
     p.add_argument(
-        "--out_dir", type=str,
+        "--out_dir",
+        type=str,
         default=join(_PROJECT_ROOT, "outputs", "ad_tuning"),
         help="Root directory for tuning outputs.",
     )
@@ -142,6 +164,7 @@ def parse_args():
 
 
 # ── Data loading ───────────────────────────────────────────────────────────────
+
 
 def _all_data_paths(dataset_key: str, use_processed: bool = False) -> list[str]:
     if use_processed:
@@ -152,12 +175,16 @@ def _all_data_paths(dataset_key: str, use_processed: bool = False) -> list[str]:
             )
         root = PROCESSED_DATASET_MAP[dataset_key]
         return sorted(glob.glob(join(root, "**/features.csv"), recursive=True))
-    return sorted(glob.glob(join(DATASET_MAP[dataset_key], "**/metrics.csv"), recursive=True))
+    return sorted(
+        glob.glob(join(DATASET_MAP[dataset_key], "**/metrics.csv"), recursive=True)
+    )
 
 
 def _resolve_val_paths(dataset_key: str, use_processed: bool = False) -> list[str]:
     paths = _all_data_paths(dataset_key, use_processed)
-    _, val_paths, _ = _split_data_paths(paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO)
+    _, val_paths, _ = _split_data_paths(
+        paths, seed=SPLIT_SEED, train_ratio=SPLIT_TRAIN_RATIO
+    )
     return val_paths
 
 
@@ -174,7 +201,7 @@ def _fit_tune_supervised_calibration(
     Returns {} for methods that don't support global calibration.
     """
     fitters = {
-        "spot":  _spot_mod.fit_calibration,
+        "spot": _spot_mod.fit_calibration,
         "birch": _birch_mod.fit_calibration,
     }
     fitter = fitters.get(method)
@@ -237,10 +264,13 @@ def _prepare_case(
                 _svc_base = None
 
             if _svc_base is not None:
-                data = data[[
-                    c for c in data.columns
-                    if c == "time" or c.split("_")[0].rsplit("-", 1)[0] in _svc_base
-                ]]
+                data = data[
+                    [
+                        c
+                        for c in data.columns
+                        if c == "time" or c.split("_")[0].rsplit("-", 1)[0] in _svc_base
+                    ]
+                ]
 
         data = data.replace([np.inf, -np.inf], np.nan).ffill().fillna(0)
 
@@ -254,10 +284,13 @@ def _prepare_case(
         data = pd.concat([normal_df, anomal_df], ignore_index=True)
 
         if not use_processed:
-            data = data.rename(columns={
-                c: c.replace("_latency-90", "_latency")
-                for c in data.columns if c.endswith("_latency-90")
-            })
+            data = data.rename(
+                columns={
+                    c: c.replace("_latency-90", "_latency")
+                    for c in data.columns
+                    if c.endswith("_latency-90")
+                }
+            )
 
         # Index of the first row in the anomaly period (= len of normal window).
         # Computed once here so _score_case never has to touch the time column.
@@ -278,6 +311,7 @@ def _prepare_case(
 
 # ── Per-case scoring ───────────────────────────────────────────────────────────
 
+
 def _score_case(
     prepared: dict,
     detect_fn,
@@ -287,9 +321,9 @@ def _score_case(
 ) -> dict:
     """Run one AD method and return AD metrics for a single case."""
     data = prepared["data"]
-    inject_time  = prepared["inject_time"]
-    inject_step  = prepared["inject_step"]       # row index where anomaly period begins
-    max_delay_ts = len(data)                     # penalty for non-detection (worst case)
+    inject_time = prepared["inject_time"]
+    inject_step = prepared["inject_step"]  # row index where anomaly period begins
+    max_delay_ts = len(data)  # penalty for non-detection (worst case)
 
     # Global supervised calibration (SPOT/BIRCH): pre-fitted scaler — no inject_time.
     # Per-case supervised (other methods): pass inject_time for their own calibration.
@@ -303,16 +337,23 @@ def _score_case(
         detect_inject_time = None
 
     try:
-        out = detect_fn(data.copy(), inject_time=detect_inject_time, calibration=global_cal, **params)
+        out = detect_fn(
+            data.copy(),
+            inject_time=detect_inject_time,
+            calibration=global_cal,
+            **params,
+        )
     except Exception:
         return {
-            "ad_detected": 0, "f1": 0.0,
-            "delay_s": float("nan"), "delay_ts": float(max_delay_ts),
+            "ad_detected": 0,
+            "f1": 0.0,
+            "delay_s": float("nan"),
+            "delay_ts": float(max_delay_ts),
             "detected": False,
         }
 
-    ad_detected       = bool(out.get("ad_detected", False))
-    ad_detected_time  = out.get("ad_detected_time")
+    ad_detected = bool(out.get("ad_detected", False))
+    ad_detected_time = out.get("ad_detected_time")
     ad_detected_steps = out.get("ad_detected_steps")
 
     # ── Timestep delay ───────────────────────────────────────────────────────
@@ -333,7 +374,7 @@ def _score_case(
 
     # ── Per-timestep F1 ──────────────────────────────────────────────────────
     if "time" in data.columns:
-        t_arr  = data["time"].values.astype(float)
+        t_arr = data["time"].values.astype(float)
         y_true = (t_arr >= inject_time).astype(int)
         if ad_detected and ad_detected_time is not None:
             y_pred = (t_arr >= float(ad_detected_time)).astype(int)
@@ -344,26 +385,27 @@ def _score_case(
         fn = int(((y_true == 1) & (y_pred == 0)).sum())
         tn = int(((y_true == 0) & (y_pred == 0)).sum())
         prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-        rec  = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-        f1   = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
-        denom_mcc = ((tp+fp)*(tp+fn)*(tn+fp)*(tn+fn)) ** 0.5
-        mcc = (tp*tn - fp*fn) / denom_mcc if denom_mcc > 0 else 0.0
+        rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+        denom_mcc = ((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)) ** 0.5
+        mcc = (tp * tn - fp * fn) / denom_mcc if denom_mcc > 0 else 0.0
     else:
-        f1  = 0.0
+        f1 = 0.0
         mcc = 0.0
 
     return {
         "ad_detected": int(ad_detected),
-        "f1":          f1,
-        "mcc":         mcc,
-        "delay_s":     delay_s,
-        "delay_ts":    delay_ts,
-        "detected":    ad_detected,
+        "f1": f1,
+        "mcc": mcc,
+        "delay_s": delay_s,
+        "delay_ts": delay_ts,
+        "detected": ad_detected,
     }
 
 
 # ── Search spaces ──────────────────────────────────────────────────────────────
 # Each method returns a dict of params from a trial suggestion.
+
 
 def _suggest_nsigma(trial) -> dict:
     """
@@ -419,7 +461,9 @@ def _suggest_birch(trial) -> dict:
         branching_factor=trial.suggest_categorical("branching_factor", [25, 50, 100]),
         # score_percentile: training-distance percentile used as anomaly cutoff.
         #   Higher → fewer positives (more conservative).
-        score_percentile=trial.suggest_categorical("score_percentile", [90.0, 95.0, 99.0]),
+        score_percentile=trial.suggest_categorical(
+            "score_percentile", [90.0, 95.0, 99.0]
+        ),
     )
 
 
@@ -470,14 +514,15 @@ def _suggest_bocpd(trial) -> dict:
 
 _SUGGEST_FNS = {
     "nsigma": _suggest_nsigma,
-    "spot":   _suggest_spot,
-    "birch":  _suggest_birch,
+    "spot": _suggest_spot,
+    "birch": _suggest_birch,
     "unibcp": _suggest_unibcp,
-    "bocpd":  _suggest_bocpd,
+    "bocpd": _suggest_bocpd,
 }
 
 
 # ── Optuna objective ───────────────────────────────────────────────────────────
+
 
 def build_objective(
     method: str,
@@ -495,28 +540,32 @@ def build_objective(
         scores = []
         for case in prepared_cases:
             result = _score_case(
-                case, detect_fn, params,
+                case,
+                detect_fn,
+                params,
                 calibration=calibration,
                 calibration_dict=calibration_dict,
             )
             scores.append(result)
 
         n = len(scores)
-        det_rate       = float(np.mean([s["ad_detected"] for s in scores]))
-        mean_f1        = float(np.mean([s["f1"] for s in scores]))
-        mean_mcc       = float(np.mean([s["mcc"] for s in scores]))
+        det_rate = float(np.mean([s["ad_detected"] for s in scores]))
+        mean_f1 = float(np.mean([s["f1"] for s in scores]))
+        mean_mcc = float(np.mean([s["mcc"] for s in scores]))
         # delay_ts: always defined (non-detection gets max_delay_ts penalty)
-        mean_delay_ts  = float(np.mean([s["delay_ts"] for s in scores]))
+        mean_delay_ts = float(np.mean([s["delay_ts"] for s in scores]))
         # delay_s: only for reference; may contain NaN for non-detected cases
-        delays_s = [s["delay_s"] for s in scores if not np.isnan(s.get("delay_s", float("nan")))]
-        mean_delay_s   = float(np.mean(np.abs(delays_s))) if delays_s else float("nan")
+        delays_s = [
+            s["delay_s"] for s in scores if not np.isnan(s.get("delay_s", float("nan")))
+        ]
+        mean_delay_s = float(np.mean(np.abs(delays_s))) if delays_s else float("nan")
 
-        trial.set_user_attr("detection_rate",    det_rate)
-        trial.set_user_attr("mean_f1",           mean_f1)
-        trial.set_user_attr("mean_mcc",          mean_mcc)
+        trial.set_user_attr("detection_rate", det_rate)
+        trial.set_user_attr("mean_f1", mean_f1)
+        trial.set_user_attr("mean_mcc", mean_mcc)
         trial.set_user_attr("mean_abs_delay_ts", mean_delay_ts)
-        trial.set_user_attr("mean_abs_delay_s",  mean_delay_s)
-        trial.set_user_attr("n_cases",           n)
+        trial.set_user_attr("mean_abs_delay_s", mean_delay_s)
+        trial.set_user_attr("n_cases", n)
 
         if objective_metric == "f1":
             return mean_f1
@@ -533,7 +582,7 @@ def build_objective(
 def _trial_callback(study, trial):
     direction = "↑" if study.direction.name == "MAXIMIZE" else "↓"
     delay_ts = trial.user_attrs.get("mean_abs_delay_ts", float("nan"))
-    delay_s  = trial.user_attrs.get("mean_abs_delay_s",  float("nan"))
+    delay_s = trial.user_attrs.get("mean_abs_delay_s", float("nan"))
     print(
         f"  Trial {trial.number:>4d} | "
         f"|delay| {delay_ts:.1f} ts ({delay_s:.1f}s) | "
@@ -545,6 +594,7 @@ def _trial_callback(study, trial):
 
 
 # ── Reporting ──────────────────────────────────────────────────────────────────
+
 
 def _print_report(result: dict):
     sep = "=" * 65
@@ -574,8 +624,10 @@ def _print_report(result: dict):
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 
+
 def main():
     import optuna
+
     optuna.logging.set_verbosity(optuna.logging.WARNING)
 
     args = parse_args()
@@ -642,7 +694,9 @@ def main():
     )
 
     objective_fn = build_objective(
-        args.method, prepared_cases, args.objective,
+        args.method,
+        prepared_cases,
+        args.objective,
         calibration=calibration,
         calibration_dict=global_calibration or None,
     )
@@ -658,19 +712,21 @@ def main():
     best = study.best_trial
 
     result = {
-        "method":                  args.method,
-        "dataset":                 args.dataset,
-        "objective":               args.objective,
-        "n_val_cases":             len(prepared_cases),
-        "n_trials":                len(study.trials),
-        "best_value":              best.value,
-        "best_mean_abs_delay_ts":  best.user_attrs.get("mean_abs_delay_ts", float("nan")),
-        "best_mean_abs_delay_s":   best.user_attrs.get("mean_abs_delay_s",  float("nan")),
-        "best_detection_rate":     best.user_attrs.get("detection_rate",    float("nan")),
-        "best_mean_f1":            best.user_attrs.get("mean_f1",           float("nan")),
-        "best_mean_mcc":           best.user_attrs.get("mean_mcc",          float("nan")),
-        "best_params":             dict(best.params),
-        "out_dir":                 str(out_dir),
+        "method": args.method,
+        "dataset": args.dataset,
+        "objective": args.objective,
+        "n_val_cases": len(prepared_cases),
+        "n_trials": len(study.trials),
+        "best_value": best.value,
+        "best_mean_abs_delay_ts": best.user_attrs.get(
+            "mean_abs_delay_ts", float("nan")
+        ),
+        "best_mean_abs_delay_s": best.user_attrs.get("mean_abs_delay_s", float("nan")),
+        "best_detection_rate": best.user_attrs.get("detection_rate", float("nan")),
+        "best_mean_f1": best.user_attrs.get("mean_f1", float("nan")),
+        "best_mean_mcc": best.user_attrs.get("mean_mcc", float("nan")),
+        "best_params": dict(best.params),
+        "out_dir": str(out_dir),
     }
 
     # Save best params
@@ -681,13 +737,13 @@ def main():
     trial_rows = []
     for t in study.trials:
         row = {
-            "number":            t.number,
-            "value":             t.value,
+            "number": t.number,
+            "value": t.value,
             "mean_abs_delay_ts": t.user_attrs.get("mean_abs_delay_ts"),
-            "mean_abs_delay_s":  t.user_attrs.get("mean_abs_delay_s"),
-            "mean_f1":           t.user_attrs.get("mean_f1"),
-            "mean_mcc":          t.user_attrs.get("mean_mcc"),
-            "detection_rate":    t.user_attrs.get("detection_rate"),
+            "mean_abs_delay_s": t.user_attrs.get("mean_abs_delay_s"),
+            "mean_f1": t.user_attrs.get("mean_f1"),
+            "mean_mcc": t.user_attrs.get("mean_mcc"),
+            "detection_rate": t.user_attrs.get("detection_rate"),
             **t.params,
         }
         trial_rows.append(row)

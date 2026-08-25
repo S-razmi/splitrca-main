@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Build multimodal feature CSVs from sequence.pkl files.
+Build multimodal feature CSVs from sequence.h5 files.
 
-Each sequence.pkl contains a time series of node-feature tensors that combine
+Each sequence.h5 contains a time series of node-feature tensors that combine
 logs, traces, and metrics for all nodes.  This script:
   1. Applies the per-node, per-timestep feature mask to x.
   2. Pivots to a wide DataFrame: one row per timestep, columns = {node}_{feature}.
-  3. Saves the result as features.csv alongside the pkl.
+  3. Saves the result as features.csv alongside the h5 file.
   4. Writes inject_time.txt (first label=1 timestamp) if not already present.
 
-Feature layout inside the pkl
+Feature layout inside the h5 file
 ------------------------------
   item["x"]                  : Tensor[n_nodes, n_cols]   — feature values
   item["node_feature_mask"]  : Tensor[n_nodes, n_cols]   — True where valid
@@ -28,13 +28,14 @@ Usage
 """
 
 import argparse
-import pickle
 import sys
 from pathlib import Path
 
 import pandas as pd
 import torch
 from tqdm import tqdm
+
+from utils.h5_io import load_sequence_h5
 
 _PROJECT_ROOT = Path(__file__).resolve().parent
 _PROCESSED_ROOT = _PROJECT_ROOT / "processed_data" / "RE2"
@@ -46,19 +47,18 @@ PROCESSED_DATASET_MAP = {
 }
 
 
-def pkl_to_features(pkl_path: Path, overwrite: bool = False) -> bool:
-    """Convert one sequence.pkl → features.csv + inject_time.txt.
+def pkl_to_features(h5_path: Path, overwrite: bool = False) -> bool:
+    """Convert one sequence.h5 → features.csv + inject_time.txt.
 
     Returns True if a new file was written, False if skipped.
     """
-    out_csv = pkl_path.parent / "features.csv"
-    out_inj = pkl_path.parent / "inject_time.txt"
+    out_csv = h5_path.parent / "features.csv"
+    out_inj = h5_path.parent / "inject_time.txt"
 
     if not overwrite and out_csv.exists():
         return False
 
-    with open(pkl_path, "rb") as f:
-        seq = pickle.load(f)
+    seq = load_sequence_h5(h5_path)
 
     if not seq:
         return False
@@ -70,7 +70,7 @@ def pkl_to_features(pkl_path: Path, overwrite: bool = False) -> bool:
 
     n_cols = mask0.shape[1]
     assert len(feat_names) == n_cols - 1, (
-        f"{pkl_path}: expected {n_cols-1} feature names, got {len(feat_names)}"
+        f"{h5_path}: expected {n_cols-1} feature names, got {len(feat_names)}"
     )
 
     # Build column specs using the mask from the first timestep.
@@ -116,7 +116,7 @@ def build_dataset(dataset_key: str, overwrite: bool) -> tuple[int, int]:
         print(f"  [skip] {root} does not exist")
         return 0, 0
 
-    pkl_paths = sorted(root.glob("**/sequence.pkl"))
+    pkl_paths = sorted(root.glob("**/sequence.h5"))
     built = skipped = 0
     for p in tqdm(pkl_paths, desc=dataset_key):
         try:

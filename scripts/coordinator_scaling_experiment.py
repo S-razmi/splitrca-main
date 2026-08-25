@@ -97,14 +97,13 @@ class _TimeLimit:
 
 def _load_base_signatures(data_group: str, processed_dir: str) -> Optional[np.ndarray]:
     """Try to load one real fault-scenario sequence as a float32 [N, T, F] array."""
-    import pickle
+    from utils.h5_io import load_sequence_h5
     root = Path(processed_dir)
-    candidates = list(root.glob(f"**/{data_group}/**/*.pkl"))
+    candidates = list(root.glob(f"**/{data_group}/**/*.h5"))
     if not candidates:
         return None
     try:
-        with open(candidates[0], "rb") as fh:
-            seq = pickle.load(fh)
+        seq = load_sequence_h5(candidates[0])
         frames = [
             s["x"].numpy() if isinstance(s["x"], torch.Tensor) else np.array(s["x"])
             for s in seq
