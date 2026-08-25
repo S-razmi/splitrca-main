@@ -11,8 +11,6 @@
 #SBATCH --error=slurm_logs/preprocess.%N.%A_%a.err
 
 echo "=== SLURM preprocess started on $(hostname) at $(date) ==="
-mkdir -p slurm_logs
-
 export PATH=/usr/local/cuda-12.1/bin:$PATH
 export LD_LIBRARY_PATH=/usr/local/cuda-12.1/lib64:$LD_LIBRARY_PATH
 
