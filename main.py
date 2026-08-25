@@ -13,19 +13,17 @@ from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 
 
-def process_fedrca(args, parent_dir=None, split_seed=None):
-    ablation_config = AblationConfig.from_args(args)
+def discover_dataset_dir(preprocessed_data_dir: Path):
     # --- Discover all candidate dataset directories (2 levels deep under processed_dir) ---
-    processed_root = Path(args.processed_dir)
     all_dirs = [
         tb
-        for phase in sorted(processed_root.iterdir())
+        for phase in sorted(preprocessed_data_dir.iterdir())
         if phase.is_dir()
         for tb in sorted(phase.iterdir())
         if tb.is_dir()
     ]
     if args.data_group != ["all"]:
-        all_dirs = [d for d in all_dirs if d.name in args.data_group]
+        all_dirs = [d for d in all_dirs if d.parent.name in args.data_group]
 
     if not all_dirs:
         print(
@@ -34,6 +32,13 @@ def process_fedrca(args, parent_dir=None, split_seed=None):
         return None
 
     print(f"\n📂 Found {len(all_dirs)} dataset(s): {[d.name for d in all_dirs]}\n")
+    return all_dirs
+
+
+def process_fedrca(args, parent_dir=None, split_seed=None):
+    ablation_config = AblationConfig.from_args(args)
+    preprocessed_root = Path(args.processed_dir)
+    all_dirs = discover_dataset_dir(preprocessed_root)
 
     # Create output folder — inside parent_dir when running repeats
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -463,7 +468,11 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                             f"{row['AC@3']:.2f}",
                             f"{row['AC@5']:.2f}",
                             f"{row['Avg@5']:.2f}",
-                            f"{row['RCA Entropy']:.4f}" if "RCA Entropy" in row and pd.notna(row["RCA Entropy"]) else "—",
+                            (
+                                f"{row['RCA Entropy']:.4f}"
+                                if "RCA Entropy" in row and pd.notna(row["RCA Entropy"])
+                                else "—"
+                            ),
                         ]
                     )
                 f.write(str(t) + "\n")
@@ -476,9 +485,16 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
             f.write("=" * 70 + "\n")
             f.write(f"TEST RESULTS (avg over {n} repeat(s))\n")
             f.write("=" * 70 + "\n")
+
             def _fmt_test_line(avg, tag):
-                avail = [c for c in _TEST_NUMERIC if c in avg.index and pd.notna(avg[c])]
-                delay_str = f"  Avg_Delay={avg['avg_delay']:.2f}steps" if "avg_delay" in avail else ""
+                avail = [
+                    c for c in _TEST_NUMERIC if c in avg.index and pd.notna(avg[c])
+                ]
+                delay_str = (
+                    f"  Avg_Delay={avg['avg_delay']:.2f}steps"
+                    if "avg_delay" in avail
+                    else ""
+                )
                 return (
                     f"\n{tag}TEST RESULTS\n"
                     f"  RecLoss={avg['rec_loss']:.4f}  "
@@ -602,7 +618,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--processed_dir",
         type=str,
-        default="processed_data",
+        default="processed_data/15s/RE2",
         help="The base path for saving preprocessed data.",
     )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
