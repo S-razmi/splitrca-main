@@ -3,10 +3,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 from typing import List
 
-
 # =============================================================================
 # TCN BUILDING BLOCKS
 # =============================================================================
+
 
 class _CausalConv1d(nn.Module):
     """
@@ -14,7 +14,14 @@ class _CausalConv1d(nn.Module):
     Pads (kernel_size - 1) * dilation on the LEFT only.
     """
 
-    def __init__(self, in_ch: int, out_ch: int, kernel_size: int, dilation: int, dropout: float = 0.1):
+    def __init__(
+        self,
+        in_ch: int,
+        out_ch: int,
+        kernel_size: int,
+        dilation: int,
+        dropout: float = 0.1,
+    ):
         super().__init__()
         self.pad = (kernel_size - 1) * dilation
         # Weight-norm Conv1d (standard TCN practice)
@@ -36,11 +43,20 @@ class _TCNBlock(nn.Module):
     If in_ch != out_ch a 1×1 conv aligns the residual.
     """
 
-    def __init__(self, in_ch: int, out_ch: int, kernel_size: int = 3, dilation: int = 1, dropout: float = 0.1):
+    def __init__(
+        self,
+        in_ch: int,
+        out_ch: int,
+        kernel_size: int = 3,
+        dilation: int = 1,
+        dropout: float = 0.1,
+    ):
         super().__init__()
-        self.conv1 = _CausalConv1d(in_ch,  out_ch, kernel_size, dilation, dropout)
+        self.conv1 = _CausalConv1d(in_ch, out_ch, kernel_size, dilation, dropout)
         self.conv2 = _CausalConv1d(out_ch, out_ch, kernel_size, dilation, dropout)
-        self.downsample = nn.Conv1d(in_ch, out_ch, 1) if in_ch != out_ch else nn.Identity()
+        self.downsample = (
+            nn.Conv1d(in_ch, out_ch, 1) if in_ch != out_ch else nn.Identity()
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.gelu(self.conv2(self.conv1(x)) + self.downsample(x))
@@ -68,10 +84,10 @@ class AttentionPooling(nn.Module):
         return out, weights
 
 
-
 # =============================================================================
 # PER-NODE MODELS
 # =============================================================================
+
 
 class NodeLocalModel(nn.Module):
     """
@@ -105,9 +121,9 @@ class NodeLocalModel(nn.Module):
         """
         # [1, T, F]
         x = torch.stack(node_seq, dim=0).unsqueeze(0)
-        h = F.elu(self.encoder(x))           # [1, T, H]
-        gru_out, _ = self.gru(h)             # [1, T, H]
-        z, _ = self.temp_pool(gru_out)       # [1, H]
+        h = F.elu(self.encoder(x))  # [1, T, H]
+        gru_out, _ = self.gru(h)  # [1, T, H]
+        z, _ = self.temp_pool(gru_out)  # [1, H]
         z = self.adapter(z)
         return self.recon_head(z).squeeze(0)  # [F]
 
@@ -146,7 +162,7 @@ class NodeTCNModel(nn.Module):
         # Stacked causal-dilated TCN blocks (dilation: 1, 2, 4, …)
         blocks = []
         for level in range(num_levels):
-            dilation = 2 ** level
+            dilation = 2**level
             in_ch = hidden_dim
             blocks.append(_TCNBlock(in_ch, hidden_dim, kernel_size, dilation, dropout))
         self.tcn = nn.Sequential(*blocks)
@@ -174,10 +190,10 @@ class NodeTCNModel(nn.Module):
         # Project to hidden: [1, T, H]
         h = F.elu(self.encoder(x))
         # TCN expects [B, C, T]
-        h = h.permute(0, 2, 1)           # [1, H, T]
-        h = self.tcn(h)                  # [1, H, T]
-        h = h.permute(0, 2, 1)           # [1, T, H]
-        z, _ = self.temp_pool(h)         # [1, H]
+        h = h.permute(0, 2, 1)  # [1, H, T]
+        h = self.tcn(h)  # [1, H, T]
+        h = h.permute(0, 2, 1)  # [1, T, H]
+        z, _ = self.temp_pool(h)  # [1, H]
         z = self.adapter(z)
         return self.recon_head(z).squeeze(0)  # [F]
 
@@ -200,18 +216,18 @@ class NodeGRUModel(nn.Module):
         self.hidden_dim = hidden_dim
 
         self.encoder = nn.Linear(num_features, hidden_dim)
-        
+
         # Batch first GRU: [B, T, H]
         self.gru = nn.GRU(
-            hidden_dim, 
-            hidden_dim, 
-            num_layers=num_layers, 
-            batch_first=True, 
-            dropout=dropout if num_layers > 1 else 0.0
+            hidden_dim,
+            hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
         )
-        
+
         self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
-        
+
         self.adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.LeakyReLU(0.1),
@@ -229,8 +245,8 @@ class NodeGRUModel(nn.Module):
         # [1, T, F]
         x = torch.stack(node_seq, dim=0).unsqueeze(0)
         h = F.elu(self.encoder(x))
-        gru_out, _ = self.gru(h)             # [1, T, H]
-        z, _ = self.temp_pool(gru_out)       # [1, H]
+        gru_out, _ = self.gru(h)  # [1, T, H]
+        z, _ = self.temp_pool(gru_out)  # [1, H]
         z = self.adapter(z)
         return self.recon_head(z).squeeze(0)  # [F]
 
@@ -253,17 +269,17 @@ class NodeXLSTMModel(nn.Module):
         self.hidden_dim = hidden_dim
 
         self.encoder = nn.Linear(num_features, hidden_dim)
-        
+
         self.lstm = nn.LSTM(
-            hidden_dim, 
-            hidden_dim, 
-            num_layers=num_layers, 
-            batch_first=True, 
-            dropout=dropout if num_layers > 1 else 0.0
+            hidden_dim,
+            hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
         )
-        
+
         self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
-        
+
         self.adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.LeakyReLU(0.1),
@@ -271,19 +287,18 @@ class NodeXLSTMModel(nn.Module):
         )
         self.recon_head = nn.Linear(hidden_dim, num_features)
 
-    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+    def forward(self, x: List[torch.Tensor]) -> torch.Tensor:
         """
         Args:
-            node_seq: list of T tensors each of shape [F].
+            node_seq:  tensors of shape [T, F].
         Returns:
             Tensor of shape [F] — predicted features for the next timestep.
         """
-        x = torch.stack(node_seq, dim=0).unsqueeze(0)
         h = F.elu(self.encoder(x))
         lstm_out, _ = self.lstm(h)
         z, _ = self.temp_pool(lstm_out)
         z = self.adapter(z)
-        return self.recon_head(z).squeeze(0)
+        return self.recon_head(z)
 
 
 class NodeTransformerModel(nn.Module):
@@ -305,18 +320,18 @@ class NodeTransformerModel(nn.Module):
         self.hidden_dim = hidden_dim
 
         self.encoder = nn.Linear(num_features, hidden_dim)
-        
+
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=hidden_dim, 
-            nhead=nhead, 
-            dim_feedforward=hidden_dim * 2, 
-            dropout=dropout, 
-            batch_first=True
+            d_model=hidden_dim,
+            nhead=nhead,
+            dim_feedforward=hidden_dim * 2,
+            dropout=dropout,
+            batch_first=True,
         )
         self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
-        
+
         self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
-        
+
         self.adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.LeakyReLU(0.1),
@@ -401,7 +416,7 @@ class GlobalTCNFedRCA(nn.Module):
         pub_blocks = []
         for level in range(num_levels):
             pub_blocks.append(
-                _TCNBlock(hidden_dim, hidden_dim, kernel_size, 2 ** level, dropout)
+                _TCNBlock(hidden_dim, hidden_dim, kernel_size, 2**level, dropout)
             )
         self.pub_tcn = nn.Sequential(*pub_blocks)
 
@@ -412,6 +427,8 @@ class GlobalTCNFedRCA(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
+
+
 class GlobalGRUFedRCA(nn.Module):
     """
     Server-side global model shell for the GRU variant.
@@ -430,11 +447,11 @@ class GlobalGRUFedRCA(nn.Module):
 
         self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
         self.pub_gru = nn.GRU(
-            hidden_dim, 
-            hidden_dim, 
-            num_layers=num_layers, 
-            batch_first=True, 
-            dropout=dropout if num_layers > 1 else 0.0
+            hidden_dim,
+            hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
         )
         self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
         self.pub_adapter = nn.Sequential(
@@ -442,6 +459,7 @@ class GlobalGRUFedRCA(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
+
 
 class GlobalXLSTMFedRCA(nn.Module):
     """
@@ -461,11 +479,11 @@ class GlobalXLSTMFedRCA(nn.Module):
 
         self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
         self.pub_lstm = nn.LSTM(
-            hidden_dim, 
-            hidden_dim, 
-            num_layers=num_layers, 
-            batch_first=True, 
-            dropout=dropout if num_layers > 1 else 0.0
+            hidden_dim,
+            hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
         )
         self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
         self.pub_adapter = nn.Sequential(
@@ -473,6 +491,7 @@ class GlobalXLSTMFedRCA(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
+
 
 class GlobalTransformerFedRCA(nn.Module):
     """
@@ -492,22 +511,25 @@ class GlobalTransformerFedRCA(nn.Module):
         self.hidden_dim = hidden_dim
 
         self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
-        
+
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=hidden_dim, 
-            nhead=nhead, 
-            dim_feedforward=hidden_dim * 2, 
-            dropout=dropout, 
-            batch_first=True
+            d_model=hidden_dim,
+            nhead=nhead,
+            dim_feedforward=hidden_dim * 2,
+            dropout=dropout,
+            batch_first=True,
         )
-        self.pub_transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
-        
+        self.pub_transformer = nn.TransformerEncoder(
+            encoder_layer, num_layers=num_layers
+        )
+
         self.pub_temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
         self.pub_adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
+
 
 class LocalFedRCA(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
