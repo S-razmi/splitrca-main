@@ -81,7 +81,9 @@ def main(args):
 
     if args.num_shards > 1:
         total_tasks = len(tasks)
-        tasks = sorted(tasks, key=lambda t: str(t[0]))[args.shard_idx :: args.num_shards]
+        tasks = sorted(tasks, key=lambda t: str(t[0]))[
+            args.shard_idx :: args.num_shards
+        ]
         print(
             f"🔀 Shard {args.shard_idx}/{args.num_shards}: "
             f"{len(tasks)} of {total_tasks} runs."
@@ -151,7 +153,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--num_workers",
         type=int,
-        default=4,
+        default=1,
         help="Number of workers for parallel processing.",
     )
     parser.add_argument(
@@ -184,7 +186,7 @@ if __name__ == "__main__":
         type=str,
         choices=["full", "drain", "extract"],
         help="Execution mode: 'drain' (log parsing), 'extract' (feature extraction), or 'full' (both).",
-        default="full",
+        default="extract",
     )
     parser.add_argument(
         "--load_from_cache",
