@@ -284,7 +284,9 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
     val_exps = []
     test_exps = []
 
-    for _ in range(min_train_size):
+    for _ in range(
+        min_train_size
+    ):  # TODO: this is unnecessary remove it, priorrity types should for test most impotantly, since we don't train the model on fault types
         priority_ftypes = [ft for ft, exps in remaining_exps.items() if len(exps) > 2]
         if priority_ftypes:
             ft = rng.choice(priority_ftypes)
@@ -431,8 +433,10 @@ def get_fault_type_splits_old(ds, seed=42, train_ratio=0.6, min_train_size=5):
     )
 
 
-def normalize_dataset_per_fault_minmax(
-    train_ds, val_ds, test_ds, use_logs=True, use_traces=True, use_metrics=True, window_size=None
+def normalize_dataset_per_fault_zscore(
+    train_ds,
+    val_ds,
+    test_ds,
 ):
     """
     Per-experiment min-max normalization.
@@ -454,19 +458,62 @@ def normalize_dataset_per_fault_minmax(
                 continue
 
             # [T, num_nodes, num_features] — all timesteps in this experiment
-            x_all = torch.stack([g.x for g in item], dim=0)
+            x = item.x
 
             # per (node, feature) min/max across the time axis
-            x_min = x_all.amin(dim=0)   # [num_nodes, num_features]
-            x_max = x_all.amax(dim=0)   # [num_nodes, num_features]
+            x_mean = x.mean(dim=0)  # [num_nodes, num_features]
+            x_std = x.std(dim=0)  # [num_nodes, num_features]
+            denom = x_std + eps
+
+            normalized_item = []
+            item_normalized = item.clone()
+            item_normalized.x_orig = item.x.clone()
+            item_normalized.x = (item_normalized.x - x_mean) / denom
+            normalized_item.append(item_normalized)
+
+            norm_ds.append(normalized_item)
+        return norm_ds
+
+    return func(train_ds), func(val_ds), func(test_ds)
+
+
+def normalize_dataset_per_fault_minmax(
+    train_ds,
+    val_ds,
+    test_ds,
+):
+    """
+    Per-experiment min-max normalization.
+
+    For each fault experiment (sequence), min and max are computed across ALL
+    timesteps of that sequence (globally, not per sliding window).  Every graph
+    in the sequence is then rescaled to [0, 1] using those values.
+
+    This keeps each experiment self-contained: no information leaks between
+    different fault runs, and no dependency on a look-back window size.
+    """
+    eps = 1e-8
+
+    def func(ds):
+        norm_ds = []
+        for item in ds:
+            if not item:
+                norm_ds.append(item)
+                continue
+
+            # [T, num_nodes, num_features] — all timesteps in this experiment
+            x = item.x
+
+            # per (node, feature) min/max across the time axis
+            x_min = x.amin(dim=0)  # [num_nodes, num_features]
+            x_max = x.amax(dim=0)  # [num_nodes, num_features]
             denom = (x_max - x_min).clamp_min(eps)
 
             normalized_item = []
-            for graph in item:
-                new_graph = graph.clone()
-                new_graph.x_orig = graph.x.clone()
-                new_graph.x = (graph.x - x_min) / denom
-                normalized_item.append(new_graph)
+            item_normalized = item.clone()
+            item_normalized.x_orig = item.x.clone()
+            item_normalized.x = (item_normalized.x - x_min) / denom
+            normalized_item.append(item_normalized)
 
             norm_ds.append(normalized_item)
         return norm_ds
@@ -511,10 +558,6 @@ def preprocess_dataset_like_baseline(
     train_ds,
     val_ds,
     test_ds,
-    use_logs,
-    use_traces,
-    use_metrics,
-    window_size=None,
 ):
     """
     Build per-sequence tensors that match the baseline metric preprocessing:
@@ -531,7 +574,7 @@ def preprocess_dataset_like_baseline(
     return func(train_ds), func(val_ds), func(test_ds)
 
 
-def normalize_dataset_old(train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics):
+def normalize_dataset_old(train_ds, val_ds, test_ds):
     features = []
 
     def func(ds):
