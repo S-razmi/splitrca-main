@@ -572,8 +572,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model",
-        choices=["dummy", "fedrca", "tcn", "gru", "xlstm", "transformer"],
-        default="xlstm",
+        choices=["dummy", "fedrca", "tcn", "gru", "xlstm", "xlstm", "transformer"],
+        default="problstm",
         help="Which model to use",
     )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
