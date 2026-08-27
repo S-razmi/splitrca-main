@@ -18,7 +18,9 @@ def save_sequence_h5(graph_samples: list, path: Path) -> None:
     node_feature_mask = first["node_feature_mask"]
 
     with h5py.File(path, "w") as f:
-        f.create_dataset("x", data=x_stack, compression="gzip", compression_opts=4, shuffle=True)
+        f.create_dataset(
+            "x", data=x_stack, compression="gzip", compression_opts=4, shuffle=True
+        )
         f.create_dataset("label", data=labels)
         f.create_dataset("timestamp", data=timestamps)
         if node_feature_mask is not None:
@@ -45,7 +47,9 @@ def load_sequence_h5(path: Path) -> list:
         labels = f["label"][:]
         timestamps = f["timestamp"][:]
         node_feature_mask = (
-            torch.from_numpy(f["node_feature_mask"][:]) if "node_feature_mask" in f else None
+            torch.from_numpy(f["node_feature_mask"][:])
+            if "node_feature_mask" in f
+            else None
         )
         feature_names = json.loads(f.attrs["feature_names"])
         node_info = json.loads(f.attrs["node_info"])
@@ -54,18 +58,15 @@ def load_sequence_h5(path: Path) -> list:
         experiment = f.attrs["experiment"]
         run = f.attrs["run"]
 
-    return [
-        {
-            "x": x[i],
-            "label": int(labels[i]),
-            "timestamp": float(timestamps[i]),
-            "root_cause": root_cause,
-            "fault_type": fault_type,
-            "experiment": experiment,
-            "run": run,
-            "node_info": node_info,
-            "feature_names": feature_names,
-            "node_feature_mask": node_feature_mask,
-        }
-        for i in range(x.shape[0])
-    ]
+    return {
+        "x": x,
+        "label": labels,
+        "timestamp": timestamps,
+        "root_cause": root_cause,
+        "fault_type": fault_type,
+        "experiment": experiment,
+        "run": run,
+        "node_info": node_info,
+        "feature_names": feature_names,
+        "node_feature_mask": node_feature_mask,
+    }

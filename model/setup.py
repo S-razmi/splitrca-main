@@ -20,7 +20,7 @@ from model.models import (
 )
 from model.server import Server
 from model.client import RCAClient
-from utils.dataset import SequenceDataset
+from utils.dataset import FaultsDataset
 from utils.misc import (
     get_fault_grouped_splits,
     get_fault_type_splits,
@@ -29,6 +29,7 @@ from utils.misc import (
     normalize_dataset_per_fault_minmax,
     get_split_report,
     preprocess_dataset_like_baseline,
+    normalize_dataset_per_fault_zscore,
 )
 
 warnings.filterwarnings("ignore")
@@ -57,7 +58,7 @@ def prepare_datasets(
         print(f"⚠️ Skipping {dataset_dir}, not found")
         return {}
 
-    dataset = SequenceDataset(
+    dataset = FaultsDataset(
         dataset_dir,
         from_cache=from_cache,
         input_freq=input_freq,
@@ -78,7 +79,11 @@ def prepare_datasets(
         train_ds, val_ds, test_ds = normalize_dataset_per_fault_minmax(
             train_ds, val_ds, test_ds
         )
-    else:
+    elif normalization == "zscore":
+        train_ds, val_ds, test_ds = normalize_dataset_per_fault_zscore(
+            train_ds, val_ds, test_ds
+        )
+    elif normalization == "rolling":
         train_ds, val_ds, test_ds = normalize_dataset(
             train_ds,
             val_ds,
@@ -88,11 +93,14 @@ def prepare_datasets(
             use_metrics,
             window_size=normalization_window_size,
         )
+    else:
+        raise ValueError(f'Normalization method "{normalization}" not defined.')
     # collate_sequence processes exactly one sequence at a time (stateful rolling
     # window logic in client.py is incompatible with true batching).  Any
     # batch_size > 1 would silently drop all but the first sample per batch.
     if batch_size != 1:
         import warnings
+
         warnings.warn(
             f"batch_size={batch_size} is ignored: collate_sequence processes one "
             "sequence at a time. DataLoaders will use batch_size=1.",
@@ -153,22 +161,19 @@ def collect_node_feature_indices(train_loader):
     """
     node_masks: dict = {}
     for sample in train_loader:
-        if not sample:
-            continue
-        node_info = sample[0].get("node_info", {})
-        mask = sample[0].get("node_feature_mask", None)
-        if mask is None:
-            continue
+        node_info = sample[0].node_info
+        mask = sample[0].node_feature_mask
         mask_np = mask.cpu().numpy()  # [N, F_total]
         for name, info in node_info.items():
-            if info[1] != 1:  # service nodes only
-                continue
-            node_idx = info[0]
-            node_mask = mask_np[node_idx]  # [F_total] bool
-            if name not in node_masks:
-                node_masks[name] = node_mask.copy()
-            else:
-                node_masks[name] = node_masks[name] | node_mask  # union across samples
+            if info[1] == 1:  # service nodes only
+                node_idx = info[0]
+                node_mask = mask_np[node_idx]  # [F_total] bool
+                if name not in node_masks:
+                    node_masks[name] = node_mask.copy()
+                else:
+                    node_masks[name] = (
+                        node_masks[name] | node_mask
+                    )  # union across samples
     return {name: np.where(mask)[0].tolist() for name, mask in node_masks.items()}
 
 
@@ -185,26 +190,33 @@ def setup_devices(splited_data, args):
 
         # Peek at one sample just to get feature dimension (any sample is fine)
         first_seq = next(iter(splited_data[ds]["train"]))
-        num_node_features = first_seq[-1].x.size(1)
+        num_node_features = first_seq[-1].x.size(2)
 
         # --- Discover ALL service nodes across the entire training set ---
         node_registry = collect_all_nodes(splited_data[ds]["train"])
-        train_size = len(node_registry)
+        numb_of_nodes = len(node_registry)
         print(f"  [{ds}] Node registry ({len(node_registry)} service nodes)")
 
         # --- Per-node available feature indices (empty dict = use all features) ---
         node_feature_indices = collect_node_feature_indices(splited_data[ds]["train"])
-        if node_feature_indices:
-            feat_counts = {n: len(node_feature_indices[n]) for n in node_registry if n in node_feature_indices}
-            print(f"  [{ds}] Per-node feature counts: min={min(feat_counts.values(), default=num_node_features)} "
-                  f"max={max(feat_counts.values(), default=num_node_features)} (global={num_node_features})")
+        feat_counts = {
+            n: len(node_feature_indices[n])
+            for n in node_registry
+            if n in node_feature_indices
+        }
+        print(
+            f"  [{ds}] Per-node feature counts: min={min(feat_counts.values(), default=num_node_features)} "
+            f"max={max(feat_counts.values(), default=num_node_features)} (global={num_node_features})"
+        )
 
         # --- Build one model + optimizer per registered node ---
         node_models = {}
         node_optimizers = {}
         for name in node_registry:
             feat_indices = node_feature_indices.get(name)
-            node_feat_count = len(feat_indices) if feat_indices is not None else num_node_features
+            node_feat_count = (
+                len(feat_indices) if feat_indices is not None else num_node_features
+            )
             if args.model in ("fedrca", "per_node_local"):
                 m = NodeLocalModel(node_feat_count, args.hidden)
             elif args.model in ("dummy", "per_node_dummy"):
@@ -249,7 +261,7 @@ def setup_devices(splited_data, args):
                 node_models,
                 idx,
                 ds,
-                train_size,
+                numb_of_nodes,
                 dataloaders,
                 node_optimizers,
                 node_registry,

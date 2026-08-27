@@ -23,7 +23,7 @@ def discover_dataset_dir(preprocessed_data_dir: Path):
         if tb.is_dir()
     ]
     if args.data_group != ["all"]:
-        all_dirs = [d for d in all_dirs if d.parent.name in args.data_group]
+        all_dirs = [d for d in all_dirs if d.name in args.data_group]
 
     if not all_dirs:
         print(
@@ -618,7 +618,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--processed_dir",
         type=str,
-        default="processed_data/15s/RE2",
+        default="processed_data/RE2",
         help="The base path for saving preprocessed data.",
     )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
@@ -630,28 +630,29 @@ if __name__ == "__main__":
         default=["RE2-TT"],
     )
     parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=10
+        "--window_size", help="Window size for historical graphs", type=int, default=200
     )
     parser.add_argument(
         "--normalization_window_size",
         help="Window size for historical graphs",
         type=int,
-        default=27,
+        default=100,
     )
     parser.add_argument(
         "--normalization",
-        choices=["window", "minmax"],
-        default="window",
+        choices=["rolling", "minmax", "zscore"],
+        default="minmax",
         help=(
-            "Normalization strategy: 'window' = sliding-window z-score (default); "
+            "Normalization strategy: 'rolling' = sliding-window z-score; "
             "'minmax' = per-experiment global min-max scaling to [0, 1]."
+            "'zscore' = per-experiment global zscore scaling to [0, 1]. based on pre fault statistics"
         ),
     )
     parser.add_argument(
         "--input_freq",
         help="Input frequency for preprocessing",
         type=str,
-        default="15s",
+        default="1s",
     )
     parser.add_argument(
         "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4

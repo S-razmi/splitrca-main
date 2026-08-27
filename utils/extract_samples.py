@@ -14,6 +14,7 @@ from utils.h5_io import save_sequence_h5
 from utils.service_names import *
 from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
 
+
 def drain_logs(
     run_folder: Path,
     save_root: Path,
@@ -26,7 +27,7 @@ def drain_logs(
     # Helper to get processed output directory
     out_dir = get_processed_path(run_folder, save_root)
     out_dir.mkdir(parents=True, exist_ok=True)
-    
+
     # Check inject time existence (optional, but good for validity)
     inject_path = run_folder / "inject_time.txt"
     if not inject_path.exists():
@@ -45,17 +46,13 @@ def drain_logs(
 
     try:
         if "TT" in str(exp_folder):
-            logs_df["message_norm"] = logs_df["message"].map(
-                tt_normalizer
-            )
+            logs_df["message_norm"] = logs_df["message"].map(tt_normalizer)
         else:
-            logs_df["message_norm"] = logs_df["message"].map(
-                ss_ob_normalizer
-            )
-            
+            logs_df["message_norm"] = logs_df["message"].map(ss_ob_normalizer)
+
         logs_df["message_template"] = ""
         logs_df["template_id"] = -1
-        
+
         if "container_name" in logs_df.columns:
             for container, group in logs_df.groupby("container_name"):
                 miner = TemplateExtractor()
@@ -65,7 +62,7 @@ def drain_logs(
                     template, t_id = miner.extract_template(str(msg))
                     templates.append(template)
                     ids.append(t_id)
-                
+
                 logs_df.loc[group.index, "message_template"] = templates
                 logs_df.loc[group.index, "template_id"] = ids
         else:
@@ -76,7 +73,7 @@ def drain_logs(
                 template, t_id = miner.extract_template(str(msg))
                 templates.append(template)
                 ids.append(t_id)
-            
+
             logs_df["message_template"] = templates
             logs_df["template_id"] = ids
 
@@ -84,6 +81,7 @@ def drain_logs(
         logs_df.to_csv(out_dir / "logts_1.csv")
     except Exception as e:
         print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
+
 
 def extract_samples(
     fault_folder: Path,
@@ -104,7 +102,7 @@ def extract_samples(
     system_id = fault_folder.parent.parent.name.split("-")[1]
     if feature_union is None:
         feature_union = find_feature_union(fault_folder.parent.parent)
-    save_folder = get_processed_path(fault_folder, Path("processed_data") / input_freq)
+    save_folder = get_processed_path(fault_folder, Path("processed_data"))
     print(f"\n=== Processing {fault_folder} ===")
     if "RE1" in str(fault_folder):
         print(f"Path {fault_folder} Skipped!")
@@ -154,7 +152,15 @@ def extract_samples(
                 minute_metrics, nan_metrics = (
                     prep_metrics(metrics_df=metrics_df, input_freq=input_freq)
                     if not metrics_df.empty
-                    else (pd.DataFrame(), {"label": "metrics", "shape": (0, 0), "total_nans": 0, "cols_with_nans": {}})
+                    else (
+                        pd.DataFrame(),
+                        {
+                            "label": "metrics",
+                            "shape": (0, 0),
+                            "total_nans": 0,
+                            "cols_with_nans": {},
+                        },
+                    )
                 )
             except Exception as e:
                 raise Exception(f"Failed to preprocess metrics in {fault_folder}: {e}")
@@ -162,16 +168,28 @@ def extract_samples(
             try:
                 if system_id in ["TT", "OB"]:
                     trace_df = load_trace(fault_folder)
-                    minute_trace, nan_trace = prep_trace_tt_ob(trace_df, input_freq=input_freq)
+                    minute_trace, nan_trace = prep_trace_tt_ob(
+                        trace_df, input_freq=input_freq
+                    )
                 elif system_id == "SS":
-                    minute_trace, nan_trace = prep_trace_ss(logs_df, input_freq=input_freq)                   
+                    minute_trace, nan_trace = prep_trace_ss(
+                        logs_df, input_freq=input_freq
+                    )
             except Exception as e:
                 raise Exception(f"Failed to preprocess trace in {fault_folder}: {e}")
             try:
                 minute_metrics, nan_metrics = (
                     prep_metrics(metrics_df=metrics_df, input_freq=input_freq)
                     if not metrics_df.empty
-                    else (pd.DataFrame(), {"label": "metrics", "shape": (0, 0), "total_nans": 0, "cols_with_nans": {}})
+                    else (
+                        pd.DataFrame(),
+                        {
+                            "label": "metrics",
+                            "shape": (0, 0),
+                            "total_nans": 0,
+                            "cols_with_nans": {},
+                        },
+                    )
                 )
             except Exception as e:
                 raise Exception(f"Failed to preprocess metrics in {fault_folder}: {e}")
@@ -221,27 +239,27 @@ def extract_samples(
                 if col.split("_")[0].rsplit("-", 1)[0] not in service_base
             }
 
-        features = list(trace_features) + list(metrics_features)
+        features = list(trace_features) + list(
+            metrics_features
+        )  # TODO: add feature mask name or remove the feature names (preferably since its not really a feature!)
 
         # ------------------- Fuse -------------------
         dfs = [minute_metrics, minute_trace]
-        fused = (
-            reduce(
-                lambda left, right: pd.merge(
-                    left,
-                    right,
-                    left_index=True,
-                    right_index=True,
-                    how="outer",
-                ),
-                dfs,
-            )
-            .apply(pd.to_numeric, errors="coerce")
-        )
+        fused = reduce(
+            lambda left, right: pd.merge(
+                left,
+                right,
+                left_index=True,
+                right_index=True,
+                how="outer",
+            ),
+            dfs,
+        ).apply(pd.to_numeric, errors="coerce")
         nan_fused = report_nan(fused, "fused (metrics + traces, before fillna)")
         fused = fused.fillna(0.0)
-        existing_fused_cols = set(fused.columns)  # columns actually present before zero-padding
-
+        existing_fused_cols = set(
+            fused.columns
+        )  # columns actually present before zero-padding
 
         # ------------------- Build node features -------------------
         nodes_list = sorted(list(service_nodes | non_service_nodes))
@@ -250,9 +268,14 @@ def extract_samples(
         )
 
         all_cols = [f"{node}_{feat}" for node in nodes_list for feat in features]
-        all_data = fused.reindex(columns=all_cols).apply(pd.to_numeric, errors="coerce").fillna(0.0).values.astype(np.float32)
+        all_data = (
+            fused.reindex(columns=all_cols)
+            .apply(pd.to_numeric, errors="coerce")
+            .fillna(0.0)
+            .values.astype(np.float32)
+        )
         node_arrays = np.split(all_data, len(nodes_list), axis=1)
-       
+
         # Stack values: each df is (Time, Features). Result: (Time, Nodes, Features)
         # We assume all DFs have the same index as 'fused'.
         all_metric_features = np.stack([arr for arr in node_arrays], axis=1)
@@ -283,17 +306,33 @@ def extract_samples(
 
         # --- Compute per-node feature availability mask ---
         # metrics+traces: available if the {node}_{feature} column existed before zero-padding
-        _mt_features = features  # features = trace + metrics at this point, before log append
+        _mt_features = (
+            features  # features = trace + metrics at this point, before log append
+        )
         node_mt_mask = np.array(
-            [[f"{node}_{feat}" in existing_fused_cols for feat in _mt_features] for node in nodes_list],
+            [
+                [f"{node}_{feat}" in existing_fused_cols for feat in _mt_features]
+                for node in nodes_list
+            ],
             dtype=bool,
         )  # [N, len(mt_features)]
         # logs: available if the node actually produced any log entries
         _log_has_data = (minute_logs.abs().sum(dim=(0, 2)) > 0).cpu().numpy()  # [N]
-        node_log_mask = np.outer(_log_has_data, np.ones(len(log_features), dtype=bool)).astype(bool)  # [N, log_dim]
+        node_log_mask = np.outer(
+            _log_has_data, np.ones(len(log_features), dtype=bool)
+        ).astype(
+            bool
+        )  # [N, log_dim]
         # type flag: always available for every node
         node_feature_mask = torch.tensor(
-            np.concatenate([node_mt_mask, node_log_mask, np.ones((len(nodes_list), 1), dtype=bool)], axis=1),
+            np.concatenate(
+                [
+                    node_mt_mask,
+                    node_log_mask,
+                    np.ones((len(nodes_list), 1), dtype=bool),
+                ],
+                axis=1,
+            ),
             dtype=torch.bool,
         )  # [N, F_total]
 
