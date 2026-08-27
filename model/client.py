@@ -16,106 +16,106 @@ from model.rca import rank_root_causes as _rca_rank
 # ---------------------------------------------------------------------------
 # Features are grouped by golden signal.  Any name not listed here falls
 # into "other" and is excluded from scoring.
-_FEATURE_CATEGORY: dict = {
-    # ---- Latency -----------------------------------------------------------
-    "istio-latency-50": "latency",
-    "istio-latency-90": "latency",
-    "istio-latency-95": "latency",
-    "istio-latency-99": "latency",
-    "latency-50": "latency",
-    "latency-90": "latency",
-    "trace-lat-mean": "latency",
-    "trace-lat-cv": "latency",
-    "trace-lat-p95": "latency",
-    "trace-lat-p99": "latency",
-    "trace-in-edge-p95": "latency",
-    "trace-in-edge-cv": "latency",
-    "trace-out-edge-p95": "latency",
-    "trace-out-edge-cv": "latency",
-    "trace-cp-ratio": "latency",
-    "trace-cp-contribution": "latency",
-    # ---- Errors ------------------------------------------------------------
-    "container-network-transmit-packets-dropped-total": "errors",
-    "container-network-receive-packets-dropped-total": "errors",
-    "container-network-transmit-errors-total": "errors",
-    "container-network-receive-errors-total": "errors",
-    "node-network-transmit-errs-total": "errors",
-    "node-network-receive-errs-total": "errors",
-    "node-network-transmit-drop-total": "errors",
-    "node-network-receive-drop-total": "errors",
-    "istio-error-total": "errors",
-    "container-memory-failures-total": "errors",
-    "template_entropy": "errors",
-    "num_templates": "errors",
-    "error": "errors",
-    # ---- Traffic -----------------------------------------------------------
-    "trace": "traffic",
-    "trace-reqcount": "traffic",
-    "trace-in-edge-reqcount": "traffic",
-    "trace-out-edge-reqcount": "traffic",
-    "istio-request-total": "traffic",
-    "istio-bytes-50": "traffic",
-    "istio-bytes-90": "traffic",
-    "istio-bytes-95": "traffic",
-    "istio-bytes-99": "traffic",
-    "container-network-receive-bytes-total": "traffic",
-    "container-network-transmit-bytes-total": "traffic",
-    "container-network-receive-packets-total": "traffic",
-    "container-network-transmit-packets-total": "traffic",
-    "container-fs-reads-total": "traffic",
-    "container-fs-writes-total": "traffic",
-    "container-fs-reads-bytes-total": "traffic",
-    "container-fs-writes-bytes-total": "traffic",
-    "node-disk-reads-completed-total": "traffic",
-    "node-disk-writes-completed-total": "traffic",
-    "node-disk-read-bytes-total": "traffic",
-    "node-disk-written-bytes-total": "traffic",
-    "node-network-receive-packets-total": "traffic",
-    "node-network-transmit-packets-total": "traffic",
-    "diskio": "traffic",
-    "workload": "traffic",
-    "log_volume": "traffic",
-    # ---- Saturation --------------------------------------------------------
-    "node-cpu-seconds-total": "saturation",
-    "container-cpu-user-seconds-total": "saturation",
-    "container-cpu-system-seconds-total": "saturation",
-    "container-cpu-usage-seconds-total": "saturation",
-    "container-spec-cpu-quota": "saturation",
-    "container-memory-swap": "saturation",
-    "container-memory-working-set-bytes": "saturation",
-    "container-memory-max-usage-bytes": "saturation",
-    "container-memory-cache": "saturation",
-    "container-memory-rss": "saturation",
-    "container-memory-mapped-file": "saturation",
-    "container-memory-usage-bytes": "saturation",
-    "container-spec-memory-limit-bytes": "saturation",
-    "node-memory-active-bytes": "saturation",
-    "node-memory-inactive-bytes": "saturation",
-    "container-sockets": "saturation",
-    "container-blkio-device-usage-total": "saturation",
-    "cpu": "saturation",
-    "mem": "saturation",
-    "socket": "saturation",
-}
+# _FEATURE_CATEGORY: dict = {
+#     # ---- Latency -----------------------------------------------------------
+#     "istio-latency-50": "latency",
+#     "istio-latency-90": "latency",
+#     "istio-latency-95": "latency",
+#     "istio-latency-99": "latency",
+#     "latency-50": "latency",
+#     "latency-90": "latency",
+#     "trace-lat-mean": "latency",
+#     "trace-lat-cv": "latency",
+#     "trace-lat-p95": "latency",
+#     "trace-lat-p99": "latency",
+#     "trace-in-edge-p95": "latency",
+#     "trace-in-edge-cv": "latency",
+#     "trace-out-edge-p95": "latency",
+#     "trace-out-edge-cv": "latency",
+#     "trace-cp-ratio": "latency",
+#     "trace-cp-contribution": "latency",
+#     # ---- Errors ------------------------------------------------------------
+#     "container-network-transmit-packets-dropped-total": "errors",
+#     "container-network-receive-packets-dropped-total": "errors",
+#     "container-network-transmit-errors-total": "errors",
+#     "container-network-receive-errors-total": "errors",
+#     "node-network-transmit-errs-total": "errors",
+#     "node-network-receive-errs-total": "errors",
+#     "node-network-transmit-drop-total": "errors",
+#     "node-network-receive-drop-total": "errors",
+#     "istio-error-total": "errors",
+#     "container-memory-failures-total": "errors",
+#     "template_entropy": "errors",
+#     "num_templates": "errors",
+#     "error": "errors",
+#     # ---- Traffic -----------------------------------------------------------
+#     "trace": "traffic",
+#     "trace-reqcount": "traffic",
+#     "trace-in-edge-reqcount": "traffic",
+#     "trace-out-edge-reqcount": "traffic",
+#     "istio-request-total": "traffic",
+#     "istio-bytes-50": "traffic",
+#     "istio-bytes-90": "traffic",
+#     "istio-bytes-95": "traffic",
+#     "istio-bytes-99": "traffic",
+#     "container-network-receive-bytes-total": "traffic",
+#     "container-network-transmit-bytes-total": "traffic",
+#     "container-network-receive-packets-total": "traffic",
+#     "container-network-transmit-packets-total": "traffic",
+#     "container-fs-reads-total": "traffic",
+#     "container-fs-writes-total": "traffic",
+#     "container-fs-reads-bytes-total": "traffic",
+#     "container-fs-writes-bytes-total": "traffic",
+#     "node-disk-reads-completed-total": "traffic",
+#     "node-disk-writes-completed-total": "traffic",
+#     "node-disk-read-bytes-total": "traffic",
+#     "node-disk-written-bytes-total": "traffic",
+#     "node-network-receive-packets-total": "traffic",
+#     "node-network-transmit-packets-total": "traffic",
+#     "diskio": "traffic",
+#     "workload": "traffic",
+#     "log_volume": "traffic",
+#     # ---- Saturation --------------------------------------------------------
+#     "node-cpu-seconds-total": "saturation",
+#     "container-cpu-user-seconds-total": "saturation",
+#     "container-cpu-system-seconds-total": "saturation",
+#     "container-cpu-usage-seconds-total": "saturation",
+#     "container-spec-cpu-quota": "saturation",
+#     "container-memory-swap": "saturation",
+#     "container-memory-working-set-bytes": "saturation",
+#     "container-memory-max-usage-bytes": "saturation",
+#     "container-memory-cache": "saturation",
+#     "container-memory-rss": "saturation",
+#     "container-memory-mapped-file": "saturation",
+#     "container-memory-usage-bytes": "saturation",
+#     "container-spec-memory-limit-bytes": "saturation",
+#     "node-memory-active-bytes": "saturation",
+#     "node-memory-inactive-bytes": "saturation",
+#     "container-sockets": "saturation",
+#     "container-blkio-device-usage-total": "saturation",
+#     "cpu": "saturation",
+#     "mem": "saturation",
+#     "socket": "saturation",
+# }
 
 
-def categorize_features(feature_names: list) -> dict:
-    """Return {category: [feature_indices]} for the four golden signals plus other.
+# def categorize_features(feature_names: list) -> dict:
+#     """Return {category: [feature_indices]} for the four golden signals plus other.
 
-    Lookup is against the explicit _FEATURE_CATEGORY table; unknown features
-    go to "other" and are excluded from anomaly scoring.
-    """
-    result: dict = {
-        "latency": [],
-        "errors": [],
-        "traffic": [],
-        "saturation": [],
-        "other": [],
-    }
-    for i, name in enumerate(feature_names):
-        cat = _FEATURE_CATEGORY.get(name, "other")
-        result[cat].append(i)
-    return result
+#     Lookup is against the explicit _FEATURE_CATEGORY table; unknown features
+#     go to "other" and are excluded from anomaly scoring.
+#     """
+#     result: dict = {
+#         "latency": [],
+#         "errors": [],
+#         "traffic": [],
+#         "saturation": [],
+#         "other": [],
+#     }
+#     for i, name in enumerate(feature_names):
+#         cat = _FEATURE_CATEGORY.get(name, "other")
+#         result[cat].append(i)
+#     return result
 
 
 class RCAClient:
@@ -212,7 +212,7 @@ class RCAClient:
                 # Read node masks (1=service, 0=infra) from first graph in sequence
                 node_info = sample.node_info
 
-                step_loss = 0.0
+                total_loss = 0.0
                 trained_nodes = 0
 
                 # --- Train each SERVICE node model independently ---
@@ -226,21 +226,25 @@ class RCAClient:
                     feat_idx = self.node_feature_indices.get(node_name)
                     # Slice this node's features across the window
                     node_opt.zero_grad()
-                    pred = node_model(
+                    mu, L = node_model(
                         input_windows[:, :, node_idx, feat_idx]
                     )  # [f_n] or [F]
-                    loss = F.mse_loss(
-                        pred[:-1], normal_seq[window_size:, node_idx, feat_idx]
+                    dist = torch.distributions.MultivariateNormal(
+                        loc=mu[:-1], scale_tril=L[:-1]
                     )
 
-                    if self.args.model != "dummy":
-                        loss.backward()
-                        node_opt.step()
+                    nll = -dist.log_prob(normal_seq[window_size:, node_idx, feat_idx])
 
-                    step_loss += loss.item()
+                    loss = nll.mean()
+
+                    # if self.args.model != "dummy":
+                    loss.backward()
+                    node_opt.step()
+
+                    total_loss += loss.item()
                     trained_nodes += 1
 
-                avg_node_loss = step_loss / max(1, trained_nodes)
+                avg_node_loss = total_loss / max(1, trained_nodes)
                 batch_loss_rec += avg_node_loss
                 batch_count += 1
                 current_sample_loss_sum += avg_node_loss
@@ -310,7 +314,7 @@ class RCAClient:
                 seq = sample.x.to(device)
                 feature_names = sample.feature_names
                 # if self.feature_category_indices is None and feature_names is not None:
-                self.feature_category_indices = categorize_features(feature_names)
+                # self.feature_category_indices = categorize_features(feature_names)
                 # Determine Ground Truth
                 seq_labels = sample.y
                 try:
@@ -358,12 +362,12 @@ class RCAClient:
                 anomaly_scores = []
 
                 # --- Signal-based Anomaly Detection State ---
-                _AD_SIGNALS = ["latency", "errors", "traffic", "saturation"]
-                sig_mean_hist = {s: [] for s in _AD_SIGNALS}
-                sig_std_hist = {s: [] for s in _AD_SIGNALS}
-                sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
-                sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
-                sig_final_flag_hist = {s: [] for s in _AD_SIGNALS}
+                # _AD_SIGNALS = ["latency", "errors", "traffic", "saturation"]
+                # sig_mean_hist = {s: [] for s in _AD_SIGNALS}
+                # sig_std_hist = {s: [] for s in _AD_SIGNALS}
+                # sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
+                # sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
+                # sig_final_flag_hist = {s: [] for s in _AD_SIGNALS}
                 scalar_mean_hist: list = []
                 scalar_std_hist: list = []
                 scalar_entropy_hist: list = []
@@ -387,7 +391,6 @@ class RCAClient:
                 # they are neutral for anomaly scoring and RCA ranking.
                 # Each node model runs once over the whole windowed sequence
                 # (all timesteps in parallel) instead of step by step.
-                node_mask = torch.zeros(num_registry, dtype=torch.bool)
                 feat_mask = torch.zeros(
                     (num_registry, seq.shape[2]), dtype=sample.node_feature_mask.dtype
                 )
@@ -399,8 +402,7 @@ class RCAClient:
                     if node_name not in node_info:
                         # Node absent from this sample → left as zero recon/loss
                         continue
-                    local_idx, node_type = node_info[node_name]
-                    node_mask[reg_idx] = node_type == 1
+                    local_idx, _ = node_info[node_name]
                     feat_mask[reg_idx] = sample.node_feature_mask[local_idx]
 
                     node_model = self.node_models[node_name]
@@ -415,26 +417,19 @@ class RCAClient:
                     )
 
                 loss_values = loss_values.cpu()  # [T, N_registry, F]
-                mask = node_mask.unsqueeze(1) * feat_mask
-                loss_values = loss_values * mask.unsqueeze(0)
+                loss_values = loss_values * feat_mask.unsqueeze(0)
                 scores_all = loss_values.numpy()  # [T, N_registry, F]
                 num_steps = loss_values.shape[0]
-                _feat_count = feat_mask.sum(axis=1).clamp(min=1)  # [N_registry]
 
                 # Store loss map for saving
                 sample_loss_maps = list(scores_all)  # T x [N_registry, F]
-                sample_preds = list(full_recon.detach().cpu().numpy())
+                sample_preds = list(full_recon.cpu().numpy())
 
-                loss_history = (
-                    loss_values.sum(axis=(1, 2)) / node_mask.sum()
-                ).numpy()  # [T]
-                sample_losses = loss_history.tolist()
+                loss_history = (loss_values.mean(axis=(1, 2))).numpy()  # [T]
 
                 _pre_fault_steps = max(0, t_fault - window_size)
-                recon_losses_norm.extend(loss_history[:_pre_fault_steps].tolist())
-                _per_node_loss_history = (
-                    loss_values.sum(axis=2) / _feat_count
-                ).numpy()  # [T, N_registry]
+                recon_losses_norm.extend(loss_history[:_pre_fault_steps])
+                _per_node_loss_history = loss_values.mean(axis=2)  # [T, N_registry]
                 for reg_idx, _nn in enumerate(self.node_registry):
                     if _nn not in node_info:
                         continue
@@ -443,58 +438,44 @@ class RCAClient:
                     )
 
                 # --- Compute mean / std / entropy for AD (vectorized over time) ---
-                if _one_scalar:
-                    _node_scalar = (
-                        loss_values.sum(axis=2) / _feat_count
-                    ) * node_mask.unsqueeze(
-                        0
-                    )  # [T, N_registry]
-                    scalar_mean_hist = (
-                        _node_scalar.sum(axis=1) / node_mask.sum()
-                    ).tolist()
-                    _mean_t = torch.tensor(scalar_mean_hist).unsqueeze(1)
-                    variance = (
-                        ((_node_scalar - _mean_t) * node_mask.unsqueeze(0)) ** 2
-                    ).sum(dim=1) / node_mask.sum()
-                    scalar_std_hist = torch.sqrt(variance).tolist()
-                    _dist = _node_scalar / (
-                        _node_scalar.sum(axis=1, keepdim=True) + 1e-10
-                    )
-                    _dist = torch.clip(_dist, 1e-10, None)
-                    scalar_entropy_hist = (
-                        -torch.sum(_dist * torch.log(_dist), axis=1)
-                    ).tolist()
-                else:
-                    _fci = self.feature_category_indices or {}
-                    for _sig in _AD_SIGNALS:
-                        _fidx = _fci.get(_sig, [])
-                        if _fidx:
-                            _node_sig_loss = loss_values[:, :, _fidx].sum(
-                                axis=2
-                            ) * node_mask.unsqueeze(
-                                0
-                            )  # [T, N_registry]
-                            _sig_mean = _node_sig_loss.sum(axis=1) / node_mask.sum()
-                            _mean_t = _sig_mean.unsqueeze(1)
-                            _sig_var = (
-                                ((_node_sig_loss - _mean_t) * node_mask.unsqueeze(0))
-                                ** 2
-                            ).sum(dim=1) / node_mask.sum()
-                            _sig_std = torch.sqrt(_sig_var)
-                            _sig_dist = _node_sig_loss / (
-                                _node_sig_loss.sum(axis=1, keepdim=True) + 1e-10
-                            )
-                            _sig_dist = torch.clip(_sig_dist, 1e-10, None)
-                            _sig_H = -torch.sum(
-                                _sig_dist * torch.log(_sig_dist), axis=1
-                            )
-                            sig_mean_hist[_sig] = _sig_mean.tolist()
-                            sig_std_hist[_sig] = _sig_std.tolist()
-                            sig_entropy_hist[_sig] = _sig_H.tolist()
-                        else:
-                            sig_mean_hist[_sig] = [0.0] * num_steps
-                            sig_std_hist[_sig] = [0.0] * num_steps
-                            sig_entropy_hist[_sig] = [0.0] * num_steps
+                _node_scalar = loss_values.mean(axis=2)  # [T, N_registry]
+                scalar_mean_hist = _node_scalar.mean(axis=1)
+                # _mean_t = torch.tensor(scalar_mean_hist).unsqueeze(1)
+                scalar_std_hist = _node_scalar.std(axis=1)
+                _dist = _node_scalar / (_node_scalar.sum(axis=1, keepdim=True) + 1e-10)
+                _dist = torch.clip(_dist, 1e-10, None)
+                scalar_entropy_hist = -torch.sum(_dist * torch.log(_dist), axis=1)
+                # else:
+                #     _fci = self.feature_category_indices or {}
+                #     for _sig in _AD_SIGNALS:
+                #         _fidx = _fci.get(_sig, [])
+                #         if _fidx:
+                #             _node_sig_loss = loss_values[:, :, _fidx].sum(
+                #                 axis=2
+                #             ) * node_mask.unsqueeze(
+                #                 0
+                #             )  # [T, N_registry]
+                #             _sig_mean = _node_sig_loss.sum(axis=1) / node_mask.sum()
+                #             _mean_t = _sig_mean.unsqueeze(1)
+                #             _sig_var = (
+                #                 ((_node_sig_loss - _mean_t) * node_mask.unsqueeze(0))
+                #                 ** 2
+                #             ).sum(dim=1) / node_mask.sum()
+                #             _sig_std = torch.sqrt(_sig_var)
+                #             _sig_dist = _node_sig_loss / (
+                #                 _node_sig_loss.sum(axis=1, keepdim=True) + 1e-10
+                #             )
+                #             _sig_dist = torch.clip(_sig_dist, 1e-10, None)
+                #             _sig_H = -torch.sum(
+                #                 _sig_dist * torch.log(_sig_dist), axis=1
+                #             )
+                #             sig_mean_hist[_sig] = _sig_mean.tolist()
+                #             sig_std_hist[_sig] = _sig_std.tolist()
+                #             sig_entropy_hist[_sig] = _sig_H.tolist()
+                #         else:
+                #             sig_mean_hist[_sig] = [0.0] * num_steps
+                #             sig_std_hist[_sig] = [0.0] * num_steps
+                #             sig_entropy_hist[_sig] = [0.0] * num_steps
 
                 # --- Sequential alarm decision / RCA accumulation over time ---
                 # The rolling-window alarm state and cumulative RCA scores are
@@ -507,114 +488,114 @@ class RCAClient:
                     _t = start_idx
 
                     if _t < ad_window:
-                        if _one_scalar:
-                            scalar_raw_flag_hist.append(0)
-                            scalar_final_flag_hist.append(0)
-                        else:
-                            for _sig in _AD_SIGNALS:
-                                sig_raw_flag_hist[_sig].append(0)
-                                sig_final_flag_hist[_sig].append(0)
+                        # if _one_scalar:
+                        scalar_raw_flag_hist.append(0)
+                        scalar_final_flag_hist.append(0)
+                        # else:
+                        # for _sig in _AD_SIGNALS:
+                        #     sig_raw_flag_hist[_sig].append(0)
+                        #     sig_final_flag_hist[_sig].append(0)
                         sample_anomaly_state.append(None)
                         sample_pred_rc.append("init")
                         continue
 
                     # --- Evaluate signal(s) against rolling window ---
                     _active_signals = 0
-                    if _one_scalar:
-                        _H_prior = scalar_entropy_hist[_t - ad_window : _t]
-                        _H_cur = scalar_entropy_hist[_t]
-                        _H_max = max(_H_prior) if _H_prior else 0.0
-                        _flag_H = 0
-                        if ablation_config.use_entropy_trigger:
-                            _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
-                            if _d_H > entropy_drop_thresh:
-                                _flag_H = 1
+                    # if _one_scalar:
+                    _H_prior = scalar_entropy_hist[_t - ad_window : _t]
+                    _H_cur = scalar_entropy_hist[_t]
+                    _H_max = torch.max(_H_prior)
+                    _flag_H = 0
+                    if ablation_config.use_entropy_trigger:
+                        _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
+                        if _d_H > entropy_drop_thresh:
+                            _flag_H = 1
 
-                        _L_prior = scalar_mean_hist[_t - ad_window : _t]
-                        _L_cur = scalar_mean_hist[_t]
-                        _L_min = min(_L_prior) if _L_prior else 0.0
-                        _flag_L = 0
-                        if ablation_config.use_mean_trigger:
-                            _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
-                            if _e_L > mean_elev_thresh:
-                                _flag_L = 1
+                    _L_prior = scalar_mean_hist[_t - ad_window : _t]
+                    _L_cur = scalar_mean_hist[_t]
+                    _L_min = torch.min(_L_prior)
+                    _flag_L = 0
+                    if ablation_config.use_mean_trigger:
+                        _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
+                        if _e_L > mean_elev_thresh:
+                            _flag_L = 1
 
-                        _S_prior = scalar_std_hist[_t - ad_window : _t]
-                        _S_cur = scalar_std_hist[_t]
-                        _S_min = min(_S_prior) if _S_prior else 0.0
-                        _flag_S = 0
-                        if ablation_config.use_std_trigger:
-                            _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
-                            if _e_S > std_elev_thresh:
-                                _flag_S = 1
+                    _S_prior = scalar_std_hist[_t - ad_window : _t]
+                    _S_cur = scalar_std_hist[_t]
+                    _S_min = torch.min(_S_prior)
+                    _flag_S = 0
+                    if ablation_config.use_std_trigger:
+                        _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
+                        if _e_S > std_elev_thresh:
+                            _flag_S = 1
 
-                        _raw = int(
-                            (_flag_H + _flag_L + _flag_S)
-                            >= ablation_config.per_signal_trigger_threshold
-                        )
-                        scalar_raw_flag_hist.append(_raw)
-                        scalar_final_flag_hist.append(_raw)
-                        _active_signals = _raw
-                        _vote_window = ablation_config.signal_vote_window
-                        is_alarm_raw = bool(any(scalar_final_flag_hist[-_vote_window:]))
-                    else:
-                        for _sig in _AD_SIGNALS:
-                            if not ablation_config.enabled_signals.get(_sig, False):
-                                sig_raw_flag_hist[_sig].append(0)
-                                sig_final_flag_hist[_sig].append(0)
-                                continue
+                    _raw = int(
+                        (_flag_H + _flag_L + _flag_S)
+                        >= ablation_config.per_signal_trigger_threshold
+                    )
+                    scalar_raw_flag_hist.append(_raw)
+                    scalar_final_flag_hist.append(_raw)
+                    _active_signals = _raw
+                    _vote_window = ablation_config.signal_vote_window
+                    is_alarm_raw = bool(any(scalar_final_flag_hist[-_vote_window:]))
+                    # else:
+                    #     for _sig in _AD_SIGNALS:
+                    #         if not ablation_config.enabled_signals.get(_sig, False):
+                    #             sig_raw_flag_hist[_sig].append(0)
+                    #             sig_final_flag_hist[_sig].append(0)
+                    #             continue
 
-                            _H_prior = sig_entropy_hist[_sig][_t - ad_window : _t]
-                            _H_cur = sig_entropy_hist[_sig][_t]
-                            _H_max = max(_H_prior)
-                            _flag_H = 0
-                            if ablation_config.use_entropy_trigger:
-                                _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
-                                if _d_H > entropy_drop_thresh:
-                                    _flag_H = 1
+                    #         _H_prior = sig_entropy_hist[_sig][_t - ad_window : _t]
+                    #         _H_cur = sig_entropy_hist[_sig][_t]
+                    #         _H_max = max(_H_prior)
+                    #         _flag_H = 0
+                    #         if ablation_config.use_entropy_trigger:
+                    #             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
+                    #             if _d_H > entropy_drop_thresh:
+                    #                 _flag_H = 1
 
-                            _L_prior = sig_mean_hist[_sig][_t - ad_window : _t]
-                            _L_cur = sig_mean_hist[_sig][_t]
-                            _L_min = min(_L_prior)
-                            _flag_L = 0
-                            if ablation_config.use_mean_trigger:
-                                _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
-                                if _e_L > mean_elev_thresh:
-                                    _flag_L = 1
+                    #         _L_prior = sig_mean_hist[_sig][_t - ad_window : _t]
+                    #         _L_cur = sig_mean_hist[_sig][_t]
+                    #         _L_min = min(_L_prior)
+                    #         _flag_L = 0
+                    #         if ablation_config.use_mean_trigger:
+                    #             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
+                    #             if _e_L > mean_elev_thresh:
+                    #                 _flag_L = 1
 
-                            _S_prior = sig_std_hist[_sig][_t - ad_window : _t]
-                            _S_cur = sig_std_hist[_sig][_t]
-                            _S_min = min(_S_prior)
-                            _flag_S = 0
-                            if ablation_config.use_std_trigger:
-                                _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
-                                if _e_S > std_elev_thresh:
-                                    _flag_S = 1
+                    #         _S_prior = sig_std_hist[_sig][_t - ad_window : _t]
+                    #         _S_cur = sig_std_hist[_sig][_t]
+                    #         _S_min = min(_S_prior)
+                    #         _flag_S = 0
+                    #         if ablation_config.use_std_trigger:
+                    #             _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
+                    #             if _e_S > std_elev_thresh:
+                    #                 _flag_S = 1
 
-                            if ablation_config.ad_mode == "percentile":
-                                _prior = sig_mean_hist[_sig][_t - ad_window : _t]
-                                _raw = int(_L_cur > np.percentile(_prior, percentile_q))
-                            else:
-                                _raw = int(
-                                    (_flag_H + _flag_L + _flag_S)
-                                    >= ablation_config.per_signal_trigger_threshold
-                                )
-                            sig_raw_flag_hist[_sig].append(_raw)
-                            sig_final_flag_hist[_sig].append(_raw)
+                    #         if ablation_config.ad_mode == "percentile":
+                    #             _prior = sig_mean_hist[_sig][_t - ad_window : _t]
+                    #             _raw = int(_L_cur > np.percentile(_prior, percentile_q))
+                    #         else:
+                    #             _raw = int(
+                    #                 (_flag_H + _flag_L + _flag_S)
+                    #                 >= ablation_config.per_signal_trigger_threshold
+                    #             )
+                    #         sig_raw_flag_hist[_sig].append(_raw)
+                    #         sig_final_flag_hist[_sig].append(_raw)
 
-                            if _raw:
-                                _active_signals += 1
+                    #         if _raw:
+                    #             _active_signals += 1
 
-                        _vote_window = ablation_config.signal_vote_window
-                        _active_signals_windowed = sum(
-                            any(sig_final_flag_hist[_sig][-_vote_window:])
-                            for _sig in _AD_SIGNALS
-                            if ablation_config.enabled_signals.get(_sig, False)
-                        )
-                        is_alarm_raw = (
-                            _active_signals_windowed
-                            >= ablation_config.signal_vote_threshold
-                        )
+                    #     _vote_window = ablation_config.signal_vote_window
+                    #     _active_signals_windowed = sum(
+                    #         any(sig_final_flag_hist[_sig][-_vote_window:])
+                    #         for _sig in _AD_SIGNALS
+                    #         if ablation_config.enabled_signals.get(_sig, False)
+                    #     )
+                    #     is_alarm_raw = (
+                    #         _active_signals_windowed
+                    #         >= ablation_config.signal_vote_threshold
+                    #     )
 
                     if not has_alarmed:
                         is_alarm_confirmed = is_alarm_raw
@@ -709,7 +690,7 @@ class RCAClient:
                             per_fault_stats[fault_type]["tn"] += 1
 
                 # End of Sequence Processing
-                avg_sample_loss = np.mean(sample_losses) if sample_losses else 0.0
+                avg_sample_loss = loss_values.mean()
                 per_fault_stats[fault_type]["sample_recon"].append(avg_sample_loss)
 
                 # --- RCA: rank root causes via the configured method ---
@@ -768,21 +749,21 @@ class RCAClient:
                         "feature_categories": self.feature_category_indices,
                         "node_info": node_info,
                         "feature_names": feature_names,
-                        "signal_mean_history": {
-                            s: list(sig_mean_hist[s]) for s in _AD_SIGNALS
-                        },
-                        "signal_std_history": {
-                            s: list(sig_std_hist[s]) for s in _AD_SIGNALS
-                        },
-                        "signal_entropy_history": {
-                            s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS
-                        },
-                        "signal_raw_flags": {
-                            s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS
-                        },
-                        "signal_final_flags": {
-                            s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS
-                        },
+                        # "signal_mean_history": {
+                        #     s: list(sig_mean_hist[s]) for s in _AD_SIGNALS
+                        # },
+                        # "signal_std_history": {
+                        #     s: list(sig_std_hist[s]) for s in _AD_SIGNALS
+                        # },
+                        # "signal_entropy_history": {
+                        #     s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS
+                        # },
+                        # "signal_raw_flags": {
+                        #     s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS
+                        # },
+                        # "signal_final_flags": {
+                        #     s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS
+                        # },
                         "scalar_mean_history": (
                             list(scalar_mean_hist) if _one_scalar else []
                         ),

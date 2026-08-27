@@ -14,7 +14,9 @@ from model.models import (
     NodeGRUModel,
     GlobalGRUFedRCA,
     NodeXLSTMModel,
+    NodeProbLSTMModel,
     GlobalXLSTMFedRCA,
+    GlobalProbLSTMFedRCA,
     NodeTransformerModel,
     GlobalTransformerFedRCA,
 )
@@ -243,6 +245,13 @@ def setup_devices(splited_data, args):
                     num_layers=args.xlstm_layers,
                     dropout=args.xlstm_dropout,
                 )
+            elif args.model == "problstm":
+                m = NodeProbLSTMModel(
+                    node_feat_count,
+                    hidden_dim=args.hidden,
+                    num_layers=args.xlstm_layers,
+                    dropout=args.xlstm_dropout,
+                )
             elif args.model == "transformer":
                 m = NodeTransformerModel(
                     node_feat_count,
@@ -289,6 +298,13 @@ def setup_devices(splited_data, args):
         )
     elif args.model == "xlstm":
         smodel = GlobalXLSTMFedRCA(
+            num_node_features,
+            hidden_dim=args.hidden,
+            num_layers=args.xlstm_layers,
+            dropout=args.xlstm_dropout,
+        )
+    elif args.model == "problstm":
+        smodel = GlobalProbLSTMFedRCA(
             num_node_features,
             hidden_dim=args.hidden,
             num_layers=args.xlstm_layers,

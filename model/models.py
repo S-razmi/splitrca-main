@@ -301,6 +301,84 @@ class NodeXLSTMModel(nn.Module):
         return self.recon_head(z)
 
 
+class NodeProbLSTMModel(nn.Module):
+    """
+    Per-node temporal autoencoder using an LSTM (xLSTM fallback).
+    Identical interface to NodeGRUModel.
+    """
+
+    def __init__(
+        self,
+        input_dim: int,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.input_dim = input_dim
+        self.hidden_dim = hidden_dim
+
+        # self.encoder = nn.Linear(input_dim, hidden_dim)
+
+        self.lstm = nn.LSTM(
+            input_dim,
+            hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
+        )
+        self.mean_head = nn.Linear(hidden_dim, input_dim)
+
+        # For d features, a full covariance matrix has
+        # d(d+1)/2 unique parameters because Sigma is symmetric.
+        #
+        # For d=3:
+        #   sigma11
+        #   sigma21, sigma22
+        #   sigma31, sigma32, sigma33
+        #
+        # These parameters will be used to construct
+        # a lower-triangular Cholesky matrix L.
+        num_cov_params = input_dim * (input_dim + 1) // 2
+
+        self.cov_head = nn.Linear(hidden_dim, num_cov_params)
+
+    def forward(self, x):
+        output, _ = self.lstm(x)
+
+        h = output[:, -1, :]
+
+        mu = self.mean_head(h)
+
+        cov_params = self.cov_head(h)
+
+        d = self.input_dim
+
+        # Generate indices of lower triangular matrix
+        row, col = torch.tril_indices(d, d, device=x.device)
+
+        # Create the lower-triangular matrix using scatter
+        L = torch.zeros(x.size(0), d * d, device=x.device, dtype=x.dtype)
+
+        flat_idx = row * d + col
+
+        L = L.scatter(1, flat_idx.unsqueeze(0).expand(x.size(0), -1), cov_params)
+
+        L = L.reshape(x.size(0), d, d)
+
+        # Get diagonal mask
+        diag_mask = torch.eye(d, device=x.device, dtype=torch.bool)
+
+        # Replace diagonal without inplace modification
+        diagonal = torch.diagonal(L, dim1=-2, dim2=-1)
+
+        positive_diagonal = F.softplus(diagonal) + 1e-6
+
+        L = torch.where(diag_mask, torch.diag_embed(positive_diagonal), L)
+
+        return mu, L
+
+
 class NodeTransformerModel(nn.Module):
     """
     Per-node temporal autoencoder using a lightweight Transformer.
@@ -458,6 +536,32 @@ class GlobalGRUFedRCA(nn.Module):
             nn.Linear(hidden_dim, hidden_dim),
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
+        )
+
+
+class GlobalProbLSTMFedRCA(nn.Module):
+    """
+    Server-side global model shell for the XLSTM variant.
+    Mirrors the public layers of ``NodeXLSTMModel``.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 830,
+        hidden_dim: int = 64,
+        num_layers: int = 1,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.hidden_dim = hidden_dim
+
+        # self.pub_encoder = nn.Linear(num_node_features, hidden_dim)
+        self.pub_lstm = nn.LSTM(
+            input_dim,
+            hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
         )
 
 
