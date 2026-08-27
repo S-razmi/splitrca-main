@@ -314,7 +314,7 @@ class RCAClient:
                 # Determine Ground Truth
                 seq_labels = sample.y
                 try:
-                    t_f = (sample.y == 1).nonzero(as_tuple=True)[0][0].item()
+                    t_fault = (sample.y == 1).nonzero(as_tuple=True)[0][0].item()
                 except:
                     raise RuntimeError(
                         f"No injection point for the sample {sample.root_cause, sample.fault_type, sample.run}"
@@ -377,100 +377,135 @@ class RCAClient:
 
                 input_window = seq.unfold(0, window_size, 1).permute([0, 3, 1, 2])
                 node_info = sample.node_info
+                num_registry = len(self.node_registry)
 
                 # --- Per-node inference using the stable global registry ---
-                # Nodes absent from this sample's node_info get zero loss rows
-                # so they are neutral for anomaly scoring and RCA ranking.
-                # Index i in node_loss_raw maps to self.node_registry[i].
-                # When per-node feature indices are set, each node is run on its own
-                # available features; losses/recons are zero-padded back to [F] so
-                # the downstream scoring code requires no changes.
-                num_features = seq.size(1)
-                node_loss_raw = []
-                node_recons = []
-                for node_name in self.node_registry:
-                    node_model = self.node_models[node_name]
+                # loss/recon tensors are indexed by REGISTRY position (not this
+                # sample's own local node order), since downstream RCA/reporting
+                # code (node_names=self.node_registry) expects that ordering.
+                # Nodes absent from this sample's node_info get zero rows so
+                # they are neutral for anomaly scoring and RCA ranking.
+                # Each node model runs once over the whole windowed sequence
+                # (all timesteps in parallel) instead of step by step.
+                node_mask = torch.zeros(num_registry, dtype=torch.bool)
+                feat_mask = torch.zeros(
+                    (num_registry, seq.shape[2]), dtype=sample.node_feature_mask.dtype
+                )
+                full_recon = torch.zeros(
+                    (seq.shape[0] - window_size, num_registry, seq.shape[2])
+                ).to(device)
+                loss_values = torch.zeros_like(full_recon)
+                for reg_idx, node_name in enumerate(self.node_registry):
                     if node_name not in node_info:
-                        # Node absent from this sample → zero loss, zero recon
-                        zero = torch.zeros(num_features, device=device)
-                        node_recons.append(zero)
-                        node_loss_raw.append(zero)
+                        # Node absent from this sample → left as zero recon/loss
                         continue
-                    node_idx = node_info[node_name][0]
+                    local_idx, node_type = node_info[node_name]
+                    node_mask[reg_idx] = node_type == 1
+                    feat_mask[reg_idx] = sample.node_feature_mask[local_idx]
+
+                    node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
-                    recon = node_model(input_window[:, :, node_idx, feat_idx])  # [f_n]
-                    feat_loss = F.mse_loss(
-                        recon[:-1],
-                        seq[window_size:, node_idx, feat_idx],
-                        reduction="none",
-                    )  # [f_n]
-                    # Zero-pad back to full [F] so downstream scoring is unchanged
-                    full_recon = torch.zeros(num_features, device=device)
-                    full_recon[feat_idx] = recon
-                    full_loss = torch.zeros(num_features, device=device)
-                    full_loss[feat_idx] = feat_loss
+                    recon = node_model(
+                        input_window[:, :, local_idx, feat_idx]
+                    )  # [T, f_n]
+                    target = seq[window_size:, local_idx, feat_idx]  # [T, f_n]
+                    full_recon[:, reg_idx, feat_idx] = recon[:-1]
+                    loss_values[:, reg_idx, feat_idx] = F.mse_loss(
+                        recon[:-1], target, reduction="none"
+                    )
 
-                    node_recons.append(full_recon)
-                    node_loss_raw.append(full_loss)
-                node_loss_raw = torch.stack(node_loss_raw, dim=0)  # [N_registry, F]
-                node_recons = torch.stack(node_recons, dim=0)  # [N_registry, F]
-
-                # shape: [N, F]  — identical to the original centralized output
-
-                loss_vector_np = node_loss_raw.detach().cpu().numpy()  # [N, F]
-
-                if running_cum_scores is None:
-                    running_cum_scores = np.zeros_like(loss_vector_np)
+                loss_values = loss_values.cpu()  # [T, N_registry, F]
+                mask = node_mask.unsqueeze(1) * feat_mask
+                loss_values = loss_values * mask.unsqueeze(0)
+                scores_all = loss_values.numpy()  # [T, N_registry, F]
+                num_steps = loss_values.shape[0]
+                _feat_count = feat_mask.sum(axis=1).clamp(min=1)  # [N_registry]
 
                 # Store loss map for saving
-                sample_loss_maps.append(loss_vector_np)  # [N, F]
-                sample_preds.append(node_recons.detach().cpu().numpy())
+                sample_loss_maps = list(scores_all)  # T x [N_registry, F]
+                sample_preds = list(full_recon.detach().cpu().numpy())
 
-                is_alarm_confirmed = False
-                loss_val = node_loss_raw.mean().item()
+                loss_history = (
+                    loss_values.sum(axis=(1, 2)) / node_mask.sum()
+                ).numpy()  # [T]
+                sample_losses = loss_history.tolist()
 
-                if t_fault is not None and current_step < t_fault:
-                    recon_losses_norm.append(loss_val)
-                    _per_node_step_loss = loss_vector_np.mean(axis=1)  # [N_registry]
-                    for _ni, _nn in enumerate(self.node_registry):
-                        node_recon_losses_norm[_nn].append(
-                            float(_per_node_step_loss[_ni])
-                        )
-                sample_losses.append(loss_val)
+                _pre_fault_steps = max(0, t_fault - window_size)
+                recon_losses_norm.extend(loss_history[:_pre_fault_steps].tolist())
+                _per_node_loss_history = (
+                    loss_values.sum(axis=2) / _feat_count
+                ).numpy()  # [T, N_registry]
+                for reg_idx, _nn in enumerate(self.node_registry):
+                    if _nn not in node_info:
+                        continue
+                    node_recon_losses_norm[_nn].extend(
+                        _per_node_loss_history[:_pre_fault_steps, reg_idx].tolist()
+                    )
 
-                scores = loss_vector_np
-
-                # --- Compute mean / std / entropy for AD ---
+                # --- Compute mean / std / entropy for AD (vectorized over time) ---
                 if _one_scalar:
-                    _node_scalar = loss_vector_np.mean(axis=1)  # [N]
-                    _m = float(_node_scalar.mean())
-                    _s = float(_node_scalar.std())
-                    _dist = _node_scalar / (_node_scalar.sum() + 1e-10)
-                    _dist = np.clip(_dist, 1e-10, None)
-                    _H = float(-np.sum(_dist * np.log(_dist)))
-                    scalar_mean_hist.append(_m)
-                    scalar_std_hist.append(_s)
-                    scalar_entropy_hist.append(_H)
+                    _node_scalar = (
+                        loss_values.sum(axis=2) / _feat_count
+                    ) * node_mask.unsqueeze(
+                        0
+                    )  # [T, N_registry]
+                    scalar_mean_hist = (
+                        _node_scalar.sum(axis=1) / node_mask.sum()
+                    ).tolist()
+                    _mean_t = torch.tensor(scalar_mean_hist).unsqueeze(1)
+                    variance = (
+                        ((_node_scalar - _mean_t) * node_mask.unsqueeze(0)) ** 2
+                    ).sum(dim=1) / node_mask.sum()
+                    scalar_std_hist = torch.sqrt(variance).tolist()
+                    _dist = _node_scalar / (
+                        _node_scalar.sum(axis=1, keepdim=True) + 1e-10
+                    )
+                    _dist = torch.clip(_dist, 1e-10, None)
+                    scalar_entropy_hist = (
+                        -torch.sum(_dist * torch.log(_dist), axis=1)
+                    ).tolist()
                 else:
                     _fci = self.feature_category_indices or {}
                     for _sig in _AD_SIGNALS:
                         _fidx = _fci.get(_sig, [])
                         if _fidx:
-                            _node_sig_loss = loss_vector_np[:, _fidx].mean(
-                                axis=1
-                            )  # [N]
-                            _m = float(_node_sig_loss.mean())
-                            _s = float(_node_sig_loss.std())
-                            _dist = _node_sig_loss / (_node_sig_loss.sum() + 1e-10)
-                            _dist = np.clip(_dist, 1e-10, None)
-                            _H = float(-np.sum(_dist * np.log(_dist)))
+                            _node_sig_loss = loss_values[:, :, _fidx].sum(
+                                axis=2
+                            ) * node_mask.unsqueeze(
+                                0
+                            )  # [T, N_registry]
+                            _sig_mean = _node_sig_loss.sum(axis=1) / node_mask.sum()
+                            _mean_t = _sig_mean.unsqueeze(1)
+                            _sig_var = (
+                                ((_node_sig_loss - _mean_t) * node_mask.unsqueeze(0))
+                                ** 2
+                            ).sum(dim=1) / node_mask.sum()
+                            _sig_std = torch.sqrt(_sig_var)
+                            _sig_dist = _node_sig_loss / (
+                                _node_sig_loss.sum(axis=1, keepdim=True) + 1e-10
+                            )
+                            _sig_dist = torch.clip(_sig_dist, 1e-10, None)
+                            _sig_H = -torch.sum(
+                                _sig_dist * torch.log(_sig_dist), axis=1
+                            )
+                            sig_mean_hist[_sig] = _sig_mean.tolist()
+                            sig_std_hist[_sig] = _sig_std.tolist()
+                            sig_entropy_hist[_sig] = _sig_H.tolist()
                         else:
-                            _m, _s, _H = 0.0, 0.0, 0.0
-                        sig_mean_hist[_sig].append(_m)
-                        sig_std_hist[_sig].append(_s)
-                        sig_entropy_hist[_sig].append(_H)
+                            sig_mean_hist[_sig] = [0.0] * num_steps
+                            sig_std_hist[_sig] = [0.0] * num_steps
+                            sig_entropy_hist[_sig] = [0.0] * num_steps
 
+                # --- Sequential alarm decision / RCA accumulation over time ---
+                # The rolling-window alarm state and cumulative RCA scores are
+                # inherently sequential, so they still step through time — but
+                # they now index into the histories computed in parallel above
+                # instead of re-running the model per step.
+                for start_idx in range(num_steps):
+                    current_step = start_idx + window_size
+                    scores = scores_all[start_idx]  # [N, F]
                     _t = start_idx
+
                     if _t < ad_window:
                         if _one_scalar:
                             scalar_raw_flag_hist.append(0)
@@ -681,13 +716,13 @@ class RCAClient:
                 _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
                 _rca_entropy = 0.0
                 _rca_sample_data = None
-                ref_graph = (
-                    seq[t_fault]
-                    if t_fault is not None and t_fault < len(seq)
-                    else seq[-1]
-                )
-                rc_list = ref_graph.get("root_cause", [None])
-                root_cause = rc_list[0] if isinstance(rc_list, list) else rc_list
+                # ref_graph = (
+                #     seq[t_fault]
+                #     if t_fault is not None and t_fault < len(seq)
+                #     else seq[-1]
+                # )
+                # rc_list = [sample.root_cause]
+                root_cause = sample.root_cause
                 try:
                     processed_labels = seq_labels[window_size:]
                     _node_anomaly_scores = None
@@ -720,7 +755,7 @@ class RCAClient:
                         _rca_loss_map = np.stack(sample_loss_maps, axis=0)
                     _rca_sample_data = {
                         "loss_map": _rca_loss_map,
-                        "run": sample[0].run,
+                        "run": sample.run,
                         "dataset": self.name,
                         "client": self.name,
                         "root_cause": root_cause,
@@ -837,8 +872,8 @@ class RCAClient:
                     [
                         sample_idx,
                         fault_type,
-                        sample[0].run,
-                        sample[0].root_cause,
+                        sample.run,
+                        sample.root_cause,
                         len(seq),
                         current_sample_fault_steps_gt,
                         det_status,
