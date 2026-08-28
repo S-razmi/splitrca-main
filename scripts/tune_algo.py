@@ -104,12 +104,25 @@ def _fill_model_defaults(params: dict) -> dict:
 
     family_defaults: dict[str, dict] = {
         "xlstm": {"xlstm_layers": 1, "xlstm_dropout": 0.1},
-        "gru": {"gru_layers": 1, "gru_dropout": 0.0,
-                "tcn_levels": 3, "tcn_kernel": 3, "tcn_dropout": 0.1},
-        "tcn": {"tcn_levels": 3, "tcn_kernel": 3, "tcn_dropout": 0.1,
-                "gru_layers": 1, "gru_dropout": 0.0},
-        "transformer": {"transformer_layers": 2, "transformer_nhead": 4,
-                        "transformer_dropout": 0.1},
+        "gru": {
+            "gru_layers": 1,
+            "gru_dropout": 0.0,
+            "tcn_levels": 3,
+            "tcn_kernel": 3,
+            "tcn_dropout": 0.1,
+        },
+        "tcn": {
+            "tcn_levels": 3,
+            "tcn_kernel": 3,
+            "tcn_dropout": 0.1,
+            "gru_layers": 1,
+            "gru_dropout": 0.0,
+        },
+        "transformer": {
+            "transformer_layers": 2,
+            "transformer_nhead": 4,
+            "transformer_dropout": 0.1,
+        },
     }
     for k, v in family_defaults.get(model, {}).items():
         params.setdefault(k, v)
@@ -248,7 +261,9 @@ def objective(
                 normalization_window_size=args.normalization_window_size,
             )
         except Exception as exc:
-            print(f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}")
+            print(
+                f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}"
+            )
             continue
 
         if not splited_data:
@@ -267,7 +282,7 @@ def objective(
 
             for _ in range(1, args.num_rounds + 1):
                 for client in clients:
-                    client.local_train(args.local_epoch)
+                    client.train(args.local_epoch)
                 if args.enable_fl:
                     server.aggregate_weights(clients, weighted=True)
                     for client in clients:
@@ -377,7 +392,9 @@ if __name__ == "__main__":
     if cli_args.storage is None:
         opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
         os.makedirs(opt_dir, exist_ok=True)
-        cli_args.storage = f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
+        cli_args.storage = (
+            f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
+        )
 
     sampler = RandomSampler(seed=cli_args.seed)
 
@@ -386,8 +403,12 @@ if __name__ == "__main__":
             study_name=cli_args.study_name, storage=cli_args.storage
         )
         if len(existing.directions) != 2:
-            print(f"Dropping existing study '{cli_args.study_name}' (wrong # objectives).")
-            optuna.delete_study(study_name=cli_args.study_name, storage=cli_args.storage)
+            print(
+                f"Dropping existing study '{cli_args.study_name}' (wrong # objectives)."
+            )
+            optuna.delete_study(
+                study_name=cli_args.study_name, storage=cli_args.storage
+            )
     except Exception:
         pass
 
@@ -425,11 +446,15 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write("Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n")
+        f.write(
+            "Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n"
+        )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             abs_delay, gs5 = t.values
-            f.write(f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n")
+            f.write(
+                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+            )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")
             f.write("\n")

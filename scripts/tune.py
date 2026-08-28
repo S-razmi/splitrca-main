@@ -282,7 +282,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
             # Training Loop
             for _ in range(1, args.num_rounds + 1):
                 for client in clients:
-                    client.local_train(args.local_epoch)
+                    client.train(args.local_epoch)
 
                 if args.enable_fl:
                     server.aggregate_weights(clients, weighted=True)
