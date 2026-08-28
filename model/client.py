@@ -1,3 +1,4 @@
+import random
 import torch
 import numpy as np
 import torch.nn.functional as F
@@ -155,7 +156,7 @@ class RCAClient:
         self.logged_train_stats = False  # Track if we have logged dataset info
         self.feature_category_indices = None  # set lazily from first feature_names seen
 
-    def local_train(self, local_epoch):
+    def train(self, local_epoch):
         """
         Per-node training:
         For each sliding window step, each NodeLocalModel is trained independently
@@ -169,7 +170,7 @@ class RCAClient:
         for m in self.node_models.values():
             m.train()
 
-        for ep in range(local_epoch):
+        for ep in range(2):
             batch_loss_rec = 0
             batch_count = 0
 
@@ -200,7 +201,7 @@ class RCAClient:
                 # ============================================================
                 # PHASE A: REPRESENTATION LEARNING on Normal Data
                 # ============================================================
-                normal_seq = x[:t_f]
+                normal_seq = x[: t_f - 10]
                 input_windows = normal_seq.unfold(0, window_size, 1).permute(
                     [0, 3, 1, 2]
                 )
@@ -217,6 +218,7 @@ class RCAClient:
 
                 # --- Train each SERVICE node model independently ---
                 # Skip nodes absent from this sample's node_info (don't penalise them)
+
                 for node_name in self.node_models:
                     if node_name not in node_info:
                         continue  # node not present in this sample → skip
@@ -226,20 +228,50 @@ class RCAClient:
                     feat_idx = self.node_feature_indices.get(node_name)
                     # Slice this node's features across the window
                     node_opt.zero_grad()
-                    mu, L = node_model(
+                    mu, cov = node_model(
                         input_windows[:, :, node_idx, feat_idx]
                     )  # [f_n] or [F]
                     dist = torch.distributions.MultivariateNormal(
-                        loc=mu[:-1], scale_tril=L[:-1]
+                        loc=mu[:-1], covariance_matrix=cov[:-1]
                     )
 
                     nll = -dist.log_prob(normal_seq[window_size:, node_idx, feat_idx])
 
                     loss = nll.mean()
 
-                    # if self.args.model != "dummy":
+                    # # if self.args.model != "dummy":
+                    # loss.backward()
                     loss.backward()
+
+                    # Check gradients BEFORE optimizer update
+                    for name, p in node_model.named_parameters():
+                        if p.grad is not None:
+                            if not torch.isfinite(p.grad).all():
+                                print(f"INVALID GRADIENT: {node_name}.{name}")
+                                print(
+                                    "grad min:",
+                                    p.grad.nan_to_num().min().item(),
+                                    "grad max:",
+                                    p.grad.nan_to_num().max().item(),
+                                )
+                                raise RuntimeError("Gradient became NaN/Inf")
+
+                    # Check gradient magnitude
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
+                        node_model.parameters(), max_norm=5.0
+                    )
+
+                    # print(f"{node_name}: grad norm = {grad_norm.item()}")
+
                     node_opt.step()
+
+                    # Check parameters AFTER optimizer update
+                    for name, p in node_model.named_parameters():
+                        if not torch.isfinite(p).all():
+                            print(f"PARAMETER CORRUPTED: {node_name}.{name}")
+                            raise RuntimeError("Parameter became NaN/Inf")
+
+                    # node_opt.step()
 
                     total_loss += loss.item()
                     trained_nodes += 1
@@ -266,6 +298,75 @@ class RCAClient:
                 "counts": train_fault_counts,
                 "losses": losses_to_store,
             }
+
+    def calibrate(self, loader_name="val", num_samples=50):
+        """
+        Build a per-node calibration set of normal-period NLL values.
+
+        Runs the trained node models (eval mode, no grad) over `num_samples`
+        randomly selected sequences of `loader_name`, keeping only the
+        pre-fault (normal) portion of each sequence's per-step NLL. The
+        concatenated result is stored as self.calibration_set: [C, N]
+        (N = len(node_registry)), consumed later by calibrate_values() in
+        evaluate().
+        """
+        for m in self.node_models.values():
+            m.eval()
+        device = self.args.device
+        loader = self.dataLoader[loader_name]
+        window_size = self.args.window_size
+        num_registry = len(self.node_registry)
+
+        dataset_size = len(loader.dataset)
+        rng = random.Random(self.args.seed)
+        selected = set(rng.sample(range(dataset_size), min(num_samples, dataset_size)))
+
+        calib_chunks = []
+        with torch.no_grad():
+            for sample_idx, sample in enumerate(loader):
+                if sample_idx not in selected:
+                    continue
+                if not sample:
+                    continue
+                sample = sample[0]
+                seq = sample.x.to(device)
+                try:
+                    t_fault = (sample.y == 1).nonzero(as_tuple=True)[0][0].item()
+                except IndexError:
+                    raise RuntimeError(
+                        f"No injection point for the sample {sample.root_cause, sample.fault_type, sample.run}"
+                    )
+
+                input_window = seq.unfold(0, window_size, 1).permute([0, 3, 1, 2])
+                node_info = sample.node_info
+
+                per_step_nll = torch.zeros(
+                    (seq.shape[0] - window_size, num_registry)
+                ).to(device)
+
+                for reg_idx, node_name in enumerate(self.node_registry):
+                    if node_name not in node_info:
+                        continue  # node not present in this sample → leave as zero
+                    local_idx, _ = node_info[node_name]
+                    node_model = self.node_models[node_name]
+                    feat_idx = self.node_feature_indices[node_name]
+                    mu, cov = node_model(input_window[:, :, local_idx, feat_idx])
+                    dist = torch.distributions.MultivariateNormal(
+                        loc=mu[:-1], covariance_matrix=cov[:-1]
+                    )
+                    nll = -dist.log_prob(seq[window_size:, local_idx, feat_idx])
+                    per_step_nll[:, reg_idx] = nll
+
+                per_step_nll = per_step_nll.cpu()
+                pre_fault_steps = max(0, t_fault - window_size)
+                calib_chunks.append(per_step_nll[:pre_fault_steps])
+
+        if not calib_chunks:
+            raise RuntimeError(
+                f"calibrate(): no usable samples found in loader '{loader_name}'"
+            )
+
+        self.calibration_set = torch.cat(calib_chunks, dim=0)
 
     def evaluate(
         self,
@@ -302,8 +403,8 @@ class RCAClient:
         y_det_true = []  # per-timestep ground-truth: 1 if step is faulty, 0 if normal
         y_det_pred = []  # per-timestep prediction:   1 if alarm confirmed, 0 otherwise
 
-        recon_losses_norm = []
-        node_recon_losses_norm: dict = {name: [] for name in self.node_registry}
+        normal_nll = []
+        node_nll_norm: dict = {name: [] for name in self.node_registry}
 
         with torch.no_grad():
             for sample_idx, sample in enumerate(loader):
@@ -313,9 +414,6 @@ class RCAClient:
                 sample = sample[0]
                 seq = sample.x.to(device)
                 feature_names = sample.feature_names
-                # if self.feature_category_indices is None and feature_names is not None:
-                # self.feature_category_indices = categorize_features(feature_names)
-                # Determine Ground Truth
                 seq_labels = sample.y
                 try:
                     t_fault = (sample.y == 1).nonzero(as_tuple=True)[0][0].item()
@@ -338,7 +436,7 @@ class RCAClient:
                         "rca_ac5": [],
                         "rca_avg5": [],
                         "rca_entropy": [],
-                        "sample_recon": [],
+                        "sample_nll": [],
                         "count": 0,
                     }
                 per_fault_stats[fault_type]["count"] += 1
@@ -350,54 +448,25 @@ class RCAClient:
                 detected = False
                 detection_time = None
 
-                sample_losses = []
-
-                # RCA Tracking for this sample
-                current_sample_fault_steps_gt = 0
-
-                sample_loss_maps = []
-                sample_preds = []
-                sample_pred_rc = []
-                sample_anomaly_state = []
-                anomaly_scores = []
-
                 # --- Signal-based Anomaly Detection State ---
-                # _AD_SIGNALS = ["latency", "errors", "traffic", "saturation"]
-                # sig_mean_hist = {s: [] for s in _AD_SIGNALS}
-                # sig_std_hist = {s: [] for s in _AD_SIGNALS}
-                # sig_entropy_hist = {s: [] for s in _AD_SIGNALS}
-                # sig_raw_flag_hist = {s: [] for s in _AD_SIGNALS}
-                # sig_final_flag_hist = {s: [] for s in _AD_SIGNALS}
-                scalar_mean_hist: list = []
-                scalar_std_hist: list = []
-                scalar_entropy_hist: list = []
-                scalar_raw_flag_hist: list = []
-                scalar_final_flag_hist: list = []
-
-                running_cum_scores = None
-                pre_alarm_buffer = []
-                rca_started = False
-                has_alarmed = False
-
                 input_window = seq.unfold(0, window_size, 1).permute([0, 3, 1, 2])
                 node_info = sample.node_info
                 num_registry = len(self.node_registry)
 
                 # --- Per-node inference using the stable global registry ---
-                # loss/recon tensors are indexed by REGISTRY position (not this
-                # sample's own local node order), since downstream RCA/reporting
-                # code (node_names=self.node_registry) expects that ordering.
-                # Nodes absent from this sample's node_info get zero rows so
-                # they are neutral for anomaly scoring and RCA ranking.
-                # Each node model runs once over the whole windowed sequence
-                # (all timesteps in parallel) instead of step by step.
                 feat_mask = torch.zeros(
                     (num_registry, seq.shape[2]), dtype=sample.node_feature_mask.dtype
                 )
-                full_recon = torch.zeros(
+                mu_h = torch.zeros(
                     (seq.shape[0] - window_size, num_registry, seq.shape[2])
                 ).to(device)
-                loss_values = torch.zeros_like(full_recon)
+                std_h = torch.zeros(
+                    (seq.shape[0] - window_size, num_registry, seq.shape[2])
+                ).to(device)
+                per_step_nll = torch.zeros(
+                    (seq.shape[0] - window_size, num_registry)
+                ).to(device)
+                per_sample_loss = 0
                 for reg_idx, node_name in enumerate(self.node_registry):
                     if node_name not in node_info:
                         # Node absent from this sample → left as zero recon/loss
@@ -407,303 +476,58 @@ class RCAClient:
 
                     node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
-                    recon = node_model(
+                    mu, cov = node_model(
                         input_window[:, :, local_idx, feat_idx]
                     )  # [T, f_n]
-                    target = seq[window_size:, local_idx, feat_idx]  # [T, f_n]
-                    full_recon[:, reg_idx, feat_idx] = recon[:-1]
-                    loss_values[:, reg_idx, feat_idx] = F.mse_loss(
-                        recon[:-1], target, reduction="none"
+                    dist = torch.distributions.MultivariateNormal(
+                        loc=mu[:-1], covariance_matrix=cov[:-1]
                     )
 
-                loss_values = loss_values.cpu()  # [T, N_registry, F]
-                loss_values = loss_values * feat_mask.unsqueeze(0)
-                scores_all = loss_values.numpy()  # [T, N_registry, F]
-                num_steps = loss_values.shape[0]
+                    nll = -dist.log_prob(seq[window_size:, local_idx, feat_idx])
 
-                # Store loss map for saving
-                sample_loss_maps = list(scores_all)  # T x [N_registry, F]
-                sample_preds = list(full_recon.cpu().numpy())
+                    loss = nll.mean()
+                    per_sample_loss += loss.item()
 
-                loss_history = (loss_values.mean(axis=(1, 2))).numpy()  # [T]
+                    mu_h[:, reg_idx, feat_idx] = mu[:-1]
+
+                    std_h[:, reg_idx, feat_idx] = dist.stddev
+                    per_step_nll[:, reg_idx] = nll
+
+                per_step_nll = per_step_nll.cpu()
+
+                calibrated_nll_hist = calibrate_values(
+                    per_step_nll, self.calibration_set
+                )
+                num_steps = per_step_nll.shape[0]
 
                 _pre_fault_steps = max(0, t_fault - window_size)
-                recon_losses_norm.extend(loss_history[:_pre_fault_steps])
-                _per_node_loss_history = loss_values.mean(axis=2)  # [T, N_registry]
+                normal_nll = per_step_nll[:_pre_fault_steps]
+
                 for reg_idx, _nn in enumerate(self.node_registry):
                     if _nn not in node_info:
                         continue
-                    node_recon_losses_norm[_nn].extend(
-                        _per_node_loss_history[:_pre_fault_steps, reg_idx].tolist()
-                    )
+                    node_nll_norm[_nn] = per_step_nll[:_pre_fault_steps, reg_idx]
 
-                # --- Compute mean / std / entropy for AD (vectorized over time) ---
-                _node_scalar = loss_values.mean(axis=2)  # [T, N_registry]
-                scalar_mean_hist = _node_scalar.mean(axis=1)
-                # _mean_t = torch.tensor(scalar_mean_hist).unsqueeze(1)
-                scalar_std_hist = _node_scalar.std(axis=1)
-                _dist = _node_scalar / (_node_scalar.sum(axis=1, keepdim=True) + 1e-10)
-                _dist = torch.clip(_dist, 1e-10, None)
-                scalar_entropy_hist = -torch.sum(_dist * torch.log(_dist), axis=1)
-                # else:
-                #     _fci = self.feature_category_indices or {}
-                #     for _sig in _AD_SIGNALS:
-                #         _fidx = _fci.get(_sig, [])
-                #         if _fidx:
-                #             _node_sig_loss = loss_values[:, :, _fidx].sum(
-                #                 axis=2
-                #             ) * node_mask.unsqueeze(
-                #                 0
-                #             )  # [T, N_registry]
-                #             _sig_mean = _node_sig_loss.sum(axis=1) / node_mask.sum()
-                #             _mean_t = _sig_mean.unsqueeze(1)
-                #             _sig_var = (
-                #                 ((_node_sig_loss - _mean_t) * node_mask.unsqueeze(0))
-                #                 ** 2
-                #             ).sum(dim=1) / node_mask.sum()
-                #             _sig_std = torch.sqrt(_sig_var)
-                #             _sig_dist = _node_sig_loss / (
-                #                 _node_sig_loss.sum(axis=1, keepdim=True) + 1e-10
-                #             )
-                #             _sig_dist = torch.clip(_sig_dist, 1e-10, None)
-                #             _sig_H = -torch.sum(
-                #                 _sig_dist * torch.log(_sig_dist), axis=1
-                #             )
-                #             sig_mean_hist[_sig] = _sig_mean.tolist()
-                #             sig_std_hist[_sig] = _sig_std.tolist()
-                #             sig_entropy_hist[_sig] = _sig_H.tolist()
-                #         else:
-                #             sig_mean_hist[_sig] = [0.0] * num_steps
-                #             sig_std_hist[_sig] = [0.0] * num_steps
-                #             sig_entropy_hist[_sig] = [0.0] * num_steps
+                # TODO: check the per_set_nll find the earliest anomaly (either by comparing to )
+                anomaly = find_anomalies(calibrated_nll_hist, thresh=0.95)
 
-                # --- Sequential alarm decision / RCA accumulation over time ---
-                # The rolling-window alarm state and cumulative RCA scores are
-                # inherently sequential, so they still step through time — but
-                # they now index into the histories computed in parallel above
-                # instead of re-running the model per step.
-                for start_idx in range(num_steps):
-                    current_step = start_idx + window_size
-                    scores = scores_all[start_idx]  # [N, F]
-                    _t = start_idx
-
-                    if _t < ad_window:
-                        # if _one_scalar:
-                        scalar_raw_flag_hist.append(0)
-                        scalar_final_flag_hist.append(0)
-                        # else:
-                        # for _sig in _AD_SIGNALS:
-                        #     sig_raw_flag_hist[_sig].append(0)
-                        #     sig_final_flag_hist[_sig].append(0)
-                        sample_anomaly_state.append(None)
-                        sample_pred_rc.append("init")
-                        continue
-
-                    # --- Evaluate signal(s) against rolling window ---
-                    _active_signals = 0
-                    # if _one_scalar:
-                    _H_prior = scalar_entropy_hist[_t - ad_window : _t]
-                    _H_cur = scalar_entropy_hist[_t]
-                    _H_max = torch.max(_H_prior)
-                    _flag_H = 0
-                    if ablation_config.use_entropy_trigger:
-                        _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
-                        if _d_H > entropy_drop_thresh:
-                            _flag_H = 1
-
-                    _L_prior = scalar_mean_hist[_t - ad_window : _t]
-                    _L_cur = scalar_mean_hist[_t]
-                    _L_min = torch.min(_L_prior)
-                    _flag_L = 0
-                    if ablation_config.use_mean_trigger:
-                        _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
-                        if _e_L > mean_elev_thresh:
-                            _flag_L = 1
-
-                    _S_prior = scalar_std_hist[_t - ad_window : _t]
-                    _S_cur = scalar_std_hist[_t]
-                    _S_min = torch.min(_S_prior)
-                    _flag_S = 0
-                    if ablation_config.use_std_trigger:
-                        _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
-                        if _e_S > std_elev_thresh:
-                            _flag_S = 1
-
-                    _raw = int(
-                        (_flag_H + _flag_L + _flag_S)
-                        >= ablation_config.per_signal_trigger_threshold
-                    )
-                    scalar_raw_flag_hist.append(_raw)
-                    scalar_final_flag_hist.append(_raw)
-                    _active_signals = _raw
-                    _vote_window = ablation_config.signal_vote_window
-                    is_alarm_raw = bool(any(scalar_final_flag_hist[-_vote_window:]))
-                    # else:
-                    #     for _sig in _AD_SIGNALS:
-                    #         if not ablation_config.enabled_signals.get(_sig, False):
-                    #             sig_raw_flag_hist[_sig].append(0)
-                    #             sig_final_flag_hist[_sig].append(0)
-                    #             continue
-
-                    #         _H_prior = sig_entropy_hist[_sig][_t - ad_window : _t]
-                    #         _H_cur = sig_entropy_hist[_sig][_t]
-                    #         _H_max = max(_H_prior)
-                    #         _flag_H = 0
-                    #         if ablation_config.use_entropy_trigger:
-                    #             _d_H = (_H_max - _H_cur) / (_H_max + 1e-10)
-                    #             if _d_H > entropy_drop_thresh:
-                    #                 _flag_H = 1
-
-                    #         _L_prior = sig_mean_hist[_sig][_t - ad_window : _t]
-                    #         _L_cur = sig_mean_hist[_sig][_t]
-                    #         _L_min = min(_L_prior)
-                    #         _flag_L = 0
-                    #         if ablation_config.use_mean_trigger:
-                    #             _e_L = (_L_cur - _L_min) / (_L_min + 1e-10)
-                    #             if _e_L > mean_elev_thresh:
-                    #                 _flag_L = 1
-
-                    #         _S_prior = sig_std_hist[_sig][_t - ad_window : _t]
-                    #         _S_cur = sig_std_hist[_sig][_t]
-                    #         _S_min = min(_S_prior)
-                    #         _flag_S = 0
-                    #         if ablation_config.use_std_trigger:
-                    #             _e_S = (_S_cur - _S_min) / (_S_min + 1e-10)
-                    #             if _e_S > std_elev_thresh:
-                    #                 _flag_S = 1
-
-                    #         if ablation_config.ad_mode == "percentile":
-                    #             _prior = sig_mean_hist[_sig][_t - ad_window : _t]
-                    #             _raw = int(_L_cur > np.percentile(_prior, percentile_q))
-                    #         else:
-                    #             _raw = int(
-                    #                 (_flag_H + _flag_L + _flag_S)
-                    #                 >= ablation_config.per_signal_trigger_threshold
-                    #             )
-                    #         sig_raw_flag_hist[_sig].append(_raw)
-                    #         sig_final_flag_hist[_sig].append(_raw)
-
-                    #         if _raw:
-                    #             _active_signals += 1
-
-                    #     _vote_window = ablation_config.signal_vote_window
-                    #     _active_signals_windowed = sum(
-                    #         any(sig_final_flag_hist[_sig][-_vote_window:])
-                    #         for _sig in _AD_SIGNALS
-                    #         if ablation_config.enabled_signals.get(_sig, False)
-                    #     )
-                    #     is_alarm_raw = (
-                    #         _active_signals_windowed
-                    #         >= ablation_config.signal_vote_threshold
-                    #     )
-
-                    if not has_alarmed:
-                        is_alarm_confirmed = is_alarm_raw
-                        if is_alarm_confirmed:
-                            has_alarmed = True
-                    else:
-                        is_alarm_confirmed = True
-
-                    sample_anomaly_state.append(is_alarm_confirmed)
-                    anomaly_scores.append(float(_active_signals))
-
-                    # RCA: Cumulative Score — only accumulate AFTER the first
-                    # confirmed anomaly alarm, optionally replaying rca_lookback
-                    # steps that happened just before the alarm.
-                    # When use_gt_anomaly is set, use ground-truth fault time to
-                    # trigger RCA instead of the predicted anomaly alarm.
-                    rca_trigger = (
-                        (current_step >= t_fault)
-                        if (use_gt_anomaly and t_fault is not None)
-                        else is_alarm_confirmed
-                    )
-                    if not rca_started:
-                        # Buffer every pre-alarm step so we can replay later
-                        pre_alarm_buffer.append((start_idx, scores))
-
-                        if rca_trigger:
-                            # First trigger: replay the look-back window, then this step
-                            rca_started = True
-                            running_cum_scores = np.zeros_like(scores)
-                            # Determine the index in the buffer from which to start
-                            alarm_buf_idx = (
-                                len(pre_alarm_buffer) - 1
-                            )  # index of current step
-                            lookback_buf_start = max(0, alarm_buf_idx - rca_lookback)
-                            for _, past_scores in pre_alarm_buffer[lookback_buf_start:]:
-                                running_cum_scores += past_scores
-                    else:
-                        running_cum_scores += scores
-
-                    # Predicted Root Causes (Sort Descending)
-                    # rc_indices are positions in self.node_registry (the stable global ordering)
-                    # If no alarm has fired yet, running_cum_scores is None — fall back to the
-                    # last step's raw scores so we still have a valid ranking.
-                    _cum = (
-                        running_cum_scores if running_cum_scores is not None else scores
-                    )
-
-                    # Per-node anomaly score: mean over features — used for per-step pred RC tracking
-                    anomaly_scores_max = _cum.mean(axis=1)  # [N]
-                    rc_indices = np.argsort(anomaly_scores_max)[::-1]
-
-                    node_names = (
-                        self.node_registry
-                    )  # stable list; index i == node_registry[i]
-
-                    # Record Predicted RC (Top 1) for visualisation/analysis
-                    if node_names and rc_indices[0] < len(node_names):
-                        pred_rc_name = node_names[rc_indices[0]]
-                    else:
-                        pred_rc_name = str(rc_indices[0])
-                    sample_pred_rc.append(pred_rc_name)
-
-                    # --- Per-timestep AD labelling ---
-                    ts_gt = (
-                        1 if (t_fault is not None and current_step >= t_fault) else 0
-                    )
-                    ts_pred = 1 if is_alarm_confirmed else 0
-                    y_det_true.append(ts_gt)
-                    y_det_pred.append(ts_pred)
-
-                    # Capture first alarm step regardless of t_fault (signed delay; abs taken when averaging)
-                    if is_alarm_confirmed and detection_time is None:
-                        detection_time = current_step
-
-                    if t_fault is not None and current_step >= t_fault:
-                        current_sample_fault_steps_gt += 1
-
-                        if is_alarm_confirmed:
-                            if not detected:
-                                detected = True
-
-                    # --- Per-step TP/FN/FP/TN for the table ---
-                    if ts_gt == 1:
-                        if ts_pred == 1:
-                            per_fault_stats[fault_type]["tp"] += 1
-                        else:
-                            per_fault_stats[fault_type]["fn"] += 1
-                    else:
-                        if ts_pred == 1:
-                            per_fault_stats[fault_type]["fp"] += 1
-                        else:
-                            per_fault_stats[fault_type]["tn"] += 1
+                # TODO: write rca function (pagerank using historical anomaly score)
+                N = len(self.node_registry)
+                adj = torch.ones(N, N) - torch.eye(N)
+                root_cause = find_root_cause(calibrated_nll_hist, 0.85, adj)
+                # TODO: take the output and report it
 
                 # End of Sequence Processing
-                avg_sample_loss = loss_values.mean()
-                per_fault_stats[fault_type]["sample_recon"].append(avg_sample_loss)
+                avg_sample_nll = per_step_nll.mean()
+                per_fault_stats[fault_type]["sample_nll"].append(avg_sample_nll)
 
                 # --- RCA: rank root causes via the configured method ---
                 _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
                 _rca_entropy = 0.0
                 _rca_sample_data = None
-                # ref_graph = (
-                #     seq[t_fault]
-                #     if t_fault is not None and t_fault < len(seq)
-                #     else seq[-1]
-                # )
-                # rc_list = [sample.root_cause]
+
                 root_cause = sample.root_cause
+
                 try:
                     processed_labels = seq_labels[window_size:]
                     _node_anomaly_scores = None
@@ -749,27 +573,8 @@ class RCAClient:
                         "feature_categories": self.feature_category_indices,
                         "node_info": node_info,
                         "feature_names": feature_names,
-                        # "signal_mean_history": {
-                        #     s: list(sig_mean_hist[s]) for s in _AD_SIGNALS
-                        # },
-                        # "signal_std_history": {
-                        #     s: list(sig_std_hist[s]) for s in _AD_SIGNALS
-                        # },
-                        # "signal_entropy_history": {
-                        #     s: list(sig_entropy_hist[s]) for s in _AD_SIGNALS
-                        # },
-                        # "signal_raw_flags": {
-                        #     s: list(sig_raw_flag_hist[s]) for s in _AD_SIGNALS
-                        # },
-                        # "signal_final_flags": {
-                        #     s: list(sig_final_flag_hist[s]) for s in _AD_SIGNALS
-                        # },
-                        "scalar_mean_history": (
-                            list(scalar_mean_hist) if _one_scalar else []
-                        ),
-                        "scalar_std_history": (
-                            list(scalar_std_hist) if _one_scalar else []
-                        ),
+                        "scalar_mean_history": (list(mean_hist) if _one_scalar else []),
+                        "scalar_std_history": (list(std_hist) if _one_scalar else []),
                         "scalar_entropy_history": (
                             list(scalar_entropy_hist) if _one_scalar else []
                         ),
@@ -829,14 +634,11 @@ class RCAClient:
 
                 # Per-sample TP/FN for the table (detection = at least one confirmed alarm in fault window)
                 if detected:
-                    # per_fault_stats[fault_type]['tp'] += 1  # DEPRECATED: now step-based
-                    if detection_time is not None and t_fault is not None:
-                        delay = (
-                            detection_time - t_fault
-                        )  # steps from fault injection to first alarm
-                        per_fault_stats[fault_type]["delays"].append(delay)
+                    delay = (
+                        detection_time - t_fault
+                    )  # steps from fault injection to first alarm
+                    per_fault_stats[fault_type]["delays"].append(delay)
                 else:
-                    # per_fault_stats[fault_type]['fn'] += 1  # DEPRECATED: now step-based
                     per_fault_stats[fault_type]["delays"].append(len(seq))
 
                 # Store Detailed Resutls
@@ -859,7 +661,7 @@ class RCAClient:
                         current_sample_fault_steps_gt,
                         det_status,
                         d_val,
-                        f"{avg_sample_loss:.4f}",
+                        f"{avg_sample_nll:.4f}",
                         f"{_rca_ac1:.2f}",
                         f"{_rca_ac3:.2f}",
                         f"{_rca_ac5:.2f}",
@@ -867,249 +669,44 @@ class RCAClient:
                 )
 
         # --- Reporting ---
-        avg_rec_val = np.mean(recon_losses_norm) if recon_losses_norm else 0.0
-
-        # ----- AD Metrics: per-timestep precision / recall / F1 -----
-        if y_det_true and any(v > 0 for v in y_det_true):
-            ad_prec, ad_rec, ad_f1, _ = precision_recall_fscore_support(
-                y_det_true, y_det_pred, average="binary", zero_division=0
-            )
-        else:
-            ad_prec = ad_rec = ad_f1 = 0.0
-
-        # RCA Global (average of per-sample scores from the active RCA method)
-        all_ac1, all_ac3, all_ac5 = [], [], []
-        fault_avg5_list = []
-        for f_type, stats in per_fault_stats.items():
-            if f_type != "Normal" and stats["rca_ac1"]:
-                all_ac1.extend(stats["rca_ac1"])
-                all_ac3.extend(stats["rca_ac3"])
-                all_ac5.extend(stats["rca_ac5"])
-                fault_avg5_list.append(
-                    np.mean(
-                        [
-                            np.mean(stats["rca_ac1"]),
-                            np.mean(stats["rca_ac3"]),
-                            np.mean(stats["rca_ac5"]),
-                        ]
-                    )
-                )
-
-        rca_glob_1 = np.mean(all_ac1) if all_ac1 else 0.0
-        rca_glob_3 = np.mean(all_ac3) if all_ac3 else 0.0
-        rca_glob_5 = np.mean(all_ac5) if all_ac5 else 0.0
-        rca_avg = np.mean([rca_glob_1, rca_glob_3, rca_glob_5])
-        rca_macro_avg = np.mean(fault_avg5_list) if fault_avg5_list else 0.0
-
-        all_delays = []
-        for f_type, stats in per_fault_stats.items():
-            if f_type != "Normal":
-                all_delays.extend(stats["delays"])
-        avg_delay_steps = (
-            float(np.mean([abs(d) for d in all_delays])) if all_delays else 0.0
+        (
+            avg_rec_val,
+            ad_f1,
+            ad_prec,
+            ad_rec,
+            avg_delay_steps,
+            rca_glob_1,
+            rca_glob_3,
+            rca_glob_5,
+            rca_avg,
+            rca_macro_avg,
+        ) = generate_global_statistics(
+            normal_nll, y_det_true, y_det_pred, per_fault_stats
         )
-
         # --- Table Generation ---
-        fault_rows = []
-        normal_rows = []
 
         # Get stored training stats if available
         train_stats = getattr(
             self, "latest_train_metrics", {"counts": {}, "losses": {}}
         )
-
-        for f_type, stats in per_fault_stats.items():
-            # Get Training Stats for this Fault Type
-            tr_count = train_stats["counts"].get(f_type, 0)
-            tr_loss_val = train_stats["losses"].get(f_type, 0.0)
-            tr_loss_str = f"{tr_loss_val:.4f}" if tr_count > 0 else "-"
-
-            if f_type == "Normal":
-                _tp = stats["tp"]
-                _fn = stats["fn"]
-                _fp = stats["fp"]
-                _tn = stats["tn"]
-                _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
-                _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d**0.5) if _mcc_d > 0 else 0.0
-                avg_l = np.mean(stats["sample_recon"]) if stats["sample_recon"] else 0.0
-                normal_rows.append(
-                    [
-                        f_type,
-                        tr_count,
-                        tr_loss_str,
-                        stats["count"],
-                        _tp,
-                        _fn,
-                        _fp,
-                        _tn,
-                        f"{_mcc:.3f}",
-                        f"{avg_l:.4f}",
-                    ]
-                )
-            else:
-                _tp = stats["tp"]
-                _fn = stats["fn"]
-                _fp = stats["fp"]
-                _tn = stats["tn"]
-                _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
-                _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d**0.5) if _mcc_d > 0 else 0.0
-                avg_d = (
-                    np.mean([abs(d) for d in stats["delays"]])
-                    if stats["delays"]
-                    else 0.0
-                )
-                avg_l = np.mean(stats["sample_recon"]) if stats["sample_recon"] else 0.0
-
-                ac1 = np.mean(stats["rca_ac1"]) if stats["rca_ac1"] else 0.0
-                ac3 = np.mean(stats["rca_ac3"]) if stats["rca_ac3"] else 0.0
-                ac5 = np.mean(stats["rca_ac5"]) if stats["rca_ac5"] else 0.0
-                avg_at_5 = np.mean([ac1, ac3, ac5])
-                rca_entropy = (
-                    np.mean(stats["rca_entropy"]) if stats["rca_entropy"] else 0.0
-                )
-
-                fault_rows.append(
-                    [
-                        f_type,
-                        tr_count,
-                        tr_loss_str,
-                        stats["count"],
-                        _tp,
-                        _fn,
-                        _fp,
-                        _tn,
-                        f"{_mcc:.3f}",
-                        f"{avg_d:.2f}",
-                        f"{avg_l:.4f}",
-                        f"{ac1:.2f}",
-                        f"{ac3:.2f}",
-                        f"{ac5:.2f}",
-                        f"{avg_at_5:.2f}",
-                        f"{rca_entropy:.4f}",
-                    ]
-                )
-
+        normal_rows, fault_rows = generate_report_table(per_fault_stats, train_stats)
         # --- Writing to File ---
         if log_file:
-            with open(log_file, "a") as f:
-                f.write(f"\n[{self.name} - {loader_name.upper()}] Evaluation Results\n")
-                if "detailed_rows" in locals() and detailed_rows:
-                    t_det = PrettyTable()
-                    t_det.field_names = [
-                        "ID",
-                        "Fault",
-                        "Run",
-                        "Root Cause",
-                        "Len",
-                        "F-Steps",
-                        "Status",
-                        "Delay",
-                        "Recon",
-                        "AC@1",
-                        "AC@3",
-                        "AC@5",
-                    ]
-                    for r in detailed_rows:
-                        t_det.add_row(r)
-                    f.write(f"\n[Detailed Sample Results]\n{t_det}\n")
-
-                if fault_rows:
-                    t = PrettyTable()
-                    t.field_names = [
-                        "Fault Type",
-                        "Train #",
-                        "Train Loss",
-                        "Samples",
-                        "TP",
-                        "FN",
-                        "FP",
-                        "TN",
-                        "MCC",
-                        "Avg Delay",
-                        "Recon Loss",
-                        "AC@1",
-                        "AC@3",
-                        "AC@5",
-                        "Avg@5",
-                        "RCA Entropy",
-                    ]
-                    for r in fault_rows:
-                        t.add_row(r)
-                    f.write(f"\n[Validation Results - Faults]\n{t}\n")
-
-                if normal_rows:
-                    t2 = PrettyTable()
-                    t2.field_names = [
-                        "Type",
-                        "Train #",
-                        "Train Loss",
-                        "Samples",
-                        "TP",
-                        "FN",
-                        "FP",
-                        "TN",
-                        "MCC",
-                        "Recon Loss",
-                    ]
-                    for r in normal_rows:
-                        t2.add_row(r)
-                    f.write(f"\n[Validation Results - Normal]\n{t2}\n")
+            write_log(
+                self.name, log_file, loader_name, detailed_rows, fault_rows, normal_rows
+            )
 
         # --- Writing to CSV ---
         if csv_file:
             # Append detailed per-fault rows to the csv if provided
-            colnames = [
-                "Client",
-                "Phase",
-                "Fault Type",
-                "Train #",
-                "Train Loss",
-                "Samples",
-                "TP",
-                "FN",
-                "FP",
-                "TN",
-                "MCC",
-                "Avg Delay",
-                "Recon Loss",
-                "AC@1",
-                "AC@3",
-                "AC@5",
-                "Avg@5",
-                "RCA Entropy",
-            ]
-            all_eval_rows = []
-            for r in fault_rows:
-                all_eval_rows.append([self.name, loader_name] + r)
-            for r in normal_rows:
-                # Normal rows have fewer columns, pad the metric columns not defined for normal samples.
-                all_eval_rows.append(
-                    [self.name, loader_name]
-                    + r
-                    + ["N/A"] * (len(colnames) - 2 - len(r))
-                )
-
-            if all_eval_rows:
-                df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
-                df_eval.to_csv(
-                    csv_file, mode="a", header=not os.path.exists(csv_file), index=False
-                )
+            write_csv_file(self.name, csv_file, loader_name, fault_rows, normal_rows)
 
         if node_loss_sequences:
-            import pickle
-
-            fname = os.path.join(
-                save_dir, f"node_loss_map_{self.name}_{loader_name}.pkl"
-            )
-            try:
-                with open(fname, "wb") as f:
-                    pickle.dump(node_loss_sequences, f)
-            except Exception as e:
-                print(f"Failed to save node loss sequences: {e}")
+            save_node_loss_map(self.name, loader_name, save_dir, node_loss_sequences)
 
         per_node_val_recon = {
             name: float(np.mean(losses)) if losses else float("inf")
-            for name, losses in node_recon_losses_norm.items()
+            for name, losses in node_nll_norm.items()
         }
 
         return {
@@ -1120,8 +717,6 @@ class RCAClient:
             "avg_delay_steps": avg_delay_steps,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
             "rca_macro_avg5": rca_macro_avg,
-            "gs_rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
-            "gs_rca_macro_avg5": rca_macro_avg,
             "per_node_val_recon": per_node_val_recon,
         }
 
@@ -1141,3 +736,479 @@ class RCAClient:
         for name, sd in aggregated_weights.items():
             if name in self.node_models:
                 self.node_models[name].load_state_dict(sd)
+
+
+def write_log(name, log_file, loader_name, detailed_rows, fault_rows, normal_rows):
+    with open(log_file, "a") as f:
+        f.write(f"\n[{name} - {loader_name.upper()}] Evaluation Results\n")
+        if detailed_rows:
+            t_det = PrettyTable()
+            t_det.field_names = [
+                "ID",
+                "Fault",
+                "Run",
+                "Root Cause",
+                "Len",
+                "F-Steps",
+                "Status",
+                "Delay",
+                "Recon",
+                "AC@1",
+                "AC@3",
+                "AC@5",
+            ]
+            for r in detailed_rows:
+                t_det.add_row(r)
+            f.write(f"\n[Detailed Sample Results]\n{t_det}\n")
+
+        if fault_rows:
+            t = PrettyTable()
+            t.field_names = [
+                "Fault Type",
+                "Train #",
+                "Train Loss",
+                "Samples",
+                "TP",
+                "FN",
+                "FP",
+                "TN",
+                "MCC",
+                "Avg Delay",
+                "Recon Loss",
+                "AC@1",
+                "AC@3",
+                "AC@5",
+                "Avg@5",
+                "RCA Entropy",
+            ]
+            for r in fault_rows:
+                t.add_row(r)
+            f.write(f"\n[Validation Results - Faults]\n{t}\n")
+
+        if normal_rows:
+            t2 = PrettyTable()
+            t2.field_names = [
+                "Type",
+                "Train #",
+                "Train Loss",
+                "Samples",
+                "TP",
+                "FN",
+                "FP",
+                "TN",
+                "MCC",
+                "Recon Loss",
+            ]
+            for r in normal_rows:
+                t2.add_row(r)
+            f.write(f"\n[Validation Results - Normal]\n{t2}\n")
+
+
+def write_csv_file(name, csv_file, loader_name, fault_rows, normal_rows):
+    colnames = [
+        "Client",
+        "Phase",
+        "Fault Type",
+        "Train #",
+        "Train Loss",
+        "Samples",
+        "TP",
+        "FN",
+        "FP",
+        "TN",
+        "MCC",
+        "Avg Delay",
+        "Recon Loss",
+        "AC@1",
+        "AC@3",
+        "AC@5",
+        "Avg@5",
+        "RCA Entropy",
+    ]
+    all_eval_rows = []
+    for r in fault_rows:
+        all_eval_rows.append([name, loader_name] + r)
+    for r in normal_rows:
+        # Normal rows have fewer columns, pad the metric columns not defined for normal samples.
+        all_eval_rows.append(
+            [name, loader_name] + r + ["N/A"] * (len(colnames) - 2 - len(r))
+        )
+
+    if all_eval_rows:
+        df_eval = pd.DataFrame(all_eval_rows, columns=colnames)
+        df_eval.to_csv(
+            csv_file, mode="a", header=not os.path.exists(csv_file), index=False
+        )
+
+
+def save_node_loss_map(name, loader_name, save_dir, node_loss_sequences):
+    import pickle
+
+    fname = os.path.join(save_dir, f"node_loss_map_{name}_{loader_name}.pkl")
+    try:
+        with open(fname, "wb") as f:
+            pickle.dump(node_loss_sequences, f)
+    except Exception as e:
+        print(f"Failed to save node loss sequences: {e}")
+
+
+def generate_report_table(per_fault_stats, train_stats):
+    fault_rows = []
+    normal_rows = []
+    for f_type, stats in per_fault_stats.items():
+        # Get Training Stats for this Fault Type
+        tr_count = train_stats["counts"].get(f_type, 0)
+        tr_loss_val = train_stats["losses"].get(f_type, 0.0)
+        tr_loss_str = f"{tr_loss_val:.4f}" if tr_count > 0 else "-"
+
+        if f_type == "Normal":
+            _tp = stats["tp"]
+            _fn = stats["fn"]
+            _fp = stats["fp"]
+            _tn = stats["tn"]
+            _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
+            _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d**0.5) if _mcc_d > 0 else 0.0
+            avg_l = np.mean(stats["sample_nll"]) if stats["sample_nll"] else 0.0
+            normal_rows.append(
+                [
+                    f_type,
+                    tr_count,
+                    tr_loss_str,
+                    stats["count"],
+                    _tp,
+                    _fn,
+                    _fp,
+                    _tn,
+                    f"{_mcc:.3f}",
+                    f"{avg_l:.4f}",
+                ]
+            )
+        else:
+            _tp = stats["tp"]
+            _fn = stats["fn"]
+            _fp = stats["fp"]
+            _tn = stats["tn"]
+            _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
+            _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d**0.5) if _mcc_d > 0 else 0.0
+            avg_d = (
+                np.mean([abs(d) for d in stats["delays"]]) if stats["delays"] else 0.0
+            )
+            avg_l = np.mean(stats["sample_nll"]) if stats["sample_nll"] else 0.0
+
+            ac1 = np.mean(stats["rca_ac1"]) if stats["rca_ac1"] else 0.0
+            ac3 = np.mean(stats["rca_ac3"]) if stats["rca_ac3"] else 0.0
+            ac5 = np.mean(stats["rca_ac5"]) if stats["rca_ac5"] else 0.0
+            avg_at_5 = np.mean([ac1, ac3, ac5])
+            rca_entropy = np.mean(stats["rca_entropy"]) if stats["rca_entropy"] else 0.0
+
+            fault_rows.append(
+                [
+                    f_type,
+                    tr_count,
+                    tr_loss_str,
+                    stats["count"],
+                    _tp,
+                    _fn,
+                    _fp,
+                    _tn,
+                    f"{_mcc:.3f}",
+                    f"{avg_d:.2f}",
+                    f"{avg_l:.4f}",
+                    f"{ac1:.2f}",
+                    f"{ac3:.2f}",
+                    f"{ac5:.2f}",
+                    f"{avg_at_5:.2f}",
+                    f"{rca_entropy:.4f}",
+                ]
+            )
+    return normal_rows, fault_rows
+
+
+def generate_global_statistics(
+    recon_losses_norm, y_det_true, y_det_pred, per_fault_stats
+):
+    avg_rec_val = np.mean(recon_losses_norm) if recon_losses_norm else 0.0
+
+    # ----- AD Metrics: per-timestep precision / recall / F1 -----
+    if y_det_true and any(v > 0 for v in y_det_true):
+        ad_prec, ad_rec, ad_f1, _ = precision_recall_fscore_support(
+            y_det_true, y_det_pred, average="binary", zero_division=0
+        )
+    else:
+        ad_prec = ad_rec = ad_f1 = 0.0
+
+    # RCA Global (average of per-sample scores from the active RCA method)
+    all_ac1, all_ac3, all_ac5 = [], [], []
+    fault_avg5_list = []
+    for f_type, stats in per_fault_stats.items():
+        if f_type != "Normal" and stats["rca_ac1"]:
+            all_ac1.extend(stats["rca_ac1"])
+            all_ac3.extend(stats["rca_ac3"])
+            all_ac5.extend(stats["rca_ac5"])
+            fault_avg5_list.append(
+                np.mean(
+                    [
+                        np.mean(stats["rca_ac1"]),
+                        np.mean(stats["rca_ac3"]),
+                        np.mean(stats["rca_ac5"]),
+                    ]
+                )
+            )
+
+    rca_glob_1 = np.mean(all_ac1) if all_ac1 else 0.0
+    rca_glob_3 = np.mean(all_ac3) if all_ac3 else 0.0
+    rca_glob_5 = np.mean(all_ac5) if all_ac5 else 0.0
+    rca_avg = np.mean([rca_glob_1, rca_glob_3, rca_glob_5])
+    rca_macro_avg = np.mean(fault_avg5_list) if fault_avg5_list else 0.0
+
+    all_delays = []
+    for f_type, stats in per_fault_stats.items():
+        if f_type != "Normal":
+            all_delays.extend(stats["delays"])
+    avg_delay_steps = (
+        float(np.mean([abs(d) for d in all_delays])) if all_delays else 0.0
+    )
+    return (
+        avg_rec_val,
+        ad_f1,
+        ad_prec,
+        ad_rec,
+        avg_delay_steps,
+        rca_glob_1,
+        rca_glob_3,
+        rca_glob_5,
+        rca_avg,
+        rca_macro_avg,
+    )
+
+
+def rolling_median(x, window=5):
+    """
+    x: [T, N]
+    returns: [T, N]
+    """
+    pad = window // 2
+
+    # [T, N] -> [T + 2*pad, N]
+    x_padded = F.pad(x.T.unsqueeze(0), (pad, pad), mode="replicate").squeeze(0).T
+
+    # Create rolling windows
+    # [T, N] -> [T, N, window]
+    windows = x_padded.unfold(dimension=0, size=window, step=1)
+
+    # Median over temporal window
+    return windows.median(dim=-1).values
+
+
+import torch
+import torch.nn.functional as F
+
+
+def rolling_mean(x, window=5):
+    """
+    x: [T, N]
+    returns: [T, N]
+    """
+    # [T, N] -> [1, N, T]
+    x = x.T.unsqueeze(0)
+
+    # Replicate padding so output has the same length
+    pad = window // 2
+    x = F.pad(x, (pad, pad), mode="replicate")
+
+    # Average over time
+    x = F.avg_pool1d(x, kernel_size=window, stride=1)
+
+    # [1, N, T] -> [T, N]
+    return x.squeeze(0).T
+
+
+def ema(x, alpha=0.2):
+    """
+    x: [T, N]
+    """
+    result = torch.empty_like(x)
+    result[0] = x[0]
+
+    for t in range(1, x.shape[0]):
+        result[t] = alpha * x[t] + (1 - alpha) * result[t - 1]
+
+    return result
+
+
+def calibrate_values(per_step_nll, calibration_set):
+    """ "
+    per_step_nll is the set of nll values for all nodes and time steps
+    calibartion set is a [C,N] C is the set of nll values for normal calibration set, N is number of nodes
+
+
+    """
+    per_step_nll = rolling_mean(per_step_nll, window=50)
+    sorted_calibration, _ = torch.sort(calibration_set, dim=0)
+    ranks = torch.stack(
+        [
+            torch.searchsorted(sorted_calibration[:, node], per_step_nll[:, node])
+            for node in range(per_step_nll.shape[1])
+        ]
+    )
+    C = calibration_set.shape[0]
+    calibrated_values = ranks.float().T / C
+
+    return calibrated_values
+
+
+def find_anomalies(calibrated_nll_hist, thresh):
+    """
+    finds the anomalies based on the calibrated anomaly probability trajectory of all nodes, first anomaly is the anomaly onset
+    calibrated_nll_hist [T,N], set of calibrated values of nlls
+    thresh: float, threshold for triggering anomaly
+
+
+    returns: list of anomaly onsets, along with their corresponding node
+    """
+    T, N = calibrated_nll_hist.shape
+
+    # Boolean anomaly matrix
+    # [T, N]
+    is_anomaly = calibrated_nll_hist >= thresh
+
+    anomaly_onsets = []
+
+    for node in range(N):
+
+        # Find time steps at which this node is anomalous
+        anomaly_times = torch.where(is_anomaly[:, node])[0]
+
+        if len(anomaly_times) == 0:
+            continue
+
+        # First anomalous time step = anomaly onset
+        onset = anomaly_times[0].item()
+
+        anomaly_onsets.append((onset, node))
+
+    # Sort by onset time
+    anomaly_onsets.sort(key=lambda x: x[0])
+
+    return anomaly_onsets
+
+
+def find_root_cause(calibrated_nll_hist, alpha, graph):
+    """
+    calibrated_nll_hist [T,N], set of calibrated values of nlls
+    alpha: float, pagerank dump factor
+    graph: [N,N] matrix, adjacency matrix of dependancy graph, if not available assume fully connected
+
+
+    returns: sorted list of nodes based on theri probability of root cause along with the value
+
+    """
+    T, N = calibrated_nll_hist.shape
+
+    # ---------------------------------------------------------
+    # Build graph
+    # ---------------------------------------------------------
+
+    if graph is None:
+        graph = torch.ones(
+            N,
+            N,
+            dtype=calibrated_nll_hist.dtype,
+            device=calibrated_nll_hist.device,
+        )
+
+        # No self-links
+        graph.fill_diagonal_(0)
+
+    else:
+        if graph.shape != (N, N):
+            raise ValueError(f"graph must have shape [{N}, {N}], " f"got {graph.shape}")
+
+        graph = graph.to(
+            device=calibrated_nll_hist.device,
+            dtype=calibrated_nll_hist.dtype,
+        )
+
+    # ---------------------------------------------------------
+    # Construct transition matrix
+    # ---------------------------------------------------------
+
+    row_sum = graph.sum(dim=1, keepdim=True)
+
+    transition = torch.where(
+        row_sum > 0,
+        graph / row_sum,
+        torch.ones_like(graph) / N,
+    )
+
+    # ---------------------------------------------------------
+    # Historical PageRank
+    # ---------------------------------------------------------
+
+    historical_pagerank = torch.zeros_like(calibrated_nll_hist)
+
+    for t in range(T):
+
+        # Anomaly scores at this particular time step
+        scores = calibrated_nll_hist[t]
+
+        # -----------------------------------------------------
+        # Personalization vector
+        # -----------------------------------------------------
+        #
+        # Convert anomaly scores into a probability distribution.
+        #
+        score_sum = scores.sum()
+
+        if score_sum > 0:
+            personalization = scores / score_sum
+        else:
+            personalization = torch.ones_like(scores) / N
+
+        # -----------------------------------------------------
+        # Initialize PageRank
+        # -----------------------------------------------------
+
+        pagerank = personalization.clone()
+
+        # -----------------------------------------------------
+        # Power iteration
+        # -----------------------------------------------------
+
+        for _ in range(100):
+
+            new_pagerank = (
+                alpha * transition.T @ pagerank + (1 - alpha) * personalization
+            )
+
+            if torch.max(torch.abs(new_pagerank - pagerank)) < 1e-8:
+                pagerank = new_pagerank
+                break
+
+            pagerank = new_pagerank
+
+        # Store historical PageRank
+        historical_pagerank[t] = pagerank / pagerank.sum()
+
+    # ---------------------------------------------------------
+    # Aggregate historical PageRank
+    # ---------------------------------------------------------
+    #
+    # Average PageRank over time gives the overall root-cause
+    # ranking across the entire observation period.
+    #
+
+    historical_score = historical_pagerank.mean(dim=0)
+
+    # Sort nodes by historical PageRank
+    probabilities, nodes = torch.sort(
+        historical_score,
+        descending=True,
+    )
+
+    root_causes = [
+        (node.item(), probability.item())
+        for node, probability in zip(nodes, probabilities)
+    ]
+
+    return root_causes, historical_pagerank

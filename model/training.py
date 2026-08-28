@@ -113,17 +113,23 @@ def run_env(
                 loaded_node_weights = {}
                 for pt_file in sorted(_load_weights_dir.glob("*.pt")):
                     node_name = pt_file.stem
-                    loaded_node_weights[node_name] = torch.load(pt_file, map_location=args.device)
+                    loaded_node_weights[node_name] = torch.load(
+                        pt_file, map_location=args.device
+                    )
                 for client in clients:
                     client.set_public_weights(loaded_node_weights)
-                print(f"Successfully loaded per-node weights ({len(loaded_node_weights)} nodes).")
+                print(
+                    f"Successfully loaded per-node weights ({len(loaded_node_weights)} nodes)."
+                )
             else:
                 # Legacy single-file format
                 path = Path(args.load_weights) / f"best_weights_{dataset}.pt"
                 saved_weights = torch.load(path, map_location=args.device)
                 if "aggregated_node_weights" in saved_weights:
                     for client in clients:
-                        client.set_public_weights(saved_weights["aggregated_node_weights"])
+                        client.set_public_weights(
+                            saved_weights["aggregated_node_weights"]
+                        )
                 else:
                     for client in clients:
                         if client.id in saved_weights:
@@ -162,7 +168,9 @@ def run_env(
         if not args.load_weights:
             for client in selected_clients:
                 # Train
-                client.local_train(local_epoch)
+                client.train(local_epoch)
+                # Calibrate
+                client.calibrate()
 
         # -------------------------------
         # 3. Server Aggregation
@@ -237,7 +245,9 @@ def run_env(
                     save_dir=out_dir,
                     use_gt_anomaly=getattr(args, "rca_use_gt_anomaly", False),
                 )
-                _round_node_recon[client.name] = eval_results.get("per_node_val_recon", {})
+                _round_node_recon[client.name] = eval_results.get(
+                    "per_node_val_recon", {}
+                )
 
                 if getattr(args, "eval_train", False):
                     train_eval_results = client.evaluate(
@@ -276,7 +286,9 @@ def run_env(
                 metrics["val_gs_macro_avg_5"].append(eval_results["gs_rca_macro_avg5"])
 
                 metrics["train_eval_rec_loss"].append(
-                    train_eval_results["val_rec_loss"] if train_eval_results else train_loss
+                    train_eval_results["val_rec_loss"]
+                    if train_eval_results
+                    else train_loss
                 )
                 metrics["train_ad_f1_score"].append(
                     train_eval_results["ad_f1_score"] if train_eval_results else 0.0
@@ -300,7 +312,9 @@ def run_env(
                     train_eval_results["gs_rca_acc"][3] if train_eval_results else 0.0
                 )
                 metrics["train_gs_macro_avg_5"].append(
-                    train_eval_results["gs_rca_macro_avg5"] if train_eval_results else 0.0
+                    train_eval_results["gs_rca_macro_avg5"]
+                    if train_eval_results
+                    else 0.0
                 )
 
                 _freq_s = _freq_to_seconds(args.input_freq)
@@ -312,9 +326,7 @@ def run_env(
                 )
                 if train_eval_results is not None:
                     _trn_delay_s = train_eval_results["avg_delay_steps"] * _freq_s
-                    _client_log += (
-                        f"\n    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f})"
-                    )
+                    _client_log += f"\n    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_acc'][3]:.2f} (Macro {train_eval_results['rca_macro_avg5']:.2f})"
                 print(_client_log)
 
             total_samples = sum(metrics["sizes"])
@@ -454,7 +466,11 @@ def run_env(
                         best_node_recon[_node_name] = _avg_recon
                         # Retrieve current state_dict for this node
                         _sd = None
-                        if args.enable_fl and hasattr(server, "aggregated_node_weights") and _node_name in server.aggregated_node_weights:
+                        if (
+                            args.enable_fl
+                            and hasattr(server, "aggregated_node_weights")
+                            and _node_name in server.aggregated_node_weights
+                        ):
                             _sd = server.aggregated_node_weights[_node_name]
                         else:
                             for _c in clients:
@@ -462,7 +478,9 @@ def run_env(
                                     _sd = _c.node_models[_node_name].state_dict()
                                     break
                         if _sd is not None:
-                            _best_node_weights[_node_name] = {p: t.cpu().clone() for p, t in _sd.items()}
+                            _best_node_weights[_node_name] = {
+                                p: t.cpu().clone() for p, t in _sd.items()
+                            }
                             _improved_nodes.append(f"{_node_name}({_avg_recon:.4f})")
                             if getattr(args, "save_weights", False) and _weights_dir:
                                 os.makedirs(_weights_dir, exist_ok=True)
@@ -473,8 +491,14 @@ def run_env(
                 if _improved_nodes:
                     _summary = ", ".join(_improved_nodes[:5])
                     _ellipsis = "..." if len(_improved_nodes) > 5 else ""
-                    print(f"  Best weights updated for {len(_improved_nodes)} node(s): {_summary}{_ellipsis}"
-                          + (f" → {_weights_dir}/" if getattr(args, "save_weights", False) and _weights_dir else ""))
+                    print(
+                        f"  Best weights updated for {len(_improved_nodes)} node(s): {_summary}{_ellipsis}"
+                        + (
+                            f" → {_weights_dir}/"
+                            if getattr(args, "save_weights", False) and _weights_dir
+                            else ""
+                        )
+                    )
 
     # -----------------------------------------------------------
     # Post-Training: Test Evaluation (only when --test is set)
@@ -485,7 +509,9 @@ def run_env(
     # Restore best weights before testing — always from the in-memory snapshot
     # so that parallel SLURM jobs cannot interfere via a shared checkpoint file.
     if _best_node_weights and not getattr(args, "load_weights", ""):
-        print(f"\nRestoring best per-node weights from memory for test evaluation ({len(_best_node_weights)} nodes)...")
+        print(
+            f"\nRestoring best per-node weights from memory for test evaluation ({len(_best_node_weights)} nodes)..."
+        )
         try:
             for client in clients:
                 client.set_public_weights(_best_node_weights)

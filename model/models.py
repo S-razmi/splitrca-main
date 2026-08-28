@@ -341,7 +341,8 @@ class NodeProbLSTMModel(nn.Module):
         # a lower-triangular Cholesky matrix L.
         num_cov_params = input_dim * (input_dim + 1) // 2
 
-        self.cov_head = nn.Linear(hidden_dim, num_cov_params)
+        # self.cov_head = nn.Linear(hidden_dim, num_cov_params)
+        self.var_head = nn.Linear(hidden_dim, input_dim)
 
     def forward(self, x):
         output, _ = self.lstm(x)
@@ -350,33 +351,42 @@ class NodeProbLSTMModel(nn.Module):
 
         mu = self.mean_head(h)
 
-        cov_params = self.cov_head(h)
+        # cov_params = self.cov_head(h)
+        var = self.var_head(h)
 
-        d = self.input_dim
+        log_var = self.var_head(h)
+
+        # constrain variance
+        log_var = torch.clamp(log_var, -5.0, 3.0)
+
+        var = torch.exp(log_var)
+
+        cov = torch.diag_embed(var)
+        # d = self.input_dim
 
         # Generate indices of lower triangular matrix
-        row, col = torch.tril_indices(d, d, device=x.device)
+        # row, col = torch.tril_indices(d, d, device=x.device)
 
         # Create the lower-triangular matrix using scatter
-        L = torch.zeros(x.size(0), d * d, device=x.device, dtype=x.dtype)
+        # L = torch.zeros(x.size(0), d * d, device=x.device, dtype=x.dtype)
 
-        flat_idx = row * d + col
+        # flat_idx = row * d + col
 
-        L = L.scatter(1, flat_idx.unsqueeze(0).expand(x.size(0), -1), cov_params)
+        # L = L.scatter(1, flat_idx.unsqueeze(0).expand(x.size(0), -1), cov_params)
 
-        L = L.reshape(x.size(0), d, d)
+        # L = L.reshape(x.size(0), d, d)
 
         # Get diagonal mask
-        diag_mask = torch.eye(d, device=x.device, dtype=torch.bool)
+        # diag_mask = torch.eye(d, device=x.device, dtype=torch.bool)
 
         # Replace diagonal without inplace modification
-        diagonal = torch.diagonal(L, dim1=-2, dim2=-1)
+        # diagonal = torch.diagonal(L, dim1=-2, dim2=-1)
+        # eps = 1e-3
+        # positive_diagonal = F.softplus(diagonal) + eps
+        #
+        # L = torch.where(diag_mask, torch.diag_embed(positive_diagonal), L)
 
-        positive_diagonal = F.softplus(diagonal) + 1e-6
-
-        L = torch.where(diag_mask, torch.diag_embed(positive_diagonal), L)
-
-        return mu, L
+        return mu, cov
 
 
 class NodeTransformerModel(nn.Module):
