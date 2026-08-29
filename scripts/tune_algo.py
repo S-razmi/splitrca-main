@@ -1,5 +1,5 @@
 """
-tune_algo.py – Tune signal-detection / windowing parameters for FedRCA.
+tune_algo.py – Tune signal-detection / windowing parameters for splitrca.
 
 The following parameters are searched:
     window_size, normalization_window_size,
@@ -8,7 +8,7 @@ The following parameters are searched:
 
 ML model parameters (model, hidden, lr, etc.) are treated as *fixed*.
 They are loaded from the JSON file produced by tune_ml.py
-(--ml_params_file, default: outputs/fedrca_tune_ml/best_ml_params.json).
+(--ml_params_file, default: outputs/splitrca_tune_ml/best_ml_params.json).
 If that file does not exist, the built-in DEFAULT_ML_PARAMS are used.
 
 Output
@@ -23,11 +23,11 @@ python tune_algo.py --n_trials 50 --data_group RE2-SS
 
 # Override the ML-params source
 python tune_algo.py --n_trials 50 --data_group RE2-OB \\
-    --ml_params_file outputs/fedrca_tune_ml_OB/best_ml_params.json
+    --ml_params_file outputs/splitrca_tune_ml_OB/best_ml_params.json
 
 # Resume / parallel
 python tune_algo.py --n_trials 100 --data_group RE2-TT \\
-    --storage sqlite:///tune_algo.db --study_name fedrca_tune_algo --n_jobs 4
+    --storage sqlite:///tune_algo.db --study_name splitrca_tune_algo --n_jobs 4
 """
 
 import argparse
@@ -78,14 +78,14 @@ DEFAULT_ML_PARAMS: dict = {
 def _infer_ml_params_file(data_group: list[str] | str, outbase: str) -> str | None:
     """Derive a default ML-params path from the dataset name.
 
-    RE2-OB  →  <outbase>/fedrca_tune_ml_OB/best_ml_params.json  (dataset-specific)
-               <outbase>/fedrca_tune_ml/best_ml_params.json      (fallback)
+    RE2-OB  →  <outbase>/splitrca_tune_ml_OB/best_ml_params.json  (dataset-specific)
+               <outbase>/splitrca_tune_ml/best_ml_params.json      (fallback)
     """
     key = data_group[0] if isinstance(data_group, list) else data_group
     suffix = key.split("-")[-1]
     for candidate in [
-        os.path.join(outbase, f"fedrca_tune_ml_{suffix}", "best_ml_params.json"),
-        os.path.join(outbase, "fedrca_tune_ml", "best_ml_params.json"),
+        os.path.join(outbase, f"splitrca_tune_ml_{suffix}", "best_ml_params.json"),
+        os.path.join(outbase, "splitrca_tune_ml", "best_ml_params.json"),
     ]:
         if Path(candidate).exists():
             return candidate
@@ -320,13 +320,13 @@ def objective(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Optuna algo-parameter tuning for FedRCA (ML params fixed from file)"
+        description="Optuna algo-parameter tuning for splitrca (ML params fixed from file)"
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
     parser.add_argument("--n_trials", type=int, default=50)
     parser.add_argument("--n_jobs", type=int, default=1)
-    parser.add_argument("--study_name", type=str, default="fedrca_tune_algo")
+    parser.add_argument("--study_name", type=str, default="splitrca_tune_algo")
     parser.add_argument("--storage", type=str, default=None)
     parser.add_argument("--timeout", type=float, default=None)
 
@@ -337,7 +337,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Path to best_ml_params.json produced by tune_ml.py. "
-            "Searched automatically under <outbase>/fedrca_tune_ml*/. "
+            "Searched automatically under <outbase>/splitrca_tune_ml*/. "
             "Falls back to DEFAULT_ML_PARAMS when not found."
         ),
     )
@@ -434,7 +434,9 @@ if __name__ == "__main__":
     print(f"Pareto-optimal algo trials ({len(pareto)} total):")
     for t in pareto:
         abs_delay, rca5 = t.values
-        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} | RCA Avg@5={rca5:.4f}")
+        print(
+            f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} | RCA Avg@5={rca5:.4f}"
+        )
         for k, v in t.params.items():
             print(f"      {k:35s} = {v}")
     print("=" * 70)
@@ -446,9 +448,7 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write(
-            "Objectives : minimize |avg_delay_steps|, maximize rca_macro_avg5\n\n"
-        )
+        f.write("Objectives : minimize |avg_delay_steps|, maximize rca_macro_avg5\n\n")
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             abs_delay, rca5 = t.values

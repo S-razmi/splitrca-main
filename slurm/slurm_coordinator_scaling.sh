@@ -5,7 +5,7 @@
 # Embarrassingly parallel: each task runs one (algorithm, N, repeat) triple.
 #
 # Layout:
-#   ALGORITHMS = [fedrca, baro, pagerank]          (3)
+#   ALGORITHMS = [splitrca, baro, pagerank]          (3)
 #   N_VALUES   = [68, 136, 272, 544, 1088, 2176]   (6)
 #   REPEATS    = 0 .. N_REPEATS-1                  (default 10)
 #   Total tasks = 3 × 6 × N_REPEATS = 180  (for N_REPEATS=10)
@@ -58,8 +58,8 @@ conda activate ml
 
 if [[ -f coordinator_scaling_experiment.py ]]; then
     REPO_DIR="$PWD"
-elif [[ -d "$HOME/fedrca" ]]; then
-    REPO_DIR="$HOME/fedrca"
+elif [[ -d "$HOME/splitrca" ]]; then
+    REPO_DIR="$HOME/splitrca"
 else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
@@ -67,7 +67,7 @@ cd "$REPO_DIR"
 mkdir -p slurm_logs outputs/coordinator_scaling
 
 # ── Experiment grid ────────────────────────────────────────────────────────
-ALGORITHMS=("fedrca" "baro" "pagerank" "pc_pagerank")
+ALGORITHMS=("splitrca" "baro" "pagerank" "pc_pagerank")
 N_VALUES=(68 136 272 544 1088 2176)
 N_REPEATS=10     # repeats per (algorithm, N) pair
 N_ALGS=${#ALGORITHMS[@]}    # 4

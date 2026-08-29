@@ -45,7 +45,7 @@ def run_env(
     dataset=None,
 ):
     """
-    Federated learning loop for FedRCA.
+    Federated learning loop for splitrca.
     Aggregates:
       1. Shared Weights (Public Encoder + Decoder)
       2. Fault Prototypes (Codebook)
@@ -96,7 +96,7 @@ def run_env(
                 f.write(f"  {k}: {v}\n")
             f.write("=" * 70 + "\n\n")
         f.write(
-            f"--- {ds_tag}FedRCA Training — Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch} ---\n\n"
+            f"--- {ds_tag}splitrca Training — Rounds: {COMMUNICATION_ROUNDS}, Epochs: {local_epoch} ---\n\n"
         )
 
     # Initial Sync: Send initialized global weights to all clients

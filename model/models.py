@@ -456,7 +456,7 @@ class NodeDummyModel(nn.Module):
         return node_seq[-1].detach()
 
 
-class GlobalFedRCA(nn.Module):
+class Globalsplitrca(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
         self.pub_gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
@@ -469,7 +469,7 @@ class GlobalFedRCA(nn.Module):
         # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
 
-class GlobalTCNFedRCA(nn.Module):
+class GlobalTCNsplitrca(nn.Module):
     """
     Server-side global model shell for the TCN variant.
 
@@ -517,7 +517,7 @@ class GlobalTCNFedRCA(nn.Module):
         )
 
 
-class GlobalGRUFedRCA(nn.Module):
+class GlobalGRUsplitrca(nn.Module):
     """
     Server-side global model shell for the GRU variant.
     Mirrors the public layers of ``NodeGRUModel``.
@@ -549,7 +549,7 @@ class GlobalGRUFedRCA(nn.Module):
         )
 
 
-class GlobalProbLSTMFedRCA(nn.Module):
+class GlobalProbLSTMsplitrca(nn.Module):
     """
     Server-side global model shell for the XLSTM variant.
     Mirrors the public layers of ``NodeXLSTMModel``.
@@ -575,7 +575,7 @@ class GlobalProbLSTMFedRCA(nn.Module):
         )
 
 
-class GlobalXLSTMFedRCA(nn.Module):
+class GlobalXLSTMsplitrca(nn.Module):
     """
     Server-side global model shell for the XLSTM variant.
     Mirrors the public layers of ``NodeXLSTMModel``.
@@ -607,7 +607,7 @@ class GlobalXLSTMFedRCA(nn.Module):
         )
 
 
-class GlobalTransformerFedRCA(nn.Module):
+class GlobalTransformersplitrca(nn.Module):
     """
     Server-side global model shell for the Transformer variant.
     Mirrors the public layers of ``NodeTransformerModel``.
@@ -645,7 +645,7 @@ class GlobalTransformerFedRCA(nn.Module):
         )
 
 
-class LocalFedRCA(nn.Module):
+class Localsplitrca(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
 

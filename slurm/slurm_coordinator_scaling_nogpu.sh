@@ -5,7 +5,7 @@
 # Embarrassingly parallel: each task runs one (algorithm, N, repeat) triple.
 #
 # Layout:
-#   ALGORITHMS = [fedrca, baro, pagerank]          (3)
+#   ALGORITHMS = [splitrca, baro, pagerank]          (3)
 #   N_VALUES   = [68, 136, 272, 544, 1088, 2176]   (6)
 #   REPEATS    = 0 .. N_REPEATS-1                  (default 10)
 #   Total tasks = 3 × 6 × N_REPEATS = 180  (for N_REPEATS=10)
@@ -20,7 +20,7 @@
 #   sbatch --dependency=afterok:<JOBID> slurm_coordinator_scaling.sh --aggregate
 # ============================================================================
 #SBATCH --partition=IFIall
-#SBATCH --job-name=fedrca_scaling
+#SBATCH --job-name=splitrca_scaling
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --array=0-119
@@ -56,8 +56,8 @@ conda activate ml
 
 if [[ -f coordinator_scaling_experiment.py ]]; then
     REPO_DIR="$PWD"
-elif [[ -d "$HOME/fedrca" ]]; then
-    REPO_DIR="$HOME/fedrca"
+elif [[ -d "$HOME/splitrca" ]]; then
+    REPO_DIR="$HOME/splitrca"
 else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi

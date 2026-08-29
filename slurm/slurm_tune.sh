@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --partition=IFIgpu
-#SBATCH --job-name=fedrca_tune
+#SBATCH --job-name=splitrca_tune
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
@@ -24,8 +24,8 @@ echo "Using Python: $(which python)"
 
 if [[ -f main.py && -f tune.py ]]; then
     REPO_DIR="$PWD"
-elif [[ -d "$HOME/fedrca" ]]; then
-    REPO_DIR="$HOME/fedrca"
+elif [[ -d "$HOME/splitrca" ]]; then
+    REPO_DIR="$HOME/splitrca"
 else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
@@ -36,7 +36,7 @@ mkdir -p slurm_logs
 DATASETS=("RE2-OB" "RE2-SS" "RE2-TT")
 
 DATASET="${DATASETS[$SLURM_ARRAY_TASK_ID]}"
-STUDY_NAME="fedrca_tune_${DATASET}_$(date +%Y%m%d_%H%M%S)"
+STUDY_NAME="splitrca_tune_${DATASET}_$(date +%Y%m%d_%H%M%S)"
 DB_PATH="outputs/${STUDY_NAME}/${STUDY_NAME}.db"
 
 mkdir -p "outputs/${STUDY_NAME}"

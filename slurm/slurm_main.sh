@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --partition=IFIgpu
-#SBATCH --job-name=fedrca_main
+#SBATCH --job-name=splitrca_main
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
@@ -23,8 +23,8 @@ echo "Using Python: $(which python)"
 
 if [[ -f main.py && -f slurm_dataset_config.sh ]]; then
     REPO_DIR="$PWD"
-elif [[ -d "$HOME/fedrca" ]]; then
-    REPO_DIR="$HOME/fedrca"
+elif [[ -d "$HOME/splitrca" ]]; then
+    REPO_DIR="$HOME/splitrca"
 else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi

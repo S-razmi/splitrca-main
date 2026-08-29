@@ -1,18 +1,18 @@
 """
-tune.py – Hyperparameter search for FedRCA using Optuna (RandomSampler).
+tune.py – Hyperparameter search for splitrca using Optuna (RandomSampler).
 
 Usage examples
 --------------
 # 30 random trials, RE2-TT dataset, maximise val AD-F1
-python tune.py --n_trials 30 --data_group RE2-TT --study_name fedrca_tune
+python tune.py --n_trials 30 --data_group RE2-TT --study_name splitrca_tune
 
 # resume a previous study stored in SQLite
 python tune.py --n_trials 50 --data_group RE2-TT \\
-               --storage sqlite:///tune_results.db --study_name fedrca_tune
+               --storage sqlite:///tune_results.db --study_name splitrca_tune
 
 # parallel workers (each process loads the same SQLite study)
 python tune.py --n_jobs 4 --n_trials 50 --data_group RE2-TT \\
-               --storage sqlite:///tune_results.db --study_name fedrca_tune
+               --storage sqlite:///tune_results.db --study_name splitrca_tune
 """
 
 import argparse
@@ -27,7 +27,7 @@ import torch
 import optuna
 from optuna.samplers import RandomSampler
 
-# ── FedRCA internals ────────────────────────────────────────────────────────
+# ── splitrca internals ────────────────────────────────────────────────────────
 from model.setup import prepare_datasets, setup_devices
 from utils.h5_io import load_sequence_h5
 
@@ -334,7 +334,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Optuna random-search hyperparameter tuning for FedRCA"
+        description="Optuna random-search hyperparameter tuning for splitrca"
     )
 
     # ── Optuna settings ───────────────────────────────────────────────────
@@ -350,7 +350,7 @@ def parse_args():
     parser.add_argument(
         "--study_name",
         type=str,
-        default="fedrca_tune",
+        default="splitrca_tune",
         help="Name of the Optuna study.",
     )
     parser.add_argument(
@@ -489,9 +489,7 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write(
-            f"Objectives : minimize avg_delay_steps, maximize rca_macro_avg5\n\n"
-        )
+        f.write(f"Objectives : minimize avg_delay_steps, maximize rca_macro_avg5\n\n")
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             avg_delay, rca5 = t.values

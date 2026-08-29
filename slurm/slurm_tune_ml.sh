@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --partition=IFIgpu
-#SBATCH --job-name=fedrca_tune_ml
+#SBATCH --job-name=splitrca_tune_ml
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
@@ -23,8 +23,8 @@ echo "Using Python: $(which python)"
 
 if [[ -f main.py && -f tune_ml.py ]]; then
     REPO_DIR="$PWD"
-elif [[ -d "$HOME/fedrca" ]]; then
-    REPO_DIR="$HOME/fedrca"
+elif [[ -d "$HOME/splitrca" ]]; then
+    REPO_DIR="$HOME/splitrca"
 else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
@@ -36,9 +36,9 @@ DATASETS=("RE2-OB" "RE2-SS" "RE2-TT")
 
 DATASET="${DATASETS[$SLURM_ARRAY_TASK_ID]}"
 SUFFIX="${DATASET##*-}"                          # OB, SS, or TT
-STUDY_NAME="fedrca_tune_ml_${SUFFIX}"
+STUDY_NAME="splitrca_tune_ml_${SUFFIX}"
 DB_PATH="outputs/${STUDY_NAME}/${STUDY_NAME}.db"
-ALGO_PARAMS_FILE="outputs/fedrca_tune_${DATASET}/best_hyperparams.txt"
+ALGO_PARAMS_FILE="outputs/splitrca_tune_${DATASET}/best_hyperparams.txt"
 
 mkdir -p "outputs/${STUDY_NAME}"
 

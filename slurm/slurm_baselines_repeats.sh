@@ -22,8 +22,8 @@ echo "Using Python: $(which python)"
 # ── Resolve repo root ─────────────────────────────────────────────────────────
 if [[ -f RCAEval/run_baselines.py ]]; then
     REPO_DIR="$PWD"
-elif [[ -d "$HOME/fedrca" ]]; then
-    REPO_DIR="$HOME/fedrca"
+elif [[ -d "$HOME/splitrca" ]]; then
+    REPO_DIR="$HOME/splitrca"
 else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi

@@ -9,16 +9,16 @@ from model.models import (
     NodeLocalModel,
     NodeDummyModel,
     NodeTCNModel,
-    GlobalFedRCA,
-    GlobalTCNFedRCA,
+    Globalsplitrca,
+    GlobalTCNsplitrca,
     NodeGRUModel,
-    GlobalGRUFedRCA,
+    GlobalGRUsplitrca,
     NodeXLSTMModel,
     NodeProbLSTMModel,
-    GlobalXLSTMFedRCA,
-    GlobalProbLSTMFedRCA,
+    GlobalXLSTMsplitrca,
+    GlobalProbLSTMsplitrca,
     NodeTransformerModel,
-    GlobalTransformerFedRCA,
+    GlobalTransformersplitrca,
 )
 from model.server import Server
 from model.client import RCAClient
@@ -219,7 +219,7 @@ def setup_devices(splited_data, args):
             node_feat_count = (
                 len(feat_indices) if feat_indices is not None else num_node_features
             )
-            if args.model in ("fedrca", "per_node_local"):
+            if args.model in ("splitrca", "per_node_local"):
                 m = NodeLocalModel(node_feat_count, args.hidden)
             elif args.model in ("dummy", "per_node_dummy"):
                 m = NodeDummyModel(node_feat_count, args.hidden)
@@ -282,7 +282,7 @@ def setup_devices(splited_data, args):
 
     # Server holds a global model shell (used only when enable_fl=True)
     if args.model == "tcn":
-        smodel = GlobalTCNFedRCA(
+        smodel = GlobalTCNsplitrca(
             num_node_features,
             hidden_dim=args.hidden,
             num_levels=args.tcn_levels,
@@ -290,28 +290,28 @@ def setup_devices(splited_data, args):
             dropout=args.tcn_dropout,
         )
     elif args.model == "gru":
-        smodel = GlobalGRUFedRCA(
+        smodel = GlobalGRUsplitrca(
             num_node_features,
             hidden_dim=args.hidden,
             num_layers=args.gru_layers,
             dropout=args.gru_dropout,
         )
     elif args.model == "xlstm":
-        smodel = GlobalXLSTMFedRCA(
+        smodel = GlobalXLSTMsplitrca(
             num_node_features,
             hidden_dim=args.hidden,
             num_layers=args.xlstm_layers,
             dropout=args.xlstm_dropout,
         )
     elif args.model == "problstm":
-        smodel = GlobalProbLSTMFedRCA(
+        smodel = GlobalProbLSTMsplitrca(
             num_node_features,
             hidden_dim=args.hidden,
             num_layers=args.xlstm_layers,
             dropout=args.xlstm_dropout,
         )
     elif args.model == "transformer":
-        smodel = GlobalTransformerFedRCA(
+        smodel = GlobalTransformersplitrca(
             num_node_features,
             hidden_dim=args.hidden,
             num_layers=args.transformer_layers,
@@ -319,6 +319,6 @@ def setup_devices(splited_data, args):
             dropout=args.transformer_dropout,
         )
     else:
-        smodel = GlobalFedRCA(num_node_features, args.hidden)
+        smodel = Globalsplitrca(num_node_features, args.hidden)
     server = Server(smodel, args.device)
     return clients, server, idx_clients

@@ -1,5 +1,5 @@
 """
-tune_ml.py – Tune ML model parameters for FedRCA using Optuna (RandomSampler).
+tune_ml.py – Tune ML model parameters for splitrca using Optuna (RandomSampler).
 
 Only architecture / optimisation parameters are searched:
     model, hidden, lr, local_epoch, and model-specific hyper-parameters.
@@ -24,11 +24,11 @@ python tune_ml.py --n_trials 30 --data_group RE2-SS
 
 # Explicit algo-params source
 python tune_ml.py --n_trials 30 --data_group RE2-OB \\
-    --algo_params_file outputs/fedrca_tune_RE2-OB/best_hyperparams.txt
+    --algo_params_file outputs/splitrca_tune_RE2-OB/best_hyperparams.txt
 
 # Resume / parallel
 python tune_ml.py --n_trials 50 --data_group RE2-TT \\
-    --storage sqlite:///tune_ml.db --study_name fedrca_tune_ml --n_jobs 4
+    --storage sqlite:///tune_ml.db --study_name splitrca_tune_ml --n_jobs 4
 """
 
 import argparse
@@ -68,13 +68,13 @@ _ALGO_PARAMS = {
 def _infer_algo_params_file(data_group: list[str] | str, outbase: str) -> str | None:
     """Derive a default algo-params path from the dataset name.
 
-    RE2-OB  →  <outbase>/fedrca_tune_RE2-OB/best_hyperparams.txt
-    RE2-SS  →  <outbase>/fedrca_tune_RE2-SS/best_hyperparams.txt
-    RE2-TT  →  <outbase>/fedrca_tune_RE2-TT/best_hyperparams.txt
+    RE2-OB  →  <outbase>/splitrca_tune_RE2-OB/best_hyperparams.txt
+    RE2-SS  →  <outbase>/splitrca_tune_RE2-SS/best_hyperparams.txt
+    RE2-TT  →  <outbase>/splitrca_tune_RE2-TT/best_hyperparams.txt
     """
     key = data_group[0] if isinstance(data_group, list) else data_group
     # suffix = key.split("-")[-1]          # e.g. "OB", "SS", "TT"
-    candidate = os.path.join(outbase, f"fedrca_tune_{key}", "best_hyperparams.txt")
+    candidate = os.path.join(outbase, f"splitrca_tune_{key}", "best_hyperparams.txt")
     return candidate if Path(candidate).exists() else None
 
 
@@ -353,13 +353,13 @@ def objective(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Optuna ML-parameter tuning for FedRCA (algo params fixed from file)"
+        description="Optuna ML-parameter tuning for splitrca (algo params fixed from file)"
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
     parser.add_argument("--n_trials", type=int, default=50)
     parser.add_argument("--n_jobs", type=int, default=1)
-    parser.add_argument("--study_name", type=str, default="fedrca_tune_ml")
+    parser.add_argument("--study_name", type=str, default="splitrca_tune_ml")
     parser.add_argument("--storage", type=str, default=None)
     parser.add_argument("--timeout", type=float, default=None)
 
@@ -370,8 +370,8 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Path to best_hyperparams.txt produced by tune_algo.py. "
-            "Defaults to outputs/fedrca_tune_{DATASET_NAME}/best_hyperparams.txt "
-            "(e.g. outputs/fedrca_tune_RE2-OB/best_hyperparams.txt)."
+            "Defaults to outputs/splitrca_tune_{DATASET_NAME}/best_hyperparams.txt "
+            "(e.g. outputs/splitrca_tune_RE2-OB/best_hyperparams.txt)."
         ),
     )
 

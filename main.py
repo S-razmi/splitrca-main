@@ -35,7 +35,7 @@ def discover_dataset_dir(preprocessed_data_dir: Path):
     return all_dirs
 
 
-def process_fedrca(args, parent_dir=None, split_seed=None):
+def process_splitrca(args, parent_dir=None, split_seed=None):
     ablation_config = AblationConfig.from_args(args)
     preprocessed_root = Path(args.processed_dir)
     all_dirs = discover_dataset_dir(preprocessed_root)
@@ -122,8 +122,6 @@ _TEST_COLS = [
     "test_ad_rec",
     "test_avg5",
     "test_macro_avg5",
-    "test_gs_avg5",
-    "test_gs_macro_avg5",
     "runtime_sec",
     "memory_mb",
     "communication_cost_bytes",
@@ -184,8 +182,6 @@ _TEST_VALUES_RE = re.compile(
     r"(?:Avg_Delay=(?P<avg_delay>[0-9.eE+\-]+)steps\s+\([^)]*\)\s+)?"
     r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s+"
     r"RCA_MacroAvg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s+"
-    r"GS_Avg5=(?P<gs_avg5>[0-9.eE+\-]+)\s+"
-    r"GS_MacroAvg5=(?P<gs_macro_avg5>[0-9.eE+\-]+)"
 )
 
 
@@ -228,8 +224,6 @@ def _parse_training_log_txt(log_path):
                         "ad_rec": float(g["ad_rec"]),
                         "rca_avg5": float(g["rca_avg5"]),
                         "rca_macro_avg5": float(g["rca_macro_avg5"]),
-                        "gs_avg5": float(g["gs_avg5"]),
-                        "gs_macro_avg5": float(g["gs_macro_avg5"]),
                     }
                     if g.get("avg_delay") is not None:
                         row_dict["avg_delay"] = float(g["avg_delay"])
@@ -254,20 +248,6 @@ _EVAL_DETAIL_NUMERIC = [
     "AC@5",
     "Avg@5",
     "RCA Entropy",
-]
-
-_TEST_SUMMARY_NUMERIC = [
-    "test_rec_loss",
-    "test_ad_f1",
-    "test_ad_prec",
-    "test_ad_rec",
-    "test_avg5",
-    "test_macro_avg5",
-    "test_gs_avg5",
-    "test_gs_macro_avg5",
-    "runtime_sec",
-    "memory_mb",
-    "communication_cost_bytes",
 ]
 
 
@@ -380,8 +360,6 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "avg_delay",
         "rca_avg5",
         "rca_macro_avg5",
-        "gs_avg5",
-        "gs_macro_avg5",
     ]
 
     all_train, all_test = [], []
@@ -504,8 +482,6 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f"{delay_str}  "
                     f"RCA_Avg5={avg['rca_avg5']:.4f}  "
                     f"RCA_MacroAvg5={avg['rca_macro_avg5']:.4f}  "
-                    f"GS_Avg5={avg['gs_avg5']:.4f}  "
-                    f"GS_MacroAvg5={avg['gs_macro_avg5']:.4f}\n"
                 )
 
             for ds in datasets:
@@ -522,8 +498,8 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
     print(f"  Averaged report → {report_file}")
 
 
-def repeat_fedrca(args):
-    """Run process_fedrca num_repeats times with different seeds, then average results."""
+def repeat_splitrca(args):
+    """Run process_splitrca num_repeats times with different seeds, then average results."""
     num_repeats = args.num_repeats
     base_seed = args.seed
     ablation_config = AblationConfig.from_args(args)
@@ -553,7 +529,7 @@ def repeat_fedrca(args):
         print(f"  REPEAT {i + 1}/{num_repeats}{seed_str}")
         print(f"{'#'*70}")
 
-        out_dir = process_fedrca(args, parent_dir=repeats_root, split_seed=base_seed)
+        out_dir = process_splitrca(args, parent_dir=repeats_root, split_seed=base_seed)
         if out_dir is not None:
             repeat_dirs.append(out_dir)
 
@@ -572,7 +548,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model",
-        choices=["dummy", "fedrca", "tcn", "gru", "xlstm", "xlstm", "transformer"],
+        choices=["dummy", "splitrca", "tcn", "gru", "xlstm", "xlstm", "transformer"],
         default="problstm",
         help="Which model to use",
     )
@@ -864,4 +840,4 @@ if __name__ == "__main__":
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
-    repeat_fedrca(args)
+    repeat_splitrca(args)

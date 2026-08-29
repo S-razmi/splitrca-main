@@ -1,4 +1,4 @@
-# Per-dataset hyperparameters from outputs/fedrca_tune_{OB,SS,TT}/best_hyperparams.txt.
+# Per-dataset hyperparameters from outputs/splitrca_tune_{OB,SS,TT}/best_hyperparams.txt.
 # Sourced by Slurm experiment scripts.
 # Selected trial: highest GS Avg@5 on the Pareto front per dataset.
 #   RE2-OB: Trial #142  (Delay=8.81, GS Avg@5=1.0000)
