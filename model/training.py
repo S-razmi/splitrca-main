@@ -205,8 +205,6 @@ def run_env(
                 "val_avg_delay": [],
                 "val_avg_5": [],
                 "val_macro_avg_5": [],
-                "val_gs_avg_5": [],
-                "val_gs_macro_avg_5": [],
                 "train_eval_rec_loss": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
@@ -214,8 +212,6 @@ def run_env(
                 "train_avg_delay": [],
                 "train_avg_5": [],
                 "train_macro_avg_5": [],
-                "train_gs_avg_5": [],
-                "train_gs_macro_avg_5": [],
             }
 
             all_round_fingerprints = (
@@ -246,7 +242,7 @@ def run_env(
                     use_gt_anomaly=getattr(args, "rca_use_gt_anomaly", False),
                 )
                 _round_node_recon[client.name] = eval_results.get(
-                    "per_node_val_recon", {}
+                    "per_node_val_loss", {}
                 )
 
                 if getattr(args, "eval_train", False):
@@ -282,8 +278,6 @@ def run_env(
                 metrics["val_avg_delay"].append(eval_results["avg_delay_steps"])
                 metrics["val_avg_5"].append(eval_results["rca_acc"][3])
                 metrics["val_macro_avg_5"].append(eval_results["rca_macro_avg5"])
-                metrics["val_gs_avg_5"].append(eval_results["gs_rca_acc"][3])
-                metrics["val_gs_macro_avg_5"].append(eval_results["gs_rca_macro_avg5"])
 
                 metrics["train_eval_rec_loss"].append(
                     train_eval_results["val_rec_loss"]
@@ -307,14 +301,6 @@ def run_env(
                 )
                 metrics["train_macro_avg_5"].append(
                     train_eval_results["rca_macro_avg5"] if train_eval_results else 0.0
-                )
-                metrics["train_gs_avg_5"].append(
-                    train_eval_results["gs_rca_acc"][3] if train_eval_results else 0.0
-                )
-                metrics["train_gs_macro_avg_5"].append(
-                    train_eval_results["gs_rca_macro_avg5"]
-                    if train_eval_results
-                    else 0.0
                 )
 
                 _freq_s = _freq_to_seconds(args.input_freq)
@@ -348,8 +334,6 @@ def run_env(
             w_val_avg_delay = weighted_avg("val_avg_delay")
             w_val_avg_5 = weighted_avg("val_avg_5")
             w_val_macro_avg_5 = weighted_avg("val_macro_avg_5")
-            w_val_gs_avg_5 = weighted_avg("val_gs_avg_5")
-            w_val_gs_macro_avg_5 = weighted_avg("val_gs_macro_avg_5")
 
             w_train_eval_rec_loss = weighted_avg("train_eval_rec_loss")
             w_train_ad_f1 = weighted_avg("train_ad_f1_score")
@@ -358,8 +342,6 @@ def run_env(
             w_train_avg_delay = weighted_avg("train_avg_delay")
             w_train_avg_5 = weighted_avg("train_avg_5")
             w_train_macro_avg_5 = weighted_avg("train_macro_avg_5")
-            w_train_gs_avg_5 = weighted_avg("train_gs_avg_5")
-            w_train_gs_macro_avg_5 = weighted_avg("train_gs_macro_avg_5")
 
             _eval_train_enabled = getattr(args, "eval_train", False)
             print("-" * 75)
@@ -533,8 +515,6 @@ def run_env(
         "test_avg_delay": [],
         "test_avg_5": [],
         "test_macro_avg_5": [],
-        "test_gs_avg_5": [],
-        "test_gs_macro_avg_5": [],
     }
 
     for client in clients:
@@ -560,8 +540,6 @@ def run_env(
         test_metrics["test_avg_delay"].append(test_results["avg_delay_steps"])
         test_metrics["test_avg_5"].append(test_results["rca_acc"][3])
         test_metrics["test_macro_avg_5"].append(test_results["rca_macro_avg5"])
-        test_metrics["test_gs_avg_5"].append(test_results["gs_rca_acc"][3])
-        test_metrics["test_gs_macro_avg_5"].append(test_results["gs_rca_macro_avg5"])
 
         _freq_s = _freq_to_seconds(args.input_freq)
         _tst_delay_s = test_results["avg_delay_steps"] * _freq_s
@@ -592,8 +570,6 @@ def run_env(
     w_test_avg_delay = weighted_avg_test("test_avg_delay")
     w_test_avg_5 = weighted_avg_test("test_avg_5")
     w_test_macro_avg_5 = weighted_avg_test("test_macro_avg_5")
-    w_test_gs_avg_5 = weighted_avg_test("test_gs_avg_5")
-    w_test_gs_macro_avg_5 = weighted_avg_test("test_gs_macro_avg_5")
 
     print("-" * 75)
     print(f"TEST Summary | Total Samples: {total_test_samples}")
@@ -614,9 +590,7 @@ def run_env(
         f"AD_Rec={w_test_ad_rec:.4f}  "
         f"Avg_Delay={w_test_avg_delay:.2f}steps ({w_test_avg_delay * _freq_s:.0f}s)  "
         f"RCA_Avg5={w_test_avg_5:.4f}  "
-        f"RCA_MacroAvg5={w_test_macro_avg_5:.4f}  "
-        f"GS_Avg5={w_test_gs_avg_5:.4f}  "
-        f"GS_MacroAvg5={w_test_gs_macro_avg_5:.4f}\n"
+        f"RCA_MacroAvg5={w_test_macro_avg_5:.4f}\n"
         f"{'='*70}\n"
     )
     with open(log_file, "a") as f:
@@ -632,8 +606,6 @@ def run_env(
             "test_ad_rec": [w_test_ad_rec],
             "test_avg5": [w_test_avg_5],
             "test_macro_avg5": [w_test_macro_avg_5],
-            "test_gs_avg5": [w_test_gs_avg_5],
-            "test_gs_macro_avg5": [w_test_gs_macro_avg_5],
             "runtime_sec": [time.perf_counter() - run_start],
             "memory_mb": [resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0],
             "communication_cost_bytes": [

@@ -301,14 +301,14 @@ def objective(
             )
             avg_delay = eval_res["avg_delay_steps"]
             abs_delay = abs(avg_delay)
-            gs_avg5 = eval_res["gs_rca_macro_avg5"]
+            rca_avg5 = eval_res["rca_macro_avg5"]
 
             print(
                 f"\n[Trial {trial.number}] "
-                f"|Delay|={abs_delay:.2f} | GS Avg@5={gs_avg5:.4f} | "
+                f"|Delay|={abs_delay:.2f} | RCA Avg@5={rca_avg5:.4f} | "
                 f"Algo params: { {k: v for k, v in algo_hp.items()} }"
             )
-            return abs_delay, gs_avg5
+            return abs_delay, rca_avg5
         except Exception as exc:
             print(f"[Trial {trial.number}] Evaluation failed: {exc}")
 
@@ -433,8 +433,8 @@ if __name__ == "__main__":
     print("\n" + "=" * 70)
     print(f"Pareto-optimal algo trials ({len(pareto)} total):")
     for t in pareto:
-        abs_delay, gs5 = t.values
-        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} | GS Avg@5={gs5:.4f}")
+        abs_delay, rca5 = t.values
+        print(f"  Trial #{t.number:3d} | |Delay|={abs_delay:.2f} | RCA Avg@5={rca5:.4f}")
         for k, v in t.params.items():
             print(f"      {k:35s} = {v}")
     print("=" * 70)
@@ -447,13 +447,13 @@ if __name__ == "__main__":
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
         f.write(
-            "Objectives : minimize |avg_delay_steps|, maximize gs_rca_macro_avg5\n\n"
+            "Objectives : minimize |avg_delay_steps|, maximize rca_macro_avg5\n\n"
         )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
-            abs_delay, gs5 = t.values
+            abs_delay, rca5 = t.values
             f.write(
-                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+                f"Trial #{t.number} | |Delay|={abs_delay:.2f} steps | RCA Avg@5={rca5:.4f}\n"
             )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")

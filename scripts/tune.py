@@ -205,8 +205,8 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
 
 def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float, float]:
     """
-    Multi-objective: minimise avg detection delay, maximise GS RCA Macro-Avg@5.
-    Returns (avg_delay_steps, gs_macro_avg5).
+    Multi-objective: minimise avg detection delay, maximise RCA Macro-Avg@5.
+    Returns (avg_delay_steps, rca_macro_avg5).
     """
     hp = suggest_hyperparams(trial, cli_args.max_window_sum)
     args = build_args(hp, cli_args)
@@ -305,7 +305,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
             )
             ad_f1 = eval_res["ad_f1_score"]
             ad_avg_delay = eval_res["avg_delay_steps"]
-            gs_avg5 = eval_res["gs_rca_macro_avg5"]
+            rca_avg5 = eval_res["rca_macro_avg5"]
 
             window_sum = (
                 hp["window_size"] + hp["normalization_window_size"] + hp["ad_window"]
@@ -317,10 +317,10 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
                 f"window_sum = {window_sum} | "
                 f"AD F1 = {ad_f1:.4f} | "
                 f"AD AVG Delay per steps = {ad_avg_delay:.4f} | "
-                f"GS Macro-Avg@5 = {gs_avg5:.4f} | "
+                f"RCA Macro-Avg@5 = {rca_avg5:.4f} | "
                 f"Params: { {k: v for k, v in hp.items()} }"
             )
-            return ad_avg_delay, gs_avg5
+            return ad_avg_delay, rca_avg5
         except Exception as exc:
             print(
                 f"[Trial {trial.number}] Evaluation failed for client {client.id}: {exc}"
@@ -456,7 +456,7 @@ if __name__ == "__main__":
         directions=[
             "minimize",
             "maximize",
-        ],  # minimize avg_delay_steps, maximize GS Avg@5
+        ],  # minimize avg_delay_steps, maximize RCA Avg@5
         sampler=sampler,
         storage=cli_args.storage,
         load_if_exists=True,
@@ -475,9 +475,9 @@ if __name__ == "__main__":
     print("\n" + "=" * 70)
     print(f"Pareto-optimal trials ({len(pareto)} total):")
     for t in pareto:
-        avg_delay, gs5 = t.values
+        avg_delay, rca5 = t.values
         print(
-            f"  Trial #{t.number:3d} | Avg Delay={avg_delay:.2f} steps | GS Avg@5={gs5:.4f}"
+            f"  Trial #{t.number:3d} | Avg Delay={avg_delay:.2f} steps | RCA Avg@5={rca5:.4f}"
         )
         for k, v in t.params.items():
             print(f"      {k:35s} = {v}")
@@ -490,13 +490,13 @@ if __name__ == "__main__":
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
         f.write(
-            f"Objectives : minimize avg_delay_steps, maximize gs_rca_macro_avg5\n\n"
+            f"Objectives : minimize avg_delay_steps, maximize rca_macro_avg5\n\n"
         )
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
-            avg_delay, gs5 = t.values
+            avg_delay, rca5 = t.values
             f.write(
-                f"Trial #{t.number} | Avg Delay={avg_delay:.2f} steps | GS Avg@5={gs5:.4f}\n"
+                f"Trial #{t.number} | Avg Delay={avg_delay:.2f} steps | RCA Avg@5={rca5:.4f}\n"
             )
             for k, v in t.params.items():
                 f.write(f"  {k} = {v}\n")

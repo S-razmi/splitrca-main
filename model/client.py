@@ -10,113 +10,6 @@ from prettytable import PrettyTable
 
 from model.ablation import AblationConfig
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
-from model.rca import rank_root_causes as _rca_rank
-
-# ---------------------------------------------------------------------------
-# Golden-signal feature categorisation — explicit per-feature lookup
-# ---------------------------------------------------------------------------
-# Features are grouped by golden signal.  Any name not listed here falls
-# into "other" and is excluded from scoring.
-# _FEATURE_CATEGORY: dict = {
-#     # ---- Latency -----------------------------------------------------------
-#     "istio-latency-50": "latency",
-#     "istio-latency-90": "latency",
-#     "istio-latency-95": "latency",
-#     "istio-latency-99": "latency",
-#     "latency-50": "latency",
-#     "latency-90": "latency",
-#     "trace-lat-mean": "latency",
-#     "trace-lat-cv": "latency",
-#     "trace-lat-p95": "latency",
-#     "trace-lat-p99": "latency",
-#     "trace-in-edge-p95": "latency",
-#     "trace-in-edge-cv": "latency",
-#     "trace-out-edge-p95": "latency",
-#     "trace-out-edge-cv": "latency",
-#     "trace-cp-ratio": "latency",
-#     "trace-cp-contribution": "latency",
-#     # ---- Errors ------------------------------------------------------------
-#     "container-network-transmit-packets-dropped-total": "errors",
-#     "container-network-receive-packets-dropped-total": "errors",
-#     "container-network-transmit-errors-total": "errors",
-#     "container-network-receive-errors-total": "errors",
-#     "node-network-transmit-errs-total": "errors",
-#     "node-network-receive-errs-total": "errors",
-#     "node-network-transmit-drop-total": "errors",
-#     "node-network-receive-drop-total": "errors",
-#     "istio-error-total": "errors",
-#     "container-memory-failures-total": "errors",
-#     "template_entropy": "errors",
-#     "num_templates": "errors",
-#     "error": "errors",
-#     # ---- Traffic -----------------------------------------------------------
-#     "trace": "traffic",
-#     "trace-reqcount": "traffic",
-#     "trace-in-edge-reqcount": "traffic",
-#     "trace-out-edge-reqcount": "traffic",
-#     "istio-request-total": "traffic",
-#     "istio-bytes-50": "traffic",
-#     "istio-bytes-90": "traffic",
-#     "istio-bytes-95": "traffic",
-#     "istio-bytes-99": "traffic",
-#     "container-network-receive-bytes-total": "traffic",
-#     "container-network-transmit-bytes-total": "traffic",
-#     "container-network-receive-packets-total": "traffic",
-#     "container-network-transmit-packets-total": "traffic",
-#     "container-fs-reads-total": "traffic",
-#     "container-fs-writes-total": "traffic",
-#     "container-fs-reads-bytes-total": "traffic",
-#     "container-fs-writes-bytes-total": "traffic",
-#     "node-disk-reads-completed-total": "traffic",
-#     "node-disk-writes-completed-total": "traffic",
-#     "node-disk-read-bytes-total": "traffic",
-#     "node-disk-written-bytes-total": "traffic",
-#     "node-network-receive-packets-total": "traffic",
-#     "node-network-transmit-packets-total": "traffic",
-#     "diskio": "traffic",
-#     "workload": "traffic",
-#     "log_volume": "traffic",
-#     # ---- Saturation --------------------------------------------------------
-#     "node-cpu-seconds-total": "saturation",
-#     "container-cpu-user-seconds-total": "saturation",
-#     "container-cpu-system-seconds-total": "saturation",
-#     "container-cpu-usage-seconds-total": "saturation",
-#     "container-spec-cpu-quota": "saturation",
-#     "container-memory-swap": "saturation",
-#     "container-memory-working-set-bytes": "saturation",
-#     "container-memory-max-usage-bytes": "saturation",
-#     "container-memory-cache": "saturation",
-#     "container-memory-rss": "saturation",
-#     "container-memory-mapped-file": "saturation",
-#     "container-memory-usage-bytes": "saturation",
-#     "container-spec-memory-limit-bytes": "saturation",
-#     "node-memory-active-bytes": "saturation",
-#     "node-memory-inactive-bytes": "saturation",
-#     "container-sockets": "saturation",
-#     "container-blkio-device-usage-total": "saturation",
-#     "cpu": "saturation",
-#     "mem": "saturation",
-#     "socket": "saturation",
-# }
-
-
-# def categorize_features(feature_names: list) -> dict:
-#     """Return {category: [feature_indices]} for the four golden signals plus other.
-
-#     Lookup is against the explicit _FEATURE_CATEGORY table; unknown features
-#     go to "other" and are excluded from anomaly scoring.
-#     """
-#     result: dict = {
-#         "latency": [],
-#         "errors": [],
-#         "traffic": [],
-#         "saturation": [],
-#         "other": [],
-#     }
-#     for i, name in enumerate(feature_names):
-#         cat = _FEATURE_CATEGORY.get(name, "other")
-#         result[cat].append(i)
-#     return result
 
 
 class RCAClient:
@@ -154,7 +47,6 @@ class RCAClient:
             "testLosses": [],
         }
         self.logged_train_stats = False  # Track if we have logged dataset info
-        self.feature_category_indices = None  # set lazily from first feature_names seen
 
     def train(self, local_epoch):
         """
@@ -170,7 +62,7 @@ class RCAClient:
         for m in self.node_models.values():
             m.train()
 
-        for ep in range(2):
+        for ep in range(local_epoch):
             batch_loss_rec = 0
             batch_count = 0
 
@@ -385,17 +277,15 @@ class RCAClient:
     ):
         """
         Unified Evaluation Method (Per-Sample).
-        Uses golden-signal anomaly detection: entropy collapse + mean/std elevation
-        per signal; alarm fires when >= signal_vote_threshold (AblationConfig) of 4 signals trigger.
+        Per-node probabilistic anomaly detection (calibrate/find_anomalies) and
+        root-cause ranking (find_root_cause) over the calibrated NLL trajectory.
         """
         for m in self.node_models.values():
             m.eval()
         device = self.args.device
         loader = self.dataLoader[loader_name]
-        ablation_config = ablation_config or AblationConfig.from_args(self.args)
-        _one_scalar = ablation_config.num_probe_channels == 1
         save_pickles = bool(getattr(self.args, "save_pickles", False))
-        node_loss_sequences = {} if save_pickles and save_dir else None
+        sample_diag_data = {} if save_pickles and save_dir else None
 
         # 2. Stats Containers
         per_fault_stats = {}
@@ -443,20 +333,12 @@ class RCAClient:
 
                 # Detection Loop
                 window_size = self.args.window_size
-                # max_start = len(seq) - window_size
 
-                detected = False
-                detection_time = None
-
-                # --- Signal-based Anomaly Detection State ---
                 input_window = seq.unfold(0, window_size, 1).permute([0, 3, 1, 2])
                 node_info = sample.node_info
                 num_registry = len(self.node_registry)
 
                 # --- Per-node inference using the stable global registry ---
-                feat_mask = torch.zeros(
-                    (num_registry, seq.shape[2]), dtype=sample.node_feature_mask.dtype
-                )
                 mu_h = torch.zeros(
                     (seq.shape[0] - window_size, num_registry, seq.shape[2])
                 ).to(device)
@@ -466,13 +348,11 @@ class RCAClient:
                 per_step_nll = torch.zeros(
                     (seq.shape[0] - window_size, num_registry)
                 ).to(device)
-                per_sample_loss = 0
                 for reg_idx, node_name in enumerate(self.node_registry):
                     if node_name not in node_info:
                         # Node absent from this sample → left as zero recon/loss
                         continue
                     local_idx, _ = node_info[node_name]
-                    feat_mask[reg_idx] = sample.node_feature_mask[local_idx]
 
                     node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
@@ -485,11 +365,7 @@ class RCAClient:
 
                     nll = -dist.log_prob(seq[window_size:, local_idx, feat_idx])
 
-                    loss = nll.mean()
-                    per_sample_loss += loss.item()
-
                     mu_h[:, reg_idx, feat_idx] = mu[:-1]
-
                     std_h[:, reg_idx, feat_idx] = dist.stddev
                     per_step_nll[:, reg_idx] = nll
 
@@ -498,139 +374,95 @@ class RCAClient:
                 calibrated_nll_hist = calibrate_values(
                     per_step_nll, self.calibration_set
                 )
-                num_steps = per_step_nll.shape[0]
 
                 _pre_fault_steps = max(0, t_fault - window_size)
-                normal_nll = per_step_nll[:_pre_fault_steps]
+                normal_nll.append(per_step_nll[:_pre_fault_steps])
 
                 for reg_idx, _nn in enumerate(self.node_registry):
                     if _nn not in node_info:
                         continue
-                    node_nll_norm[_nn] = per_step_nll[:_pre_fault_steps, reg_idx]
+                    node_nll_norm[_nn].append(per_step_nll[:_pre_fault_steps, reg_idx])
 
-                # TODO: check the per_set_nll find the earliest anomaly (either by comparing to )
+                # --- Anomaly detection: earliest onset across all nodes ---
                 anomaly = find_anomalies(calibrated_nll_hist, thresh=0.95)
+                detected = len(anomaly) > 0
+                detection_time = anomaly[0][0] + window_size if detected else None
 
-                # TODO: write rca function (pagerank using historical anomaly score)
+                # --- Root cause: pagerank over the calibrated anomaly trajectory ---
                 N = len(self.node_registry)
                 adj = torch.ones(N, N) - torch.eye(N)
-                root_cause = find_root_cause(calibrated_nll_hist, 0.85, adj)
-                # TODO: take the output and report it
+                _rca_ref_time = t_fault if use_gt_anomaly else detection_time
+                if _rca_ref_time is not None:
+                    _rca_start = max(0, _rca_ref_time - window_size - rca_lookback)
+                    _rca_input = calibrated_nll_hist[_rca_start:]
+                else:
+                    _rca_input = calibrated_nll_hist
+
+                _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
+                rc_ranking = None
+                ranked_names = []
+                if _rca_input.shape[0] > 0:
+                    rc_ranking, _ = find_root_cause(_rca_input, 0.85, adj)
+                    ranked_names = [self.node_registry[idx] for idx, _ in rc_ranking]
+                    root_cause = sample.root_cause
+                    _rca_ac1 = 1.0 if root_cause in ranked_names[:1] else 0.0
+                    _rca_ac3 = 1.0 if root_cause in ranked_names[:3] else 0.0
+                    _rca_ac5 = 1.0 if root_cause in ranked_names[:5] else 0.0
 
                 # End of Sequence Processing
                 avg_sample_nll = per_step_nll.mean()
                 per_fault_stats[fault_type]["sample_nll"].append(avg_sample_nll)
-
-                # --- RCA: rank root causes via the configured method ---
-                _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
-                _rca_entropy = 0.0
-                _rca_sample_data = None
-
-                root_cause = sample.root_cause
-
-                try:
-                    processed_labels = seq_labels[window_size:]
-                    _node_anomaly_scores = None
-                    if (
-                        running_cum_scores is not None
-                        and self.feature_category_indices is not None
-                    ):
-                        _node_anomaly_scores = {}
-                        for _ni, _nn in enumerate(node_names):
-                            _node_anomaly_scores[_nn] = {
-                                _cat: (
-                                    float(running_cum_scores[_ni, _idx].mean())
-                                    if _idx
-                                    else None
-                                )
-                                for _cat, _idx in self.feature_category_indices.items()
-                            }
-                    # Trim loss_map to [trigger - rca_lookback, end) for RCA scoring.
-                    # When use_gt_anomaly is set, trim from the ground-truth fault time.
-                    _rca_ref_time = (
-                        t_fault
-                        if (use_gt_anomaly and t_fault is not None)
-                        else detection_time
-                    )
-                    if _rca_ref_time is not None:
-                        _det_buf_idx = _rca_ref_time - window_size
-                        _rca_start = max(0, _det_buf_idx - rca_lookback)
-                        _rca_loss_map = np.stack(sample_loss_maps[_rca_start:], axis=0)
-                    else:
-                        _rca_loss_map = np.stack(sample_loss_maps, axis=0)
-                    _rca_sample_data = {
-                        "loss_map": _rca_loss_map,
-                        "run": sample.run,
-                        "dataset": self.name,
-                        "client": self.name,
-                        "root_cause": root_cause,
-                        "node_names": node_names,
-                        "fault_type": fault_type,
-                        "labels": processed_labels,
-                        "predicted_rc": sample_pred_rc,
-                        "anomaly_state": sample_anomaly_state,
-                        "anomaly_scores": _node_anomaly_scores,
-                        "feature_categories": self.feature_category_indices,
-                        "node_info": node_info,
-                        "feature_names": feature_names,
-                        "scalar_mean_history": (list(mean_hist) if _one_scalar else []),
-                        "scalar_std_history": (list(std_hist) if _one_scalar else []),
-                        "scalar_entropy_history": (
-                            list(scalar_entropy_hist) if _one_scalar else []
-                        ),
-                    }
-                    rca_result = _rca_rank(_rca_sample_data, ablation_config)
-                    rca_ranked = rca_result["ranked_nodes"]
-                    _rca_ac1 = 1.0 if root_cause in rca_ranked[:1] else 0.0
-                    _rca_ac3 = 1.0 if root_cause in rca_ranked[:3] else 0.0
-                    _rca_ac5 = 1.0 if root_cause in rca_ranked[:5] else 0.0
-                    entropy_vals = rca_result.get("entropy", {})
-                    if entropy_vals:
-                        _rca_entropy = float(np.mean(list(entropy_vals.values())))
-                except Exception:
-                    pass
                 per_fault_stats[fault_type]["rca_ac1"].append(_rca_ac1)
                 per_fault_stats[fault_type]["rca_ac3"].append(_rca_ac3)
                 per_fault_stats[fault_type]["rca_ac5"].append(_rca_ac5)
                 per_fault_stats[fault_type]["rca_avg5"].append(
                     np.mean([_rca_ac1, _rca_ac3, _rca_ac5])
                 )
-                per_fault_stats[fault_type]["rca_entropy"].append(_rca_entropy)
+                per_fault_stats[fault_type]["rca_entropy"].append(0.0)
 
-                if node_loss_sequences is not None and _rca_sample_data is not None:
-                    if fault_type not in node_loss_sequences:
-                        node_loss_sequences[fault_type] = []
-                    try:
-                        seq_arr = np.stack(sample_loss_maps, axis=0)
-                        pred_arr = np.stack(sample_preds, axis=0)
-                        input_arr = np.stack(
-                            [g.x.detach().cpu().numpy() for g in seq], axis=0
-                        )
-                        norm_input_arr = np.stack(
-                            [g.x.detach().cpu().numpy() for g in seq[window_size:]],
-                            axis=0,
-                        )
-                        orig_input_arr = np.stack(
-                            [
-                                (g.x_orig if hasattr(g, "x_orig") else g.x)
-                                .detach()
-                                .cpu()
-                                .numpy()
-                                for g in seq[window_size:]
-                            ],
-                            axis=0,
-                        )
-                        sample_data = {
-                            **_rca_sample_data,
-                            "predictions": pred_arr,
-                            "full_seq_input": input_arr,
-                            "normalized_input": norm_input_arr,
-                            "original_input": orig_input_arr,
-                            "loss_map": seq_arr,
+                # --- Per-timestep detection labels for precision/recall/F1 ---
+                processed_labels = (seq_labels[window_size:] == 1).long().tolist()
+                y_det_true.extend(processed_labels)
+                if detected:
+                    onset = anomaly[0][0]
+                    y_det_pred.extend(
+                        [0] * onset + [1] * (len(processed_labels) - onset)
+                    )
+                else:
+                    y_det_pred.extend([0] * len(processed_labels))
+
+                current_sample_fault_steps_gt = int(sum(processed_labels))
+
+                if sample_diag_data is not None:
+                    if fault_type not in sample_diag_data:
+                        sample_diag_data[fault_type] = []
+                    rc_probs = (
+                        np.array([p for _, p in rc_ranking], dtype=np.float32)
+                        if rc_ranking is not None
+                        else np.array([], dtype=np.float32)
+                    )
+                    sample_diag_data[fault_type].append(
+                        {
+                            "sample_idx": sample_idx,
+                            "run": sample.run,
+                            "root_cause": sample.root_cause,
+                            "fault_type": fault_type,
+                            "t_fault": t_fault,
+                            "detection_time": detection_time,
+                            "node_names": list(self.node_registry),
+                            "feature_names": feature_names,
+                            "mu_h": mu_h.detach().cpu().numpy(),
+                            "std_h": std_h.detach().cpu().numpy(),
+                            "per_step_nll": per_step_nll.numpy(),
+                            "calibrated_nll_hist": calibrated_nll_hist.numpy(),
+                            "labels": np.array(processed_labels, dtype=np.int8),
+                            "rc_ranking_order": ranked_names,
+                            "rc_ranking_probs": rc_probs,
+                            "ac1": _rca_ac1,
+                            "ac3": _rca_ac3,
+                            "ac5": _rca_ac5,
                         }
-                        node_loss_sequences[fault_type].append(sample_data)
-                    except Exception as e:
-                        print(f"Error stacking for {fault_type}: {e}")
+                    )
 
                 # Per-sample TP/FN for the table (detection = at least one confirmed alarm in fault window)
                 if detected:
@@ -645,11 +477,7 @@ class RCAClient:
                 if "detailed_rows" not in locals():
                     detailed_rows = []
                 det_status = "TP" if (detected) else "FN"
-                d_val = (
-                    detection_time - t_fault
-                    if (detected and detection_time is not None and t_fault is not None)
-                    else "-"
-                )
+                d_val = detection_time - t_fault if detected else "-"
 
                 detailed_rows.append(
                     [
@@ -669,6 +497,11 @@ class RCAClient:
                 )
 
         # --- Reporting ---
+        normal_nll_flat = (
+            torch.cat([t for t in normal_nll if t.numel() > 0]).numpy()
+            if any(t.numel() > 0 for t in normal_nll)
+            else np.array([])
+        )
         (
             avg_rec_val,
             ad_f1,
@@ -681,7 +514,7 @@ class RCAClient:
             rca_avg,
             rca_macro_avg,
         ) = generate_global_statistics(
-            normal_nll, y_det_true, y_det_pred, per_fault_stats
+            normal_nll_flat, y_det_true, y_det_pred, per_fault_stats
         )
         # --- Table Generation ---
 
@@ -701,11 +534,15 @@ class RCAClient:
             # Append detailed per-fault rows to the csv if provided
             write_csv_file(self.name, csv_file, loader_name, fault_rows, normal_rows)
 
-        if node_loss_sequences:
-            save_node_loss_map(self.name, loader_name, save_dir, node_loss_sequences)
+        if sample_diag_data:
+            save_node_loss_map(self.name, loader_name, save_dir, sample_diag_data)
 
-        per_node_val_recon = {
-            name: float(np.mean(losses)) if losses else float("inf")
+        per_node_val_loss = {
+            name: (
+                float(torch.cat([t for t in losses if t.numel() > 0]).mean())
+                if any(t.numel() > 0 for t in losses)
+                else float("inf")
+            )
             for name, losses in node_nll_norm.items()
         }
 
@@ -717,7 +554,7 @@ class RCAClient:
             "avg_delay_steps": avg_delay_steps,
             "rca_acc": [rca_glob_1, rca_glob_3, rca_glob_5, rca_avg],
             "rca_macro_avg5": rca_macro_avg,
-            "per_node_val_recon": per_node_val_recon,
+            "per_node_val_loss": per_node_val_loss,
         }
 
     def get_public_weights(self):
@@ -842,14 +679,55 @@ def write_csv_file(name, csv_file, loader_name, fault_rows, normal_rows):
 
 
 def save_node_loss_map(name, loader_name, save_dir, node_loss_sequences):
-    import pickle
+    """Write the per-sample reporting data (mu_h, std_h, per_step_nll,
+    calibrated_nll_hist, RCA ranking, ...) to a single HDF5 file, grouped
+    /{fault_type}/{sample_idx}/. Arrays are stored as datasets; everything
+    else (run id, ground truth, ranking order, ...) as JSON-encoded attrs.
+    """
+    import json
 
-    fname = os.path.join(save_dir, f"node_loss_map_{name}_{loader_name}.pkl")
-    try:
-        with open(fname, "wb") as f:
-            pickle.dump(node_loss_sequences, f)
-    except Exception as e:
-        print(f"Failed to save node loss sequences: {e}")
+    import h5py
+
+    fname = os.path.join(save_dir, f"node_loss_map_{name}_{loader_name}.h5")
+    with h5py.File(fname, "w") as f:
+        for fault_type, samples in node_loss_sequences.items():
+            fault_group = f.create_group(fault_type)
+            for sample_data in samples:
+                grp = fault_group.create_group(str(sample_data["sample_idx"]))
+                grp.create_dataset("mu_h", data=sample_data["mu_h"], compression="gzip")
+                grp.create_dataset(
+                    "std_h", data=sample_data["std_h"], compression="gzip"
+                )
+                grp.create_dataset(
+                    "per_step_nll", data=sample_data["per_step_nll"], compression="gzip"
+                )
+                grp.create_dataset(
+                    "calibrated_nll_hist",
+                    data=sample_data["calibrated_nll_hist"],
+                    compression="gzip",
+                )
+                grp.create_dataset("labels", data=sample_data["labels"])
+                grp.create_dataset(
+                    "rc_ranking_probs", data=sample_data["rc_ranking_probs"]
+                )
+
+                grp.attrs["run"] = sample_data["run"]
+                grp.attrs["root_cause"] = sample_data["root_cause"]
+                grp.attrs["fault_type"] = sample_data["fault_type"]
+                grp.attrs["t_fault"] = sample_data["t_fault"]
+                grp.attrs["detection_time"] = (
+                    sample_data["detection_time"]
+                    if sample_data["detection_time"] is not None
+                    else -1
+                )
+                grp.attrs["node_names"] = json.dumps(sample_data["node_names"])
+                grp.attrs["feature_names"] = json.dumps(sample_data["feature_names"])
+                grp.attrs["rc_ranking_order"] = json.dumps(
+                    sample_data["rc_ranking_order"]
+                )
+                grp.attrs["ac1"] = sample_data["ac1"]
+                grp.attrs["ac3"] = sample_data["ac3"]
+                grp.attrs["ac5"] = sample_data["ac5"]
 
 
 def generate_report_table(per_fault_stats, train_stats):
@@ -927,7 +805,9 @@ def generate_report_table(per_fault_stats, train_stats):
 def generate_global_statistics(
     recon_losses_norm, y_det_true, y_det_pred, per_fault_stats
 ):
-    avg_rec_val = np.mean(recon_losses_norm) if recon_losses_norm else 0.0
+    avg_rec_val = (
+        float(np.mean(recon_losses_norm)) if len(recon_losses_norm) > 0 else 0.0
+    )
 
     # ----- AD Metrics: per-timestep precision / recall / F1 -----
     if y_det_true and any(v > 0 for v in y_det_true):

@@ -20,7 +20,7 @@ Outputs (written to <root>/)
 * aggregated_macro.csv        — macro-averaged over fault types: one row per
                                  (dataset, variant)
 * aggregated_macro.xlsx       — same data in Excel with one sheet per dataset
-                                 + a pivot sheet for GS Avg@5
+                                 + a pivot sheet for RCA MacroAvg@5
 
 Usage
 -----
@@ -50,7 +50,7 @@ FAULT_METRICS = [
 
 SUMMARY_METRICS = [
     "test_ad_f1", "test_ad_prec", "test_ad_rec",
-    "test_gs_macro_avg5", "test_macro_avg5",
+    "test_macro_avg5",
     "test_rec_loss",
     "runtime_sec", "memory_mb",
 ]
@@ -58,7 +58,7 @@ SUMMARY_METRICS = [
 # Display order for the final macro table
 DISPLAY_ORDER = [
     "dataset", "variant",
-    "test_gs_macro_avg5",
+    "test_macro_avg5",
     "AC@1", "AC@3", "AC@5", "Avg@5",
     "Avg Delay",
     "test_ad_f1", "test_ad_prec", "test_ad_rec",
@@ -262,8 +262,8 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def print_summary(macro_df: pd.DataFrame) -> None:
-    """Print a pivot table of GS Avg@5 and AD F1 per (variant × dataset)."""
-    key_metrics = ["test_gs_macro_avg5", "test_ad_f1", "Avg Delay"]
+    """Print a pivot table of RCA Avg@5 and AD F1 per (variant × dataset)."""
+    key_metrics = ["test_macro_avg5", "test_ad_f1", "Avg Delay"]
     available = [m for m in key_metrics if m in macro_df.columns]
 
     for metric in available:
@@ -307,7 +307,7 @@ _DETAIL_COLS = [
 # Metrics shown in the per-dataset summary table (one row per variant)
 _SUMMARY_COLS = [
     "variant",
-    "test_gs_macro_avg5",
+    "test_macro_avg5",
     "AC@5", "Avg@5", "Avg Delay",
     "MCC",
     "test_ad_f1", "test_ad_prec", "test_ad_rec",
@@ -432,7 +432,7 @@ def save_text_report(
 
     # ── Pivot tables ──────────────────────────────────────────────────────
     pivot_metrics = [
-        ("test_gs_macro_avg5", "RCA — GS MacroAvg@5 (macro over fault types)"),
+        ("test_macro_avg5",    "RCA — MacroAvg@5 (macro over fault types)"),
         ("test_ad_f1",         "Anomaly Detection — F1 Score"),
         ("MCC",                "Anomaly Detection — MCC (balanced, macro over fault types)"),
         ("Avg Delay",          "Detection Delay — avg steps (macro over fault types)"),
@@ -532,13 +532,13 @@ def save_outputs(
                 sub.to_excel(writer, sheet_name=dataset, index=False)
                 _auto_width(writer.sheets[dataset], sub)
 
-            # GS MacroAvg@5 pivot
-            if "test_gs_macro_avg5" in macro_df.columns:
+            # RCA MacroAvg@5 pivot
+            if "test_macro_avg5" in macro_df.columns:
                 pivot = macro_df.pivot_table(
-                    index="variant", columns="dataset", values="test_gs_macro_avg5", aggfunc="first"
+                    index="variant", columns="dataset", values="test_macro_avg5", aggfunc="first"
                 ).round(4)
                 pivot["MEAN"] = pivot.mean(axis=1).round(4)
-                pivot.reset_index().to_excel(writer, sheet_name="GS_MacroAvg5_pivot", index=False)
+                pivot.reset_index().to_excel(writer, sheet_name="MacroAvg5_pivot", index=False)
 
             # Per-fault long-form
             per_fault_df.to_excel(writer, sheet_name="Per Fault Type", index=False)
