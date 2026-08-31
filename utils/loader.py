@@ -1,6 +1,6 @@
 import pandas as pd
 from pathlib import Path
-from utils.misc import convert_timestamp_column
+from preprocess.misc import convert_timestamp_column
 
 
 def load_trace(dataset_name: str, file_name: str = "traces.csv"):

@@ -23,15 +23,17 @@ from model.models import (
 from model.server import Server
 from model.client import RCAClient
 from utils.dataset import FaultsDataset
-from utils.misc import (
+from preprocess.misc import (
     get_fault_grouped_splits,
     get_fault_type_splits,
     collate_sequence,
-    normalize_dataset,
-    normalize_dataset_per_fault_minmax,
     get_split_report,
+)
+from preprocess.data_normalization import (
     preprocess_dataset_like_baseline,
     normalize_dataset_per_fault_zscore,
+    normalize_dataset_per_fault_minmax,
+    normalize_dataset,
 )
 
 warnings.filterwarnings("ignore")

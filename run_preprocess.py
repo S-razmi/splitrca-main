@@ -8,9 +8,9 @@ from tqdm import tqdm
 from functools import partial
 from concurrent.futures import ProcessPoolExecutor
 
-from utils.extract_samples import extract_samples, drain_logs
+from preprocess.extract_samples import extract_samples, drain_logs
 from preprocess.metrics import find_common_features
-from utils.misc import get_processed_path
+from preprocess.misc import get_processed_path
 
 
 def drain_worker(task):
@@ -153,7 +153,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--num_workers",
         type=int,
-        default=1,
+        default=4,
         help="Number of workers for parallel processing.",
     )
     parser.add_argument(
@@ -179,7 +179,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-OB"],
+        default=["RE2-TT"],
     )
     parser.add_argument(  # Add --drain flag
         "--mode",
@@ -198,7 +198,7 @@ if __name__ == "__main__":
         "--input_freq",
         help="Input frequency for preprocessing",
         type=str,
-        default="15s",
+        default="1s",
     )
     parser.add_argument(
         "--num_shards",
