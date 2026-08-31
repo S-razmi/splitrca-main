@@ -237,10 +237,10 @@ _EVAL_DETAIL_NUMERIC = [
     "Train #",
     "Train Loss",
     "Samples",
-    "TP/Total",
-    "FN/Total",
-    "FP/Total",
-    "TN/Total",
+    "TP",
+    "FN",
+    "FP",
+    "TN",
     "Avg Delay",
     "Recon Loss",
     "AC@1",
@@ -419,10 +419,10 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                 t.field_names = [
                     "Fault Type",
                     "Samples",
-                    "TP/Total",
-                    "FN/Total",
-                    "FP/Total",
-                    "TN/Total",
+                    "TP",
+                    "FN",
+                    "FP",
+                    "TN",
                     "Avg Delay",
                     "Recon Loss",
                     "AC@1",
@@ -436,10 +436,10 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                         [
                             row["Fault Type"],
                             f"{row['Samples']:.1f}",
-                            f"{row['TP/Total']:.3f}",
-                            f"{row['FN/Total']:.3f}",
-                            f"{row['FP/Total']:.3f}",
-                            f"{row['TN/Total']:.3f}",
+                            f"{row['TP']:.3f}",
+                            f"{row['FN']:.3f}",
+                            f"{row['FP']:.3f}",
+                            f"{row['TN']:.3f}",
                             f"{row['Avg Delay']:.2f}",
                             f"{row['Recon Loss']:.4f}",
                             f"{row['AC@1']:.2f}",
@@ -561,7 +561,7 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=5, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
     )
     parser.add_argument(
         "--local_epoch", type=int, default=1, help="number of local epochs;"
@@ -579,7 +579,7 @@ if __name__ == "__main__":
         "--num_repeats",
         help="Number of times to repeat the experiment with different seeds (seed, seed+1, …).",
         type=int,
-        default=3,
+        default=1,
     )
 
     parser.add_argument(
@@ -594,7 +594,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--processed_dir",
         type=str,
-        default="processed_data/RE2",
+        default="processed_data",
         help="The base path for saving preprocessed data.",
     )
     parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
@@ -736,20 +736,20 @@ if __name__ == "__main__":
     parser.add_argument(
         "--eval_train",
         action="store_true",
-        default=False,
+        default=True,
         help="Run full RCA evaluation on the training split each round. "
         "When disabled (default), only the training reconstruction loss is reported.",
     )
     parser.add_argument(
         "--save_pickles",
         action="store_true",
-        default=False,
+        default=True,
         help="Save optional diagnostic pickle artifacts such as node loss maps.",
     )
     parser.add_argument(
         "--test",
         action="store_true",
-        default=True,
+        default=False,
         help="After training, load best weights and evaluate on the test split.",
     )
     parser.add_argument(

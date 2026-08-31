@@ -451,6 +451,8 @@ class RCAClient:
                             "detection_time": detection_time,
                             "node_names": list(self.node_registry),
                             "feature_names": feature_names,
+                            "input_data": seq.detach().cpu().numpy(),
+                            "node_info": node_info,
                             "mu_h": mu_h.detach().cpu().numpy(),
                             "std_h": std_h.detach().cpu().numpy(),
                             "per_step_nll": per_step_nll.numpy(),
@@ -699,6 +701,9 @@ def save_node_loss_map(name, loader_name, save_dir, node_loss_sequences):
                     "std_h", data=sample_data["std_h"], compression="gzip"
                 )
                 grp.create_dataset(
+                    "input_data", data=sample_data["input_data"], compression="gzip"
+                )
+                grp.create_dataset(
                     "per_step_nll", data=sample_data["per_step_nll"], compression="gzip"
                 )
                 grp.create_dataset(
@@ -722,6 +727,7 @@ def save_node_loss_map(name, loader_name, save_dir, node_loss_sequences):
                 )
                 grp.attrs["node_names"] = json.dumps(sample_data["node_names"])
                 grp.attrs["feature_names"] = json.dumps(sample_data["feature_names"])
+                grp.attrs["node_info"] = json.dumps(sample_data["node_info"])
                 grp.attrs["rc_ranking_order"] = json.dumps(
                     sample_data["rc_ranking_order"]
                 )
