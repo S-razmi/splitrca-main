@@ -33,14 +33,14 @@ def summarize(root: Path, output: Path) -> pd.DataFrame:
             "GS@5",
             "GS Avg@5",
             "GS Entropy",
-            "TP/Total",
-            "FN/Total",
-            "FP/Total",
+            "TP",
+            "FN",
+            "FP",
         ]:
             if col in test.columns:
                 test[col] = pd.to_numeric(test[col], errors="coerce")
-        recall = test["TP/Total"].mean() if "TP/Total" in test else 0.0
-        fp_rate = test["FP/Total"].mean() if "FP/Total" in test else 0.0
+        recall = test["TP"].mean() if "TP" in test else 0.0
+        fp_rate = test["FP"].mean() if "FP" in test else 0.0
         precision = recall / (recall + fp_rate) if (recall + fp_rate) > 0 else 0.0
         f1 = (
             2 * precision * recall / (precision + recall)
@@ -63,7 +63,9 @@ def summarize(root: Path, output: Path) -> pd.DataFrame:
                 "Precision": precision,
                 "Recall": recall,
                 "F1": f1,
-                "entropy_mean": test["GS Entropy"].mean() if "GS Entropy" in test else 0.0,
+                "entropy_mean": (
+                    test["GS Entropy"].mean() if "GS Entropy" in test else 0.0
+                ),
             }
         )
 
@@ -77,7 +79,9 @@ def summarize(root: Path, output: Path) -> pd.DataFrame:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build one CSV summary for ablation runs.")
+    parser = argparse.ArgumentParser(
+        description="Build one CSV summary for ablation runs."
+    )
     parser.add_argument("--root", type=Path, default=Path("outputs/ablation_study"))
     parser.add_argument(
         "--output",

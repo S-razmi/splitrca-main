@@ -35,38 +35,58 @@ from pathlib import Path
 
 import pandas as pd
 
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Columns of interest
 # ─────────────────────────────────────────────────────────────────────────────
 
 FAULT_METRICS = [
-    "AC@1", "AC@3", "AC@5", "Avg@5",
-    "Avg Delay", "Recon Loss",
-    "TP", "FN", "FP", "TN",
+    "AC@1",
+    "AC@3",
+    "AC@5",
+    "Avg@5",
+    "Avg Delay",
+    "Recon Loss",
+    "TP",
+    "FN",
+    "FP",
+    "TN",
     "MCC",
     "RCA Entropy",
 ]
 
 SUMMARY_METRICS = [
-    "test_ad_f1", "test_ad_prec", "test_ad_rec",
+    "test_ad_f1",
+    "test_ad_prec",
+    "test_ad_rec",
     "test_macro_avg5",
     "test_rec_loss",
-    "runtime_sec", "memory_mb",
+    "runtime_sec",
+    "memory_mb",
 ]
 
 # Display order for the final macro table
 DISPLAY_ORDER = [
-    "dataset", "variant",
+    "dataset",
+    "variant",
     "test_macro_avg5",
-    "AC@1", "AC@3", "AC@5", "Avg@5",
+    "AC@1",
+    "AC@3",
+    "AC@5",
+    "Avg@5",
     "Avg Delay",
-    "test_ad_f1", "test_ad_prec", "test_ad_rec",
+    "test_ad_f1",
+    "test_ad_prec",
+    "test_ad_rec",
     "MCC",
-    "test_rec_loss", "Recon Loss",
-    "TP", "FN", "FP", "TN",
+    "test_rec_loss",
+    "Recon Loss",
+    "TP",
+    "FN",
+    "FP",
+    "TN",
     "RCA Entropy",
-    "runtime_sec", "memory_mb",
+    "runtime_sec",
+    "memory_mb",
 ]
 
 
@@ -86,7 +106,8 @@ def _run_timestamp(run_dir: Path) -> str:
 def find_latest_run(variant_dir: Path) -> Path | None:
     """Return the most-recent run directory that has repeats_avg_eval_details.csv."""
     runs = [
-        d for d in variant_dir.iterdir()
+        d
+        for d in variant_dir.iterdir()
         if d.is_dir() and (d / "repeats_avg_eval_details.csv").exists()
     ]
     if not runs:
@@ -113,27 +134,32 @@ def load_eval_details(run_dir: Path) -> pd.DataFrame | None:
         # MCC is scale-invariant: computable from raw counts OR /Total ratios.
         if all(c in df.columns for c in ("TP", "TN", "FP", "FN")):
             cols = ("TP", "TN", "FP", "FN")
-        elif all(c in df.columns for c in ("TP/Total", "TN/Total", "FP/Total", "FN/Total")):
-            cols = ("TP/Total", "TN/Total", "FP/Total", "FN/Total")
+        elif all(c in df.columns for c in ("TP", "TN", "FP", "FN")):
+            cols = ("TP", "TN", "FP", "FN")
         else:
             cols = None
         if cols is not None:
             tp_c, tn_c, fp_c, fn_c = cols
+
             def _row_mcc(r, _tp=tp_c, _tn=tn_c, _fp=fp_c, _fn=fn_c):
                 tp, tn, fp, fn = r[_tp], r[_tn], r[_fp], r[_fn]
                 d = (tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)
-                return (tp * tn - fp * fn) / (d ** 0.5) if d > 0 else 0.0
+                return (tp * tn - fp * fn) / (d**0.5) if d > 0 else 0.0
+
             df["MCC"] = df.apply(_row_mcc, axis=1)
         seed_frames.append(df)
 
     if seed_frames:
         combined = pd.concat(seed_frames, ignore_index=True)
         group_keys = ["Client", "Fault Type"]
-        numeric_cols = [c for c in FAULT_METRICS + ["Samples", "Train #", "Train Loss"]
-                        if c in combined.columns]
+        numeric_cols = [
+            c
+            for c in FAULT_METRICS + ["Samples", "Train #", "Train Loss"]
+            if c in combined.columns
+        ]
         mean_df = combined.groupby(group_keys)[numeric_cols].mean().reset_index()
-        std_df  = combined.groupby(group_keys)[numeric_cols].std(ddof=1).reset_index()
-        std_df  = std_df.rename(columns={c: f"{c}_std" for c in numeric_cols})
+        std_df = combined.groupby(group_keys)[numeric_cols].std(ddof=1).reset_index()
+        std_df = std_df.rename(columns={c: f"{c}_std" for c in numeric_cols})
         df = pd.merge(mean_df, std_df, on=group_keys)
     else:
         path = run_dir / "repeats_avg_eval_details.csv"
@@ -214,7 +240,11 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             summary_df = load_seed_summaries(run_dir)
 
             # ── Build macro row ───────────────────────────────────────────
-            row: dict = {"dataset": dataset, "variant": variant, "run_dir": run_dir.name}
+            row: dict = {
+                "dataset": dataset,
+                "variant": variant,
+                "run_dir": run_dir.name,
+            }
 
             # Macro-average fault metrics (mean and std)
             avail_fault = [c for c in FAULT_METRICS if c in eval_df.columns]
@@ -236,7 +266,10 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             macro_rows.append(row)
 
     if not fault_rows:
-        print("[ERROR] No eval_details files found — check the root path.", file=sys.stderr)
+        print(
+            "[ERROR] No eval_details files found — check the root path.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     per_fault_df = pd.concat(fault_rows, ignore_index=True)
@@ -296,11 +329,19 @@ _THIN = "-" * 78
 
 # Metrics shown in the per-variant detail tables
 _DETAIL_COLS = [
-    "fault_type", "Samples",
-    "TP", "FN", "FP", "TN",
+    "fault_type",
+    "Samples",
+    "TP",
+    "FN",
+    "FP",
+    "TN",
     "MCC",
-    "Avg Delay", "Recon Loss",
-    "AC@1", "AC@3", "AC@5", "Avg@5",
+    "Avg Delay",
+    "Recon Loss",
+    "AC@1",
+    "AC@3",
+    "AC@5",
+    "Avg@5",
     "RCA Entropy",
 ]
 
@@ -308,9 +349,13 @@ _DETAIL_COLS = [
 _SUMMARY_COLS = [
     "variant",
     "test_macro_avg5",
-    "AC@5", "Avg@5", "Avg Delay",
+    "AC@5",
+    "Avg@5",
+    "Avg Delay",
     "MCC",
-    "test_ad_f1", "test_ad_prec", "test_ad_rec",
+    "test_ad_f1",
+    "test_ad_prec",
+    "test_ad_rec",
     "runtime_sec",
 ]
 
@@ -329,7 +374,11 @@ def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".2f") -> str
             return "—"
         std_col = f"{col}_std"
         if std_col in df.columns:
-            std_val = df.at[val.name if hasattr(val, "name") else 0, std_col] if False else None
+            std_val = (
+                df.at[val.name if hasattr(val, "name") else 0, std_col]
+                if False
+                else None
+            )
         if not isinstance(val, (int, float)):
             return str(val)
         s = f"{val:{float_fmt}}"
@@ -341,9 +390,11 @@ def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".2f") -> str
         std_col = f"{col}_std"
         if std_col in df.columns and pd.api.types.is_numeric_dtype(df[col]):
             display[col] = [
-                (f"{m:{float_fmt}}±{s:{float_fmt}}"
-                 if pd.notna(m) and pd.notna(s) and s > 1e-9
-                 else (f"{m:{float_fmt}}" if pd.notna(m) else "—"))
+                (
+                    f"{m:{float_fmt}}±{s:{float_fmt}}"
+                    if pd.notna(m) and pd.notna(s) and s > 1e-9
+                    else (f"{m:{float_fmt}}" if pd.notna(m) else "—")
+                )
                 for m, s in zip(df.loc[sub.index, col], df.loc[sub.index, std_col])
             ]
         elif pd.api.types.is_numeric_dtype(sub[col]):
@@ -353,12 +404,13 @@ def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".2f") -> str
         else:
             display[col] = sub[col].astype(str)
 
-    widths = {col: max(len(col), display[col].astype(str).str.len().max())
-              for col in avail}
+    widths = {
+        col: max(len(col), display[col].astype(str).str.len().max()) for col in avail
+    }
 
     header = "  ".join(f"{col:<{widths[col]}}" for col in avail)
-    rule   = "  ".join("-" * widths[col] for col in avail)
-    lines  = [header, rule]
+    rule = "  ".join("-" * widths[col] for col in avail)
+    lines = [header, rule]
     for _, row in display.iterrows():
         lines.append("  ".join(f"{str(row[col]):<{widths[col]}}" for col in avail))
     return "\n".join(lines)
@@ -366,9 +418,13 @@ def _fmt_table(df: pd.DataFrame, cols: list[str], float_fmt: str = ".2f") -> str
 
 def _pivot_text(macro_df: pd.DataFrame, metric: str) -> str:
     """Return a formatted pivot string for one metric, with mean±std where available."""
-    pivot = macro_df.pivot_table(
-        index="variant", columns="dataset", values=metric, aggfunc="first"
-    ).sort_index().round(4)
+    pivot = (
+        macro_df.pivot_table(
+            index="variant", columns="dataset", values=metric, aggfunc="first"
+        )
+        .sort_index()
+        .round(4)
+    )
     pivot["MEAN"] = pivot.mean(axis=1).round(4)
     pivot.loc["MEAN"] = pivot.mean().round(4)
 
@@ -376,9 +432,13 @@ def _pivot_text(macro_df: pd.DataFrame, metric: str) -> str:
     if std_col not in macro_df.columns:
         return pivot.to_string()
 
-    pivot_std = macro_df.pivot_table(
-        index="variant", columns="dataset", values=std_col, aggfunc="first"
-    ).sort_index().round(4)
+    pivot_std = (
+        macro_df.pivot_table(
+            index="variant", columns="dataset", values=std_col, aggfunc="first"
+        )
+        .sort_index()
+        .round(4)
+    )
     pivot_std["MEAN"] = pivot_std.mean(axis=1).round(4)
     pivot_std.loc["MEAN"] = pivot_std.mean().round(4)
 
@@ -393,9 +453,11 @@ def _pivot_text(macro_df: pd.DataFrame, metric: str) -> str:
     for col in pivot.columns:
         for idx in pivot.index:
             m = pivot.at[idx, col]
-            s = (pivot_std.at[idx, col]
-                 if (idx in pivot_std.index and col in pivot_std.columns)
-                 else float("nan"))
+            s = (
+                pivot_std.at[idx, col]
+                if (idx in pivot_std.index and col in pivot_std.columns)
+                else float("nan")
+            )
             combined.at[idx, col] = _fmt(m, s)
 
     return combined.to_string()
@@ -412,7 +474,9 @@ def save_text_report(
 
     datasets = sorted(macro_df["dataset"].unique())
     variants = sorted(macro_df["variant"].unique())
-    n_seeds_example = per_fault_df["run_dir"].iloc[0] if "run_dir" in per_fault_df.columns else "?"
+    n_seeds_example = (
+        per_fault_df["run_dir"].iloc[0] if "run_dir" in per_fault_df.columns else "?"
+    )
 
     lines: list[str] = []
 
@@ -432,11 +496,11 @@ def save_text_report(
 
     # ── Pivot tables ──────────────────────────────────────────────────────
     pivot_metrics = [
-        ("test_macro_avg5",    "RCA — MacroAvg@5 (macro over fault types)"),
-        ("test_ad_f1",         "Anomaly Detection — F1 Score"),
-        ("MCC",                "Anomaly Detection — MCC (balanced, macro over fault types)"),
-        ("Avg Delay",          "Detection Delay — avg steps (macro over fault types)"),
-        ("AC@5",               "RCA — AC@5 (macro over fault types)"),
+        ("test_macro_avg5", "RCA — MacroAvg@5 (macro over fault types)"),
+        ("test_ad_f1", "Anomaly Detection — F1 Score"),
+        ("MCC", "Anomaly Detection — MCC (balanced, macro over fault types)"),
+        ("Avg Delay", "Detection Delay — avg steps (macro over fault types)"),
+        ("AC@5", "RCA — AC@5 (macro over fault types)"),
     ]
     lines.append("SECTION 1 — PIVOT TABLES  (variant × dataset)")
     lines.append(_SEP)
@@ -452,7 +516,11 @@ def save_text_report(
         lines.append("")
 
     # ── Per-dataset summary tables ────────────────────────────────────────
-    lines += ["", "SECTION 2 — PER-DATASET SUMMARY  (macro-averaged over fault types)", _SEP]
+    lines += [
+        "",
+        "SECTION 2 — PER-DATASET SUMMARY  (macro-averaged over fault types)",
+        _SEP,
+    ]
 
     for dataset in datasets:
         lines += ["", f"  Dataset: {dataset}", _THIN]
@@ -461,13 +529,17 @@ def save_text_report(
         lines.append("")
 
     # ── Per-variant detail tables ─────────────────────────────────────────
-    lines += ["", "SECTION 3 — PER-VARIANT DETAIL  (per fault type, averaged over seeds)", _SEP]
+    lines += [
+        "",
+        "SECTION 3 — PER-VARIANT DETAIL  (per fault type, averaged over seeds)",
+        _SEP,
+    ]
 
     for dataset in datasets:
         for variant in variants:
             subset = per_fault_df[
-                (per_fault_df["dataset"] == dataset) &
-                (per_fault_df["variant"] == variant)
+                (per_fault_df["dataset"] == dataset)
+                & (per_fault_df["variant"] == variant)
             ]
             if subset.empty:
                 continue
@@ -535,10 +607,15 @@ def save_outputs(
             # RCA MacroAvg@5 pivot
             if "test_macro_avg5" in macro_df.columns:
                 pivot = macro_df.pivot_table(
-                    index="variant", columns="dataset", values="test_macro_avg5", aggfunc="first"
+                    index="variant",
+                    columns="dataset",
+                    values="test_macro_avg5",
+                    aggfunc="first",
                 ).round(4)
                 pivot["MEAN"] = pivot.mean(axis=1).round(4)
-                pivot.reset_index().to_excel(writer, sheet_name="MacroAvg5_pivot", index=False)
+                pivot.reset_index().to_excel(
+                    writer, sheet_name="MacroAvg5_pivot", index=False
+                )
 
             # Per-fault long-form
             per_fault_df.to_excel(writer, sheet_name="Per Fault Type", index=False)
@@ -552,6 +629,7 @@ def _auto_width(ws, df: pd.DataFrame) -> None:
     """Widen Excel columns to fit their content."""
     try:
         from openpyxl.utils import get_column_letter
+
         for i, col in enumerate(df.columns, start=1):
             max_len = max(len(str(col)), df[col].astype(str).str.len().max())
             ws.column_dimensions[get_column_letter(i)].width = min(max_len + 2, 30)

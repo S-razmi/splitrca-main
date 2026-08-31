@@ -23,10 +23,18 @@ import pandas as pd
 from prettytable import PrettyTable
 
 _TABLE_FIELDS = [
-    "Fault Type", "Samples",
-    "TP/Total", "FN/Total", "FP/Total", "TN/Total",
-    "Avg Delay", "Recon Loss",
-    "AC@1", "AC@3", "AC@5", "Avg@5",
+    "Fault Type",
+    "Samples",
+    "TP",
+    "FN",
+    "FP",
+    "TN",
+    "Avg Delay",
+    "Recon Loss",
+    "AC@1",
+    "AC@3",
+    "AC@5",
+    "Avg@5",
     "RCA Entropy",
 ]
 
@@ -99,7 +107,8 @@ def _row_for_kind(kind: str, sub: pd.DataFrame, n_seeds: int) -> list:
     delay_vals = per_run["ad_delay_ts"].dropna()
     delay_str = (
         _fmt_ms(delay_vals.mean(), per_run_std.get("ad_delay_ts", float("nan")))
-        if len(delay_vals) > 0 else "—"
+        if len(delay_vals) > 0
+        else "—"
     )
 
     m = per_run.mean()
@@ -107,12 +116,15 @@ def _row_for_kind(kind: str, sub: pd.DataFrame, n_seeds: int) -> list:
     return [
         kind,
         f"{samples}",
-        "—", "—", "—", "—",
+        "—",
+        "—",
+        "—",
+        "—",
         delay_str,
         "—",
-        _fmt_ms(m["AC@1"],  s.get("AC@1",  float("nan"))),
-        _fmt_ms(m["AC@3"],  s.get("AC@3",  float("nan"))),
-        _fmt_ms(m["AC@5"],  s.get("AC@5",  float("nan"))),
+        _fmt_ms(m["AC@1"], s.get("AC@1", float("nan"))),
+        _fmt_ms(m["AC@3"], s.get("AC@3", float("nan"))),
+        _fmt_ms(m["AC@5"], s.get("AC@5", float("nan"))),
         _fmt_ms(m["Avg@5"], s.get("Avg@5", float("nan"))),
         "—",
     ]
@@ -130,19 +142,23 @@ def _overall_row(combined: pd.DataFrame) -> list:
         per_run_std = sub.groupby(["fault_type", "run"])[_metrics].std(ddof=1).mean()
         samples = len(per_run)
         delay_vals = per_run["ad_delay_ts"].dropna()
-        kind_stats.append({
-            "samples": samples,
-            "ac1":  float(per_run["AC@1"].mean()),
-            "ac3":  float(per_run["AC@3"].mean()),
-            "ac5":  float(per_run["AC@5"].mean()),
-            "avg5": float(per_run["Avg@5"].mean()),
-            "delay": float(delay_vals.mean()) if len(delay_vals) > 0 else float("nan"),
-            "ac1_s":  float(per_run_std.get("AC@1",  float("nan"))),
-            "ac3_s":  float(per_run_std.get("AC@3",  float("nan"))),
-            "ac5_s":  float(per_run_std.get("AC@5",  float("nan"))),
-            "avg5_s": float(per_run_std.get("Avg@5", float("nan"))),
-            "delay_s": float(per_run_std.get("ad_delay_ts", float("nan"))),
-        })
+        kind_stats.append(
+            {
+                "samples": samples,
+                "ac1": float(per_run["AC@1"].mean()),
+                "ac3": float(per_run["AC@3"].mean()),
+                "ac5": float(per_run["AC@5"].mean()),
+                "avg5": float(per_run["Avg@5"].mean()),
+                "delay": (
+                    float(delay_vals.mean()) if len(delay_vals) > 0 else float("nan")
+                ),
+                "ac1_s": float(per_run_std.get("AC@1", float("nan"))),
+                "ac3_s": float(per_run_std.get("AC@3", float("nan"))),
+                "ac5_s": float(per_run_std.get("AC@5", float("nan"))),
+                "avg5_s": float(per_run_std.get("Avg@5", float("nan"))),
+                "delay_s": float(per_run_std.get("ad_delay_ts", float("nan"))),
+            }
+        )
 
     total = sum(g["samples"] for g in kind_stats)
     if total == 0:
@@ -153,8 +169,9 @@ def _overall_row(combined: pd.DataFrame) -> list:
 
     # Pooled std: sqrt of weighted average of variances
     def wpstd(mkey, skey):
-        vals = [(g[skey] ** 2) * g["samples"] for g in kind_stats
-                if not np.isnan(g[skey])]
+        vals = [
+            (g[skey] ** 2) * g["samples"] for g in kind_stats if not np.isnan(g[skey])
+        ]
         tots = sum(g["samples"] for g in kind_stats if not np.isnan(g[skey]))
         if not vals or tots == 0:
             return float("nan")
@@ -164,7 +181,7 @@ def _overall_row(combined: pd.DataFrame) -> list:
     if valid:
         d_tot = sum(g["samples"] for g in valid)
         d_mean = sum(g["delay"] * g["samples"] for g in valid) / d_tot
-        d_std  = wpstd("delay", "delay_s")
+        d_std = wpstd("delay", "delay_s")
         delay_str = _fmt_ms(d_mean, d_std)
     else:
         delay_str = "—"
@@ -172,12 +189,15 @@ def _overall_row(combined: pd.DataFrame) -> list:
     return [
         "all",
         f"{int(total)}",
-        "—", "—", "—", "—",
+        "—",
+        "—",
+        "—",
+        "—",
         delay_str,
         "—",
-        _fmt_ms(wavg("ac1"),  wpstd("ac1",  "ac1_s")),
-        _fmt_ms(wavg("ac3"),  wpstd("ac3",  "ac3_s")),
-        _fmt_ms(wavg("ac5"),  wpstd("ac5",  "ac5_s")),
+        _fmt_ms(wavg("ac1"), wpstd("ac1", "ac1_s")),
+        _fmt_ms(wavg("ac3"), wpstd("ac3", "ac3_s")),
+        _fmt_ms(wavg("ac5"), wpstd("ac5", "ac5_s")),
         _fmt_ms(wavg("avg5"), wpstd("avg5", "avg5_s")),
         "—",
     ]
@@ -201,7 +221,9 @@ def _write_sections(f, dataset_dfs: dict[str, pd.DataFrame]) -> None:
         f.write(_build_table(rows) + "\n\n")
 
 
-def aggregate_method(method: str, method_dir: Path, only_dataset: str | None) -> dict | None:
+def aggregate_method(
+    method: str, method_dir: Path, only_dataset: str | None
+) -> dict | None:
     """Aggregate all datasets for one method; write per-method aggregate_report.txt."""
     dataset_dfs: dict[str, pd.DataFrame] = {}
     all_seed_names: set[str] = set()
@@ -248,16 +270,17 @@ def aggregate_method(method: str, method_dir: Path, only_dataset: str | None) ->
         "method": method,
         "n_seeds": n_seeds,
         "n_unique_runs": len(per_run),
-        "AC@1":  float(per_run["AC@1"].mean()),
-        "AC@3":  float(per_run["AC@3"].mean()),
-        "AC@5":  float(per_run["AC@5"].mean()),
+        "AC@1": float(per_run["AC@1"].mean()),
+        "AC@3": float(per_run["AC@3"].mean()),
+        "AC@5": float(per_run["AC@5"].mean()),
         "Avg@5": float(per_run["Avg@5"].mean()),
         "avg_delay_ts": float(delay_mean) if pd.notna(delay_mean) else float("nan"),
     }
 
 
-def write_master_report(summary_rows: list[dict], out_dir: Path,
-                        method_dir_map: dict[str, Path]) -> None:
+def write_master_report(
+    summary_rows: list[dict], out_dir: Path, method_dir_map: dict[str, Path]
+) -> None:
     if not summary_rows:
         print("No results to aggregate into master report.", flush=True)
         return
@@ -293,9 +316,9 @@ def write_master_report(summary_rows: list[dict], out_dir: Path,
                 ds_df["_kind"] = ds_df["fault_type"].apply(_fault_kind)
                 per_run = ds_df.groupby(["fault_type", "run"])[_metrics].mean()
                 method_ds_stats[method][dataset] = {
-                    "AC@1":  float(per_run["AC@1"].mean()),
-                    "AC@3":  float(per_run["AC@3"].mean()),
-                    "AC@5":  float(per_run["AC@5"].mean()),
+                    "AC@1": float(per_run["AC@1"].mean()),
+                    "AC@3": float(per_run["AC@3"].mean()),
+                    "AC@5": float(per_run["AC@5"].mean()),
                     "Avg@5": float(per_run["Avg@5"].mean()),
                     "samples": len(per_run),
                 }
@@ -310,15 +333,17 @@ def write_master_report(summary_rows: list[dict], out_dir: Path,
         t_all.align["Method"] = "l"
         for method in sorted(df["method"].unique()):
             row = df[df["method"] == method].iloc[0]
-            t_all.add_row([
-                method.upper(),
-                int(row["n_seeds"]),
-                int(row["n_unique_runs"]),
-                f"{row['AC@1']:.2f}",
-                f"{row['AC@3']:.2f}",
-                f"{row['AC@5']:.2f}",
-                f"{row['Avg@5']:.2f}",
-            ])
+            t_all.add_row(
+                [
+                    method.upper(),
+                    int(row["n_seeds"]),
+                    int(row["n_unique_runs"]),
+                    f"{row['AC@1']:.2f}",
+                    f"{row['AC@3']:.2f}",
+                    f"{row['AC@5']:.2f}",
+                    f"{row['Avg@5']:.2f}",
+                ]
+            )
         f.write(str(t_all) + "\n\n")
 
         # Per-dataset summary tables
@@ -332,14 +357,16 @@ def write_master_report(summary_rows: list[dict], out_dir: Path,
                 if ds_stats is None:
                     t_ds.add_row([method.upper(), "—", "—", "—", "—", "—"])
                 else:
-                    t_ds.add_row([
-                        method.upper(),
-                        ds_stats["samples"],
-                        f"{ds_stats['AC@1']:.2f}",
-                        f"{ds_stats['AC@3']:.2f}",
-                        f"{ds_stats['AC@5']:.2f}",
-                        f"{ds_stats['Avg@5']:.2f}",
-                    ])
+                    t_ds.add_row(
+                        [
+                            method.upper(),
+                            ds_stats["samples"],
+                            f"{ds_stats['AC@1']:.2f}",
+                            f"{ds_stats['AC@3']:.2f}",
+                            f"{ds_stats['AC@5']:.2f}",
+                            f"{ds_stats['Avg@5']:.2f}",
+                        ]
+                    )
             f.write(str(t_ds) + "\n\n")
 
         for method in sorted(df["method"].unique()):
@@ -362,15 +389,32 @@ def write_master_report(summary_rows: list[dict], out_dir: Path,
 
             # Fallback: summary row only
             row = df[df["method"] == method].iloc[0]
-            delay_str = f"{row['avg_delay_ts']:.2f}" if pd.notna(row.get("avg_delay_ts")) else "—"
+            delay_str = (
+                f"{row['avg_delay_ts']:.2f}"
+                if pd.notna(row.get("avg_delay_ts"))
+                else "—"
+            )
             t = PrettyTable()
-            t.field_names = ["Seeds", "Unique Runs", "AC@1", "AC@3", "AC@5", "Avg@5", "Avg Delay (ts)"]
-            t.add_row([
-                int(row["n_seeds"]), int(row["n_unique_runs"]),
-                f"{row['AC@1']:.2f}", f"{row['AC@3']:.2f}",
-                f"{row['AC@5']:.2f}", f"{row['Avg@5']:.2f}",
-                delay_str,
-            ])
+            t.field_names = [
+                "Seeds",
+                "Unique Runs",
+                "AC@1",
+                "AC@3",
+                "AC@5",
+                "Avg@5",
+                "Avg Delay (ts)",
+            ]
+            t.add_row(
+                [
+                    int(row["n_seeds"]),
+                    int(row["n_unique_runs"]),
+                    f"{row['AC@1']:.2f}",
+                    f"{row['AC@3']:.2f}",
+                    f"{row['AC@5']:.2f}",
+                    f"{row['Avg@5']:.2f}",
+                    delay_str,
+                ]
+            )
             f.write(str(t) + "\n\n")
 
         f.write("=" * 70 + "\n")
