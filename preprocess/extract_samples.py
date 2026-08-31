@@ -9,7 +9,7 @@ from preprocess.metrics import prep_metrics, find_feature_union, report_nan
 from preprocess.traces import prep_trace_tt_ob, prep_trace_ss
 from preprocess.drain import prep_drain_features, TemplateExtractor
 from utils.loader import load_trace, load_logs, load_metrics
-from utils.misc import auto_convert_timestamp, get_processed_path, write_report_nan
+from preprocess.misc import auto_convert_timestamp, get_processed_path, write_report_nan
 from utils.h5_io import save_sequence_h5
 from utils.service_names import *
 from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
@@ -194,9 +194,12 @@ def extract_samples(
             except Exception as e:
                 raise Exception(f"Failed to preprocess metrics in {fault_folder}: {e}")
 
-        trace_features = {c.split("_")[1] for c in minute_trace.columns}
+        # sorted(): set iteration order is not stable across calls, and feature
+        # order must be identical across every sample (mu_h/std_h/feature_names
+        # are all positionally indexed against it downstream).
+        trace_features = sorted({c.split("_")[1] for c in minute_trace.columns})
         # logs_features = {c.split("_")[1] for c in minute_logs.columns}
-        metrics_features = set(feature_union)
+        metrics_features = sorted(set(feature_union))
         if system_id == "TT":
             service_base = {n.rsplit("-", 1)[0] for n in TT_BUSINESS_SERVICES}
 
@@ -239,8 +242,8 @@ def extract_samples(
                 if col.split("_")[0].rsplit("-", 1)[0] not in service_base
             }
 
-        features = list(trace_features) + list(
-            metrics_features
+        features = (
+            trace_features + metrics_features
         )  # TODO: add feature mask name or remove the feature names (preferably since its not really a feature!)
 
         # ------------------- Fuse -------------------
