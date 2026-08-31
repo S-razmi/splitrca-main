@@ -40,7 +40,7 @@ def save_sequence_h5(graph_samples: list, path: Path) -> None:
 
 def load_sequence_h5(path: Path) -> list:
     """Reconstruct the list-of-per-timestep-dicts shape used by every consumer
-    of extract_samples' output, from an HDF5 file written by save_sequence_h5.
+    of extract_samples' output, from an HDF5 file written by save_sequence_h5.1
     """
     with h5py.File(path, "r") as f:
         x = torch.from_numpy(f["x"][:])
