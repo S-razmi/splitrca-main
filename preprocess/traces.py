@@ -1,19 +1,35 @@
 import pandas as pd
 from preprocess.metrics import report_nan
 
+
+def _quantiles(grouped, quantiles, names):
+    """Vectorized replacement for per-group quantile lambdas in .agg()."""
+    q = grouped.quantile(quantiles).unstack(-1)
+    q.columns = names
+    return q
+
+
+def _span_to_service_map(trace_df):
+    """spanID -> serviceName, deduplicated to avoid InvalidIndexError on map()."""
+    return (
+        trace_df.drop_duplicates(subset="spanID", keep="first")
+        .set_index("spanID")["serviceName"]
+    )
+
+
 def prep_trace2(trace_df: pd.DataFrame, input_freq="1min"):
     trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
+    trace_df["_is_err"] = trace_df["statusCode"] > 0
 
-    agg = (
-        trace_df.groupby(["minute", "serviceName"])
-        .agg(
-            reqcount=("traceID", "count"),
-            latmean=("duration", "mean"),
-            latp95=("duration", lambda x: x.quantile(0.95)),
-            errrate=("statusCode", lambda x: (x > 0).mean()),
-        )
-        .reset_index()
+    g = trace_df.groupby(["minute", "serviceName"])
+    agg = g.agg(
+        reqcount=("traceID", "count"),
+        latmean=("duration", "mean"),
+        errrate=("_is_err", "mean"),
     )
+    p95 = _quantiles(g["duration"], [0.95], ["latp95"])
+    agg = agg.join(p95).reset_index()
+
     trace_stats = agg.pivot(index="minute", columns="serviceName")
     trace_stats.columns = [f"{svc}_trace-{feat}" for feat, svc in trace_stats.columns]
 
@@ -38,15 +54,10 @@ def extract_trace_edges(trace_df: pd.DataFrame, input_freq="1min"):
     # Ensure datetime format and minute column
     trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
 
-    # Keep only valid spans
-
     # Map parentSpanID -> parent service
     trace_df = trace_df.dropna(subset=["serviceName", "spanID", "parentSpanID"]).copy()
-    
-    # Ensure spanID index is unique before mapping to avoid InvalidIndexError
-    span_to_service = trace_df.set_index("spanID")["serviceName"]
-    span_to_service = span_to_service[~span_to_service.index.duplicated(keep="first")]
-    
+    span_to_service = _span_to_service_map(trace_df)
+
     trace_df["caller"] = trace_df["parentSpanID"].map(span_to_service)
 
     # Keep only edges where parent exists and is different from child
@@ -71,31 +82,27 @@ def extract_trace_edges(trace_df: pd.DataFrame, input_freq="1min"):
 
     return edges_df, edges_by_minute
 
+
 def compute_local_trace_features(trace_df):
-    agg = (
-        trace_df
-        .groupby(["minute", "serviceName"])["duration"]
-        .agg(
-            trace_reqcount="count",
-            trace_lat_mean="mean",
-            trace_lat_p95=lambda x: x.quantile(0.95),
-            trace_lat_p99=lambda x: x.quantile(0.99),
-            trace_lat_std="std",
-        )
-        .reset_index()
+    g = trace_df.groupby(["minute", "serviceName"])["duration"]
+
+    agg = g.agg(
+        trace_reqcount="count",
+        trace_lat_mean="mean",
+        trace_lat_std="std",
     )
+    q = _quantiles(g, [0.95, 0.99], ["trace_lat_p95", "trace_lat_p99"])
+    agg = agg.join(q).reset_index()
 
     agg["trace_lat_cv"] = (
         agg["trace_lat_std"] / agg["trace_lat_mean"]
     ).fillna(0)
 
     return agg.drop(columns=["trace_lat_std"])
+
+
 def build_edge_table(trace_df):
-    span_to_service = (
-        trace_df
-        .set_index("spanID")["serviceName"]
-        .to_dict()
-    )
+    span_to_service = _span_to_service_map(trace_df)
 
     df = trace_df.dropna(subset=["parentSpanID", "spanID"]).copy()
     df["caller"] = df["parentSpanID"].map(span_to_service)
@@ -106,24 +113,21 @@ def build_edge_table(trace_df):
         (df["caller"] != df["callee"])
     ]
 
-    edges = (
-        edges
-        .groupby(["minute", "caller", "callee"])
-        .agg(
-            edge_reqcount=("spanID", "count"),
-            edge_lat_mean=("duration", "mean"),
-            edge_lat_p95=("duration", lambda x: x.quantile(0.95)),
-            edge_lat_p99=("duration", lambda x: x.quantile(0.99)),
-            edge_lat_std=("duration", "std"),
-        )
-        .reset_index()
+    g = edges.groupby(["minute", "caller", "callee"])
+    agg = g.agg(
+        edge_reqcount=("spanID", "count"),
+        edge_lat_mean=("duration", "mean"),
+        edge_lat_std=("duration", "std"),
     )
+    q = _quantiles(g["duration"], [0.95, 0.99], ["edge_lat_p95", "edge_lat_p99"])
+    edges = agg.join(q).reset_index()
 
     edges["edge_lat_cv"] = (
         edges["edge_lat_std"] / edges["edge_lat_mean"]
     ).fillna(0)
 
     return edges.drop(columns=["edge_lat_std"])
+
 
 def compute_in_edge_features(edges):
     in_edges = (
@@ -140,6 +144,7 @@ def compute_in_edge_features(edges):
 
     return in_edges
 
+
 def compute_out_edge_features(edges):
     out_edges = (
         edges
@@ -154,6 +159,7 @@ def compute_out_edge_features(edges):
     )
 
     return out_edges
+
 
 def compute_cp_features(cp_spans):
     cp = (
@@ -170,51 +176,64 @@ def compute_cp_features(cp_spans):
 
     return cp
 
+
+def _longest_paths(dur, parent):
+    """
+    Iterative (stack-based) longest-path-ending-at-each-span computation.
+    Equivalent to a memoized recursive DFS but avoids Python's recursion
+    limit on deep call chains and avoids redefining the closure per trace.
+    """
+    best_len = {}
+    best_prev = {}
+
+    for start in dur:
+        if start in best_len:
+            continue
+
+        stack = [start]
+        while stack:
+            s = stack[-1]
+            if s in best_len:
+                stack.pop()
+                continue
+
+            p = parent.get(s)
+            if p not in dur:
+                best_len[s] = dur[s]
+                best_prev[s] = None
+                stack.pop()
+            elif p in best_len:
+                best_len[s] = dur[s] + best_len[p]
+                best_prev[s] = p
+                stack.pop()
+            else:
+                stack.append(p)
+
+    return best_len, best_prev
+
+
 def mark_cp_spans(trace_df):
     trace_df = trace_df.copy()
-    trace_df["is_cp"] = False
 
-    for trace_id, df in trace_df.groupby("traceID"):
+    cp_span_ids = []
+
+    for _, df in trace_df.groupby("traceID"):
         dur = dict(zip(df["spanID"], df["duration"]))
         parent = dict(zip(df["spanID"], df["parentSpanID"]))
 
-        best_len = {}
-        best_prev = {}
+        best_len, best_prev = _longest_paths(dur, parent)
 
-        def longest_to(s):
-            if s in best_len:
-                return best_len[s]
-
-            p = parent.get(s)
-            if p not in dur:   # orphan or outside trace
-                best_len[s] = dur[s]
-                best_prev[s] = None
-            else:
-                best_len[s] = dur[s] + longest_to(p)
-                best_prev[s] = p
-
-            return best_len[s]
-
-        # Compute longest path ending at every span
-        for s in dur:
-            longest_to(s)
-
-        # Find CP endpoint
+        # Find CP endpoint and backtrack
         end = max(best_len, key=best_len.get)
-
-        # Backtrack CP
-        cp = []
         while end is not None:
-            cp.append(end)
+            cp_span_ids.append(end)
             end = best_prev[end]
 
-        trace_df.loc[
-            (trace_df["traceID"] == trace_id) &
-            (trace_df["spanID"].isin(cp)),
-            "is_cp"
-        ] = True
+    # Single vectorized assignment instead of one .loc scan per trace
+    trace_df["is_cp"] = trace_df["spanID"].isin(set(cp_span_ids))
 
     return trace_df
+
 
 def prep_trace_tt_ob(trace_df, input_freq="1min"):
     trace_df['minute'] = trace_df['datetime'].dt.floor(input_freq)
@@ -285,15 +304,15 @@ def prep_trace_ss(df, input_freq="1min"):
     # ------------------------------------------------
     # groupby minute + container
     # ------------------------------------------------
-    grouped = req_df.groupby(["minute", "container_name"])
+    g = req_df.groupby(["minute", "container_name"])["latency_ms"]
 
-    features = grouped["latency_ms"].agg(
+    features = g.agg(
         trace_reqcount="count",
         trace_lat_mean="mean",
         trace_lat_std="std",
-        trace_lat_p95=lambda x: x.quantile(0.95),
-        trace_lat_p99=lambda x: x.quantile(0.99),
     )
+    q = _quantiles(g, [0.95, 0.99], ["trace_lat_p95", "trace_lat_p99"])
+    features = features.join(q)
 
     # coefficient of variation
     features["trace_lat_cv"] = features["trace_lat_std"] / features["trace_lat_mean"]
