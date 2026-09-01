@@ -130,17 +130,22 @@ class NodeLocalModel(nn.Module):
 
 class NodeTCNModel(nn.Module):
     """
-    Per-node temporal autoencoder using a Temporal Convolutional Network (TCN).
-
-    Drop-in replacement for NodeLocalModel — identical forward signature and
-    output shape, swapping the GRU for a stack of causal dilated residual
-    Conv1d blocks.  Dilation doubles each level, giving a receptive field of
+    Per-node next-step value forecaster using a Temporal Convolutional
+    Network (TCN). Dilation doubles each level, giving a receptive field of
     ``(kernel_size - 1) * (2^num_levels - 1) + 1`` timesteps without any
     recurrent state.
 
+    Reads out the LAST timestep of the TCN's output (the representation
+    immediately preceding the forecast target) rather than pooling over the
+    whole window — pooling (e.g. attention-weighted averaging across time)
+    predicts a summary of the window's own content, which collapses to a
+    near-constant output for a next-step forecasting target since it never
+    conditions on recency. This mirrors NodeLSTMModel/NodeProbLSTMModel's
+    last-timestep readout.
+
     Architecture:
         Linear(F → H)  →  TCN blocks (causal, dilated residual)
-                       →  AttentionPooling over time
+                       →  last-timestep readout
                        →  Adapter MLP  →  Linear(H → F)
     """
 
@@ -158,6 +163,7 @@ class NodeTCNModel(nn.Module):
 
         # Project raw features into the hidden space
         self.encoder = nn.Linear(num_features, hidden_dim)
+        self.encoder_dropout = nn.Dropout(dropout)
 
         # Stacked causal-dilated TCN blocks (dilation: 1, 2, 4, …)
         blocks = []
@@ -167,8 +173,7 @@ class NodeTCNModel(nn.Module):
             blocks.append(_TCNBlock(in_ch, hidden_dim, kernel_size, dilation, dropout))
         self.tcn = nn.Sequential(*blocks)
 
-        # Temporal attention pooling (collapse the T dimension)
-        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.readout_dropout = nn.Dropout(dropout)
 
         # Adapter + reconstruction head — same as NodeLocalModel
         self.adapter = nn.Sequential(
@@ -178,30 +183,38 @@ class NodeTCNModel(nn.Module):
         )
         self.recon_head = nn.Linear(hidden_dim, num_features)
 
-    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            node_seq: list of T tensors each of shape [F].
+            x: [B, T, F] — B windows of T timesteps each, F features.
         Returns:
-            Tensor of shape [F] — predicted features for the next timestep.
+            Tensor of shape [B, F] — predicted features for the next
+            timestep, one prediction per window.
         """
-        # [1, T, F]
-        x = torch.stack(node_seq, dim=0).unsqueeze(0)
-        # Project to hidden: [1, T, H]
-        h = F.elu(self.encoder(x))
-        # TCN expects [B, C, T]
-        h = h.permute(0, 2, 1)  # [1, H, T]
-        h = self.tcn(h)  # [1, H, T]
-        h = h.permute(0, 2, 1)  # [1, T, H]
-        z, _ = self.temp_pool(h)  # [1, H]
+        h = F.elu(self.encoder(x))  # [B, T, H]
+        h = self.encoder_dropout(h)
+        h = h.permute(0, 2, 1)  # [B, H, T] — TCN expects channels-first
+        h = self.tcn(h)  # [B, H, T]
+        h = h.permute(0, 2, 1)  # [B, T, H]
+        z = h[:, -1, :]  # [B, H]
+        z = self.readout_dropout(z)
         z = self.adapter(z)
-        return self.recon_head(z).squeeze(0)  # [F]
+        return self.recon_head(z)  # [B, F]
 
 
 class NodeGRUModel(nn.Module):
     """
-    Per-node temporal autoencoder using a GRU.
-    Identical interface to NodeTCNModel and NodeLocalModel.
+    Per-node next-step value forecaster using a GRU.
+
+    Reads out the LAST timestep of the GRU's output (the state immediately
+    preceding the forecast target) rather than pooling over the whole
+    window — see NodeTCNModel's docstring for why pooling collapses to a
+    near-constant output on this task. Mirrors NodeLSTMModel's readout.
+
+    `dropout` is applied on the encoder output and on the readout
+    representation (in addition to nn.GRU's own inter-layer dropout, which
+    is a no-op when num_layers == 1) so the argument stays meaningful for
+    the common single-layer configuration.
     """
 
     def __init__(
@@ -216,6 +229,7 @@ class NodeGRUModel(nn.Module):
         self.hidden_dim = hidden_dim
 
         self.encoder = nn.Linear(num_features, hidden_dim)
+        self.encoder_dropout = nn.Dropout(dropout)
 
         # Batch first GRU: [B, T, H]
         self.gru = nn.GRU(
@@ -226,7 +240,7 @@ class NodeGRUModel(nn.Module):
             dropout=dropout if num_layers > 1 else 0.0,
         )
 
-        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.readout_dropout = nn.Dropout(dropout)
 
         self.adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
@@ -235,26 +249,39 @@ class NodeGRUModel(nn.Module):
         )
         self.recon_head = nn.Linear(hidden_dim, num_features)
 
-    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            node_seq: list of T tensors each of shape [F].
+            x: [B, T, F] — B windows of T timesteps each, F features.
         Returns:
-            Tensor of shape [F] — predicted features for the next timestep.
+            Tensor of shape [B, F] — predicted features for the next
+            timestep, one prediction per window.
         """
-        # [1, T, F]
-        x = torch.stack(node_seq, dim=0).unsqueeze(0)
-        h = F.elu(self.encoder(x))
-        gru_out, _ = self.gru(h)  # [1, T, H]
-        z, _ = self.temp_pool(gru_out)  # [1, H]
+        h = F.elu(self.encoder(x))  # [B, T, H]
+        h = self.encoder_dropout(h)
+        gru_out, _ = self.gru(h)  # [B, T, H]
+        z = gru_out[:, -1, :]  # [B, H]
+        z = self.readout_dropout(z)
         z = self.adapter(z)
-        return self.recon_head(z).squeeze(0)  # [F]
+        return self.recon_head(z)  # [B, F]
 
 
-class NodeXLSTMModel(nn.Module):
+class NodeLSTMModel(nn.Module):
     """
-    Per-node temporal autoencoder using an LSTM (xLSTM fallback).
+    Per-node next-step value forecaster using a plain LSTM.
     Identical interface to NodeGRUModel.
+
+    Reads out the LSTM's LAST timestep (the state immediately preceding the
+    forecast target) rather than pooling over the whole window — pooling
+    (e.g. attention-weighted averaging across time) predicts a summary of
+    the window's own content, which collapses to a near-constant output for
+    a next-step forecasting target since it never conditions on recency.
+    This mirrors NodeProbLSTMModel's `output[:, -1, :]` readout.
+
+    `dropout` is applied on the encoder output and on the readout
+    representation (in addition to nn.LSTM's own inter-layer dropout, which
+    is a no-op when num_layers == 1) so the argument stays meaningful for
+    the common single-layer configuration.
     """
 
     def __init__(
@@ -269,6 +296,7 @@ class NodeXLSTMModel(nn.Module):
         self.hidden_dim = hidden_dim
 
         self.encoder = nn.Linear(num_features, hidden_dim)
+        self.encoder_dropout = nn.Dropout(dropout)
 
         self.lstm = nn.LSTM(
             hidden_dim,
@@ -278,7 +306,7 @@ class NodeXLSTMModel(nn.Module):
             dropout=dropout if num_layers > 1 else 0.0,
         )
 
-        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.readout_dropout = nn.Dropout(dropout)
 
         self.adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
@@ -295,8 +323,10 @@ class NodeXLSTMModel(nn.Module):
             Tensor of shape [F] — predicted features for the next timestep.
         """
         h = F.elu(self.encoder(x))
+        h = self.encoder_dropout(h)
         lstm_out, _ = self.lstm(h)
-        z, _ = self.temp_pool(lstm_out)
+        z = lstm_out[:, -1, :]
+        z = self.readout_dropout(z)
         z = self.adapter(z)
         return self.recon_head(z)
 
@@ -551,8 +581,8 @@ class GlobalGRUsplitrca(nn.Module):
 
 class GlobalProbLSTMsplitrca(nn.Module):
     """
-    Server-side global model shell for the XLSTM variant.
-    Mirrors the public layers of ``NodeXLSTMModel``.
+    Server-side global model shell for the ProbLSTM variant.
+    Mirrors the public layers of ``NodeProbLSTMModel``.
     """
 
     def __init__(
@@ -575,10 +605,10 @@ class GlobalProbLSTMsplitrca(nn.Module):
         )
 
 
-class GlobalXLSTMsplitrca(nn.Module):
+class GlobalLSTMsplitrca(nn.Module):
     """
-    Server-side global model shell for the XLSTM variant.
-    Mirrors the public layers of ``NodeXLSTMModel``.
+    Server-side global model shell for the LSTM variant.
+    Mirrors the public layers of ``NodeLSTMModel``.
     """
 
     def __init__(

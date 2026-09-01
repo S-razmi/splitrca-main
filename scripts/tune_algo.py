@@ -53,14 +53,14 @@ warnings.filterwarnings("ignore")
 # ─────────────────────────────────────────────────────────────────────────────
 
 DEFAULT_ML_PARAMS: dict = {
-    "model": "xlstm",
+    "model": "lstm",
     "hidden": 16,
     "lr": 1e-3,
     "local_epoch": 1,
     "batch_size": 1,
     # model-specific defaults
-    "xlstm_layers": 1,
-    "xlstm_dropout": 0.1,
+    "lstm_layers": 1,
+    "lstm_dropout": 0.1,
     # unused-model defaults (required by downstream namespace checks)
     "gru_layers": 1,
     "gru_dropout": 0.0,
@@ -100,10 +100,10 @@ def load_ml_params(filepath: str) -> dict:
 
 def _fill_model_defaults(params: dict) -> dict:
     """Ensure all model-family keys exist (set to sensible defaults)."""
-    model = params.get("model", "xlstm")
+    model = params.get("model", "lstm")
 
     family_defaults: dict[str, dict] = {
-        "xlstm": {"xlstm_layers": 1, "xlstm_dropout": 0.1},
+        "lstm": {"lstm_layers": 1, "lstm_dropout": 0.1},
         "gru": {
             "gru_layers": 1,
             "gru_dropout": 0.0,

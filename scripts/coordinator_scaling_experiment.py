@@ -4,7 +4,7 @@ Coordinator Scaling Experiment for splitrca.
 
 Empirically validates the computational complexity table across four methods:
 
-  splitrca      — N per-node xLSTM forward passes per timestep   O(N·K)      streaming
+  splitrca      — N per-node LSTM forward passes per timestep   O(N·K)      streaming
   baro        — BOCPD + robust z-score on [T×N] raw data       O(T·N²)     batch
   pagerank    — per-timestep corrcoef[N×(W·F)] + PageRank      O(N²·W)     streaming
   pc_pagerank — PC causal discovery + PageRank on [T×N] data   O(N²·T·2ᵏ) batch
@@ -43,7 +43,7 @@ _REPO = Path(__file__).parent
 sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "RCAEval"))
 
-from model.models import NodeXLSTMModel
+from model.models import NodeLSTMModel
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -215,9 +215,9 @@ def _model_bytes(m: torch.nn.Module) -> int:
 # ===========================================================================
 
 
-def _build_models(N: int, F: int, hidden_dim: int, device: str) -> List[NodeXLSTMModel]:
+def _build_models(N: int, F: int, hidden_dim: int, device: str) -> List[NodeLSTMModel]:
     return [
-        NodeXLSTMModel(num_features=F, hidden_dim=hidden_dim).to(device).eval()
+        NodeLSTMModel(num_features=F, hidden_dim=hidden_dim).to(device).eval()
         for _ in range(N)
     ]
 
@@ -239,7 +239,7 @@ def measure_splitrca_training(
     lr: float = 1e-3,
     seed: int = 42,
 ) -> Dict:
-    """Train N independent xLSTM models for 1 epoch. Returns per-node timing."""
+    """Train N independent LSTM models for 1 epoch. Returns per-node timing."""
     torch.manual_seed(seed)
     T, n_feat = data.shape[1], data.shape[2]
     W = WINDOW_SIZE
@@ -253,7 +253,7 @@ def measure_splitrca_training(
 
     # Warm up GPU with one throwaway forward+backward before timing
     _warmup = (
-        NodeXLSTMModel(num_features=n_feat, hidden_dim=hidden_dim).to(device).train()
+        NodeLSTMModel(num_features=n_feat, hidden_dim=hidden_dim).to(device).train()
     )
     _wopt = torch.optim.Adam(_warmup.parameters(), lr=lr)
     _win = _seq_to_tensors(data[0, :W], device)
@@ -265,7 +265,7 @@ def measure_splitrca_training(
     for idx in range(N):
         # One model + optimizer per node — realistic memory footprint
         m = (
-            NodeXLSTMModel(num_features=n_feat, hidden_dim=hidden_dim)
+            NodeLSTMModel(num_features=n_feat, hidden_dim=hidden_dim)
             .to(device)
             .train()
         )

@@ -128,7 +128,7 @@ class AblationConfig:
         if self.experiment_name:
             return self.experiment_name
 
-        parts = ["GS"] if self.use_gs_rca else ["SumRCA"]
+        parts = []
         if not self.use_floor_removal:
             parts.append("no_floor")
         if not self.use_confidence_weighting:
@@ -153,7 +153,7 @@ class AblationConfig:
             parts.append(self.ad_mode + "_ad")
         if self.signal_vote_threshold != 3:
             parts.append(f"vote_{self.signal_vote_threshold}of4")
-        return "_".join(parts)
+        return "_".join(parts) if parts else "default"
 
     def save(self, out_dir: str | Path) -> str:
         path = Path(out_dir) / "ablation_config.json"

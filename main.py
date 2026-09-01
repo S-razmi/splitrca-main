@@ -548,8 +548,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model",
-        choices=["dummy", "splitrca", "tcn", "gru", "xlstm", "xlstm", "transformer"],
-        default="problstm",
+        choices=[
+            "dummy",
+            "splitrca",
+            "tcn",
+            "gru",
+            "lstm",
+            "problstm",
+            "transformer",
+        ],
+        default="lstm",
         help="Which model to use",
     )
     parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
@@ -564,10 +572,16 @@ if __name__ == "__main__":
         "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
     )
     parser.add_argument(
-        "--local_epoch", type=int, default=1, help="number of local epochs;"
+        "--local_epoch", type=int, default=5, help="number of local epochs;"
     )
     parser.add_argument(
-        "--lr", type=float, default=0.01, help="learning rate for inner solver;"
+        "--lr",
+        type=float,
+        default=0.01,
+        help="learning rate for inner solver; 0.1 was tuned for problstm's "
+        "variance-clamped NLL loss and destabilizes plain MSE/Huber "
+        "regression (e.g. --model lstm), causing training to collapse to a "
+        "near-constant prediction.",
     )
     parser.add_argument(
         "--hidden", type=int, default=64, help="Number of hidden units."
@@ -790,13 +804,34 @@ if __name__ == "__main__":
         help="Dropout probability for GRU (only applied if gru_layers > 1).",
     )
     parser.add_argument(
-        "--xlstm_layers", type=int, default=1, help="Number of layers in xLSTM."
+        "--lstm_layers",
+        type=int,
+        default=1,
+        help="Number of layers in the LSTM (used by both --model lstm and --model problstm).",
     )
     parser.add_argument(
-        "--xlstm_dropout",
+        "--lstm_dropout",
         type=float,
         default=0.1,
-        help="Dropout probability for xLSTM.",
+        help="Dropout probability for the LSTM (used by both --model lstm and --model problstm).",
+    )
+    parser.add_argument(
+        "--weight_decay",
+        type=float,
+        default=0.0,
+        help="L2 weight decay (Adam) applied to every per-node optimizer.",
+    )
+    parser.add_argument(
+        "--lr_factor",
+        type=float,
+        default=0.5,
+        help="Factor by which each per-node LR is reduced on plateau (ReduceLROnPlateau).",
+    )
+    parser.add_argument(
+        "--lr_patience",
+        type=int,
+        default=3,
+        help="Number of local epochs with no train-loss improvement before reducing a node's LR.",
     )
     parser.add_argument(
         "--transformer_layers",

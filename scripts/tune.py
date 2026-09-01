@@ -82,9 +82,9 @@ def get_min_normal_steps(processed_dir: str, data_group) -> int:
 
 def suggest_hyperparams(trial: optuna.Trial, max_window_sum: int) -> dict:
     """Return a dict of hyperparameters sampled by Optuna."""
-    # model = trial.suggest_categorical("model", ["gru", "tcn", "xlstm", "transformer"])
-    # model = trial.suggest_categorical("model", ["xlstm"])
-    model = "xlstm"
+    # model = trial.suggest_categorical("model", ["gru", "tcn", "lstm", "transformer"])
+    # model = trial.suggest_categorical("model", ["lstm"])
+    model = "lstm"
     params = dict(
         # ── architecture ──────────────────────────────────────────────────
         model=model,
@@ -149,12 +149,12 @@ def suggest_hyperparams(trial: optuna.Trial, max_window_sum: int) -> dict:
             tcn_kernel=3,
             tcn_dropout=0.1,
         )
-    elif model == "xlstm":
+    elif model == "lstm":
         params.update(
-            # xlstm_layers=trial.suggest_int("xlstm_layers", 1, 4),
-            # xlstm_dropout=trial.suggest_float("xlstm_dropout", 0.0, 0.5),
-            xlstm_layers=1,
-            xlstm_dropout=0.1,
+            # lstm_layers=trial.suggest_int("lstm_layers", 1, 4),
+            # lstm_dropout=trial.suggest_float("lstm_dropout", 0.0, 0.5),
+            lstm_layers=1,
+            lstm_dropout=0.1,
         )
     elif model == "transformer":
         params.update(

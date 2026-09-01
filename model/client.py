@@ -12,6 +12,93 @@ from model.ablation import AblationConfig
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
 
 
+# =============================================================================
+# RECONSTRUCTION METHODS
+# =============================================================================
+#
+# A reconstruction method turns one node model's raw forward() output into:
+#   - a scalar training loss
+#   - a per-timestep anomaly score (used by calibrate_values/find_anomalies/
+#     find_root_cause exactly the same way regardless of method)
+#   - the predicted value trajectory ("mu")
+#   - any extra per-timestep diagnostics worth persisting to the node-loss-map
+#     (e.g. predictive std for a probabilistic method). Methods that don't
+#     produce extra diagnostics simply declare no extra_field_names.
+#
+# This is what lets RCAClient train/calibrate/evaluate stay identical for
+# every model family — only the method used to turn model output into
+# loss/score changes.
+
+
+class ReconstructionMethod:
+    extra_field_names: tuple = ()
+
+    def compute(self, raw_output, target):
+        """
+        raw_output: whatever node_model(window) returned for one node,
+                    covering ALL windows in the input sequence.
+        target: [T, F] ground-truth next-step values (T == num_windows - 1).
+        Returns:
+            loss:  scalar tensor used for backprop
+            score: [T] per-timestep anomaly score
+            mu:    [T, F] predicted values
+            extra: dict[str, Tensor[T, F]] additional per-timestep diagnostics,
+                   keyed by the names in `extra_field_names`
+        """
+        raise NotImplementedError
+
+
+class ProbabilisticMethod(ReconstructionMethod):
+    """problstm: the node model predicts a per-timestep Gaussian (mu, cov).
+    Loss and anomaly score are both the Gaussian NLL; the predictive std is
+    persisted as an extra diagnostic."""
+
+    extra_field_names = ("std_h",)
+
+    def compute(self, raw_output, target):
+        mu_full, cov_full = raw_output
+        mu, cov = mu_full[:-1], cov_full[:-1]
+        dist = torch.distributions.MultivariateNormal(loc=mu, covariance_matrix=cov)
+        nll = -dist.log_prob(target)
+        return nll.mean(), nll, mu, {"std_h": dist.stddev}
+
+
+class DeterministicMethod(ReconstructionMethod):
+    """lstm / gru / tcn: the node model predicts the next-step feature vector
+    directly (one [B, F] tensor per window, B-1 of which have a target — see
+    each model's forward() docstring in model/models.py). The anomaly score
+    is the per-timestep MSE. The training loss is Huber (smooth L1) instead
+    of raw MSE: unlike ProbabilisticMethod, where a large residual is
+    tempered by the (clamped) predicted variance, a plain squared error has
+    no such bound — one outlier window can spike the loss and blow the
+    gradient up. Huber caps that growth to linear beyond delta=1.0 while
+    staying identical to MSE near zero, without changing what's reported."""
+
+    def compute(self, raw_output, target):
+        mu = raw_output[:-1]
+        se = (mu - target) ** 2
+        per_step = se.mean(dim=-1)
+        loss = F.smooth_l1_loss(mu, target)
+        return loss, per_step, mu, {}
+
+
+_RECON_METHODS = {
+    "problstm": ProbabilisticMethod,
+    "lstm": DeterministicMethod,
+    "gru": DeterministicMethod,
+    "tcn": DeterministicMethod,
+}
+
+
+def get_recon_method(model_name):
+    if model_name not in _RECON_METHODS:
+        raise ValueError(
+            f"No reconstruction method registered for model '{model_name}'. "
+            f"RCAClient currently supports: {sorted(_RECON_METHODS)}."
+        )
+    return _RECON_METHODS[model_name]()
+
+
 class RCAClient:
     def __init__(
         self,
@@ -25,9 +112,11 @@ class RCAClient:
         args,
         split_report: str = None,
         node_feature_indices: dict = None,  # {node_name: [feat_idx, ...]} — per-node available features
+        node_schedulers: dict = None,  # {node_name: LRScheduler} — optional, stepped once per local epoch
     ):
         self.node_models = {name: m.to(args.device) for name, m in node_models.items()}
         self.node_optimizers = node_optimizers
+        self.node_schedulers = node_schedulers or {}
         self.node_registry = (
             node_registry  # stable global ordering; index i == registry[i]
         )
@@ -40,6 +129,7 @@ class RCAClient:
         # Per-node feature indices: only the features available for each node are used.
         # Empty dict means all features are used for every node (backward-compat fallback).
         self.node_feature_indices = node_feature_indices or {}
+        self.recon_method = get_recon_method(args.model)
 
         self.train_stats = {
             "trainLosses": [],
@@ -68,6 +158,8 @@ class RCAClient:
 
             train_fault_counts = {}
             train_fault_losses = {}
+            node_epoch_loss_sum = {name: 0.0 for name in self.node_models}
+            node_epoch_loss_count = {name: 0 for name in self.node_models}
 
             for sample in train_loader:
                 sample = sample[0]
@@ -117,22 +209,14 @@ class RCAClient:
                     node_model = self.node_models[node_name]
                     node_opt = self.node_optimizers[node_name]
                     node_idx = node_info[node_name][0]
-                    feat_idx = self.node_feature_indices.get(node_name)
+                    feat_idx = self.node_feature_indices[node_name]
                     # Slice this node's features across the window
                     node_opt.zero_grad()
-                    mu, cov = node_model(
-                        input_windows[:, :, node_idx, feat_idx]
-                    )  # [f_n] or [F]
-                    dist = torch.distributions.MultivariateNormal(
-                        loc=mu[:-1], covariance_matrix=cov[:-1]
+                    raw_output = node_model(input_windows[:, :, node_idx, feat_idx])
+                    loss, _, _, _ = self.recon_method.compute(
+                        raw_output, normal_seq[window_size:, node_idx, feat_idx]
                     )
 
-                    nll = -dist.log_prob(normal_seq[window_size:, node_idx, feat_idx])
-
-                    loss = nll.mean()
-
-                    # # if self.args.model != "dummy":
-                    # loss.backward()
                     loss.backward()
 
                     # Check gradients BEFORE optimizer update
@@ -167,6 +251,8 @@ class RCAClient:
 
                     total_loss += loss.item()
                     trained_nodes += 1
+                    node_epoch_loss_sum[node_name] += loss.item()
+                    node_epoch_loss_count[node_name] += 1
 
                 avg_node_loss = total_loss / max(1, trained_nodes)
                 batch_loss_rec += avg_node_loss
@@ -177,6 +263,15 @@ class RCAClient:
             if ep == 0 and current_sample_steps > 0:
                 avg_s_loss = current_sample_loss_sum / current_sample_steps
                 train_fault_losses[ft].append(avg_s_loss)
+
+            # --- Learning-rate adaptation: one step per node per local epoch ---
+            for node_name, scheduler in self.node_schedulers.items():
+                if node_epoch_loss_count[node_name] > 0:
+                    node_avg_loss = (
+                        node_epoch_loss_sum[node_name]
+                        / node_epoch_loss_count[node_name]
+                    )
+                    scheduler.step(node_avg_loss)
 
             # End of Epoch Stats
             avg_rec = batch_loss_rec / max(1, batch_count)
@@ -242,12 +337,11 @@ class RCAClient:
                     local_idx, _ = node_info[node_name]
                     node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
-                    mu, cov = node_model(input_window[:, :, local_idx, feat_idx])
-                    dist = torch.distributions.MultivariateNormal(
-                        loc=mu[:-1], covariance_matrix=cov[:-1]
+                    raw_output = node_model(input_window[:, :, local_idx, feat_idx])
+                    _, score, _, _ = self.recon_method.compute(
+                        raw_output, seq[window_size:, local_idx, feat_idx]
                     )
-                    nll = -dist.log_prob(seq[window_size:, local_idx, feat_idx])
-                    per_step_nll[:, reg_idx] = nll
+                    per_step_nll[:, reg_idx] = score
 
                 per_step_nll = per_step_nll.cpu()
                 pre_fault_steps = max(0, t_fault - window_size)
@@ -342,9 +436,12 @@ class RCAClient:
                 mu_h = torch.zeros(
                     (seq.shape[0] - window_size, num_registry, seq.shape[2])
                 ).to(device)
-                std_h = torch.zeros(
-                    (seq.shape[0] - window_size, num_registry, seq.shape[2])
-                ).to(device)
+                extra_h = {
+                    key: torch.zeros(
+                        (seq.shape[0] - window_size, num_registry, seq.shape[2])
+                    ).to(device)
+                    for key in self.recon_method.extra_field_names
+                }
                 per_step_nll = torch.zeros(
                     (seq.shape[0] - window_size, num_registry)
                 ).to(device)
@@ -356,18 +453,17 @@ class RCAClient:
 
                     node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
-                    mu, cov = node_model(
+                    raw_output = node_model(
                         input_window[:, :, local_idx, feat_idx]
                     )  # [T, f_n]
-                    dist = torch.distributions.MultivariateNormal(
-                        loc=mu[:-1], covariance_matrix=cov[:-1]
+                    _, score, mu, extra = self.recon_method.compute(
+                        raw_output, seq[window_size:, local_idx, feat_idx]
                     )
 
-                    nll = -dist.log_prob(seq[window_size:, local_idx, feat_idx])
-
-                    mu_h[:, reg_idx, feat_idx] = mu[:-1]
-                    std_h[:, reg_idx, feat_idx] = dist.stddev
-                    per_step_nll[:, reg_idx] = nll
+                    mu_h[:, reg_idx, feat_idx] = mu
+                    for key, val in extra.items():
+                        extra_h[key][:, reg_idx, feat_idx] = val
+                    per_step_nll[:, reg_idx] = score
 
                 per_step_nll = per_step_nll.cpu()
 
@@ -441,30 +537,32 @@ class RCAClient:
                         if rc_ranking is not None
                         else np.array([], dtype=np.float32)
                     )
-                    sample_diag_data[fault_type].append(
-                        {
-                            "sample_idx": sample_idx,
-                            "run": sample.run,
-                            "root_cause": sample.root_cause,
-                            "fault_type": fault_type,
-                            "t_fault": t_fault,
-                            "detection_time": detection_time,
-                            "node_names": list(self.node_registry),
-                            "feature_names": feature_names,
-                            "input_data": seq.detach().cpu().numpy(),
-                            "node_info": node_info,
-                            "mu_h": mu_h.detach().cpu().numpy(),
-                            "std_h": std_h.detach().cpu().numpy(),
-                            "per_step_nll": per_step_nll.numpy(),
-                            "calibrated_nll_hist": calibrated_nll_hist.numpy(),
-                            "labels": np.array(processed_labels, dtype=np.int8),
-                            "rc_ranking_order": ranked_names,
-                            "rc_ranking_probs": rc_probs,
-                            "ac1": _rca_ac1,
-                            "ac3": _rca_ac3,
-                            "ac5": _rca_ac5,
-                        }
-                    )
+                    diag_entry = {
+                        "sample_idx": sample_idx,
+                        "run": sample.run,
+                        "root_cause": sample.root_cause,
+                        "fault_type": fault_type,
+                        "t_fault": t_fault,
+                        "detection_time": detection_time,
+                        "node_names": list(self.node_registry),
+                        "feature_names": feature_names,
+                        "input_data": seq.detach().cpu().numpy(),
+                        "node_info": node_info,
+                        "mu_h": mu_h.detach().cpu().numpy(),
+                        "per_step_nll": per_step_nll.numpy(),
+                        "calibrated_nll_hist": calibrated_nll_hist.numpy(),
+                        "labels": np.array(processed_labels, dtype=np.int8),
+                        "rc_ranking_order": ranked_names,
+                        "rc_ranking_probs": rc_probs,
+                        "ac1": _rca_ac1,
+                        "ac3": _rca_ac3,
+                        "ac5": _rca_ac5,
+                    }
+                    # Extra per-method diagnostics (e.g. std_h for problstm) —
+                    # methods that don't produce any leave extra_h empty.
+                    for key, val in extra_h.items():
+                        diag_entry[key] = val.detach().cpu().numpy()
+                    sample_diag_data[fault_type].append(diag_entry)
 
                 # Per-sample TP/FN for the table (detection = at least one confirmed alarm in fault window)
                 if detected:
@@ -537,7 +635,14 @@ class RCAClient:
             write_csv_file(self.name, csv_file, loader_name, fault_rows, normal_rows)
 
         if sample_diag_data:
-            save_node_loss_map(self.name, loader_name, save_dir, sample_diag_data)
+            save_node_loss_map(
+                self.name,
+                loader_name,
+                save_dir,
+                sample_diag_data,
+                node_registry=self.node_registry,
+                node_feature_indices=self.node_feature_indices,
+            )
 
         per_node_val_loss = {
             name: (
@@ -680,37 +785,92 @@ def write_csv_file(name, csv_file, loader_name, fault_rows, normal_rows):
         )
 
 
-def save_node_loss_map(name, loader_name, save_dir, node_loss_sequences):
+def save_node_loss_map(
+    name,
+    loader_name,
+    save_dir,
+    node_loss_sequences,
+    node_registry=None,
+    node_feature_indices=None,
+):
     """Write the per-sample reporting data (mu_h, std_h, per_step_nll,
     calibrated_nll_hist, RCA ranking, ...) to a single HDF5 file, grouped
     /{fault_type}/{sample_idx}/. Arrays are stored as datasets; everything
     else (run id, ground truth, ranking order, ...) as JSON-encoded attrs.
+
+    Two index spaces coexist in this file and are NOT interchangeable:
+      - registry index (0..len(node_registry)-1): axis 1 of mu_h/std_h/
+        per_step_nll/calibrated_nll_hist. Position of a node in the sorted,
+        SERVICE-nodes-only `node_registry` (this is the "node_names" attr
+        already written per sample, and is also written once at the file
+        root below for direct lookup without opening a sample group).
+      - local/graph index (node_info[name][0]): axis 1 of input_data. Indexes
+        into THIS SAMPLE's full node list (service + infra nodes), which is
+        why it disagrees with the registry index and has a different length.
+
+    `node_feature_indices` ({node_name: [feat_idx, ...]}) records, per node,
+    which columns of `feature_names` that node's model was actually trained
+    on / predicts — i.e. the feature axis of its raw (un-padded) forward()
+    output, in order. mu_h/std_h are already padded out to the full
+    feature_names width (see RCAClient.evaluate), so mu_h[:, reg_idx,
+    feat_idx] for feat_idx in this list gives the real prediction; any other
+    feature index for that node was never predicted (stays zero) because it
+    wasn't part of that node's training feature set.
     """
     import json
 
     import h5py
 
+    # Fixed base array datasets, always present regardless of reconstruction method.
+    _BASE_ARRAY_KEYS = (
+        "mu_h",
+        "input_data",
+        "per_step_nll",
+        "calibrated_nll_hist",
+    )
+    _META_KEYS = {
+        "sample_idx",
+        "run",
+        "root_cause",
+        "fault_type",
+        "t_fault",
+        "detection_time",
+        "node_names",
+        "feature_names",
+        "node_info",
+        "rc_ranking_order",
+        "ac1",
+        "ac3",
+        "ac5",
+        "labels",
+        "rc_ranking_probs",
+    }
+
     fname = os.path.join(save_dir, f"node_loss_map_{name}_{loader_name}.h5")
     with h5py.File(fname, "w") as f:
+        # File-level lookup tables (constant across every sample/fault_type
+        # in this file — stored once here instead of duplicated per sample).
+        if node_registry is not None:
+            f.attrs["node_registry"] = json.dumps(list(node_registry))
+        if node_feature_indices is not None:
+            f.attrs["node_feature_indices"] = json.dumps(
+                {k: list(v) for k, v in node_feature_indices.items()}
+            )
+
         for fault_type, samples in node_loss_sequences.items():
             fault_group = f.create_group(fault_type)
             for sample_data in samples:
                 grp = fault_group.create_group(str(sample_data["sample_idx"]))
-                grp.create_dataset("mu_h", data=sample_data["mu_h"], compression="gzip")
-                grp.create_dataset(
-                    "std_h", data=sample_data["std_h"], compression="gzip"
-                )
-                grp.create_dataset(
-                    "input_data", data=sample_data["input_data"], compression="gzip"
-                )
-                grp.create_dataset(
-                    "per_step_nll", data=sample_data["per_step_nll"], compression="gzip"
-                )
-                grp.create_dataset(
-                    "calibrated_nll_hist",
-                    data=sample_data["calibrated_nll_hist"],
-                    compression="gzip",
-                )
+                for key in _BASE_ARRAY_KEYS:
+                    grp.create_dataset(
+                        key, data=sample_data[key], compression="gzip"
+                    )
+                # Extra per-method diagnostics (e.g. std_h for problstm) —
+                # any array key beyond the fixed base set is persisted here.
+                for key, value in sample_data.items():
+                    if key in _BASE_ARRAY_KEYS or key in _META_KEYS:
+                        continue
+                    grp.create_dataset(key, data=value, compression="gzip")
                 grp.create_dataset("labels", data=sample_data["labels"])
                 grp.create_dataset(
                     "rc_ranking_probs", data=sample_data["rc_ranking_probs"]

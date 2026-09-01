@@ -13,9 +13,9 @@ from model.models import (
     GlobalTCNsplitrca,
     NodeGRUModel,
     GlobalGRUsplitrca,
-    NodeXLSTMModel,
+    NodeLSTMModel,
     NodeProbLSTMModel,
-    GlobalXLSTMsplitrca,
+    GlobalLSTMsplitrca,
     GlobalProbLSTMsplitrca,
     NodeTransformerModel,
     GlobalTransformersplitrca,
@@ -216,6 +216,7 @@ def setup_devices(splited_data, args):
         # --- Build one model + optimizer per registered node ---
         node_models = {}
         node_optimizers = {}
+        node_schedulers = {}
         for name in node_registry:
             feat_indices = node_feature_indices.get(name)
             node_feat_count = (
@@ -240,19 +241,19 @@ def setup_devices(splited_data, args):
                     num_layers=args.gru_layers,
                     dropout=args.gru_dropout,
                 )
-            elif args.model == "xlstm":
-                m = NodeXLSTMModel(
+            elif args.model == "lstm":
+                m = NodeLSTMModel(
                     node_feat_count,
                     hidden_dim=args.hidden,
-                    num_layers=args.xlstm_layers,
-                    dropout=args.xlstm_dropout,
+                    num_layers=args.lstm_layers,
+                    dropout=args.lstm_dropout,
                 )
             elif args.model == "problstm":
                 m = NodeProbLSTMModel(
                     node_feat_count,
                     hidden_dim=args.hidden,
-                    num_layers=args.xlstm_layers,
-                    dropout=args.xlstm_dropout,
+                    num_layers=args.lstm_layers,
+                    dropout=args.lstm_dropout,
                 )
             elif args.model == "transformer":
                 m = NodeTransformerModel(
@@ -265,7 +266,15 @@ def setup_devices(splited_data, args):
             else:
                 m = NodeLocalModel(node_feat_count, args.hidden)
             node_models[name] = m
-            node_optimizers[name] = torch.optim.Adam(m.parameters(), lr=args.lr)
+            node_optimizers[name] = torch.optim.Adam(
+                m.parameters(), lr=args.lr, weight_decay=args.weight_decay
+            )
+            node_schedulers[name] = torch.optim.lr_scheduler.ReduceLROnPlateau(
+                node_optimizers[name],
+                mode="min",
+                factor=args.lr_factor,
+                patience=args.lr_patience,
+            )
 
         clients.append(
             RCAClient(
@@ -279,6 +288,7 @@ def setup_devices(splited_data, args):
                 args,
                 split_report=split_report,
                 node_feature_indices=node_feature_indices,
+                node_schedulers=node_schedulers,
             )
         )
 
@@ -298,19 +308,19 @@ def setup_devices(splited_data, args):
             num_layers=args.gru_layers,
             dropout=args.gru_dropout,
         )
-    elif args.model == "xlstm":
-        smodel = GlobalXLSTMsplitrca(
+    elif args.model == "lstm":
+        smodel = GlobalLSTMsplitrca(
             num_node_features,
             hidden_dim=args.hidden,
-            num_layers=args.xlstm_layers,
-            dropout=args.xlstm_dropout,
+            num_layers=args.lstm_layers,
+            dropout=args.lstm_dropout,
         )
     elif args.model == "problstm":
         smodel = GlobalProbLSTMsplitrca(
             num_node_features,
             hidden_dim=args.hidden,
-            num_layers=args.xlstm_layers,
-            dropout=args.xlstm_dropout,
+            num_layers=args.lstm_layers,
+            dropout=args.lstm_dropout,
         )
     elif args.model == "transformer":
         smodel = GlobalTransformersplitrca(
