@@ -9,6 +9,7 @@ from datetime import datetime
 from model.ablation import AblationConfig, SIGNAL_KEYS, str2bool
 from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
+from utils.utils import discover_dataset_dir
 from utils.report import (
     aggregate_eval_details,
     aggregate_repeat_results,
@@ -16,32 +17,12 @@ from utils.report import (
 )
 
 
-def discover_dataset_dir(preprocessed_data_dir: Path):
-    # --- Discover all candidate dataset directories (2 levels deep under processed_dir) ---
-    all_dirs = [
-        tb
-        for phase in sorted(preprocessed_data_dir.iterdir())
-        if phase.is_dir()
-        for tb in sorted(phase.iterdir())
-        if tb.is_dir()
-    ]
-    if args.data_group != ["all"]:
-        all_dirs = [d for d in all_dirs if d.name in args.data_group]
-
-    if not all_dirs:
-        print(
-            f"⚠️  No datasets found under '{args.processed_dir}' matching {args.data_group}"
-        )
-        return None
-
-    print(f"\n📂 Found {len(all_dirs)} dataset(s): {[d.name for d in all_dirs]}\n")
-    return all_dirs
-
-
 def process_splitrca(args, parent_dir=None, split_seed=None):
     ablation_config = AblationConfig.from_args(args)
     preprocessed_root = Path(args.processed_dir)
-    all_dirs = discover_dataset_dir(preprocessed_root)
+    all_dirs = discover_dataset_dir(
+        data_group=args.data_group, preprocessed_data_dir=preprocessed_root
+    )
 
     # Create output folder — inside parent_dir when running repeats
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
