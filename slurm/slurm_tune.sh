@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-2
-#SBATCH --output=slurm_logs/tune.%N.%A_%a.out
-#SBATCH --error=slurm_logs/tune.%N.%A_%a.err
+#SBATCH --output=slurm_logs/tune.%A_%a.out
+#SBATCH --error=slurm_logs/tune.%A_%a.err
 #SBATCH --time=0-150:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=128G

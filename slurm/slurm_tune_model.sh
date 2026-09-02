@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-3
-#SBATCH --output=slurm_logs/tune_model.%N.%A_%a.out
-#SBATCH --error=slurm_logs/tune_model.%N.%A_%a.err
+#SBATCH --output=slurm_logs/tune_model.%A_%a.out
+#SBATCH --error=slurm_logs/tune_model.%A_%a.err
 #SBATCH --time=0-72:00:00
 #SBATCH --mem=64G
 
@@ -62,9 +62,9 @@ python scripts/tune_model.py \
     --study_name "$STUDY_NAME" \
     --storage "sqlite:///$DB_PATH" \
     --algo_params_file "$ALGO_PARAMS_FILE" \
-    --n_trials 300 \
+    --n_trials 100 \
     --n_jobs 4 \
-    --num_rounds 5 \
+    --num_rounds 10 \
     --seed 123 \
     --from_cache True
 

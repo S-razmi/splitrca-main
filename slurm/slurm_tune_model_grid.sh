@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-127
-#SBATCH --output=slurm_logs/grid_model.%N.%A_%a.out
-#SBATCH --error=slurm_logs/grid_model.%N.%A_%a.err
+#SBATCH --output=slurm_logs/grid_model.%A_%a.out
+#SBATCH --error=slurm_logs/grid_model.%A_%a.err
 #SBATCH --time=0-02:00:00
 #SBATCH --mem=32G
 

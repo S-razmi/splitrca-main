@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-2
-#SBATCH --output=slurm_logs/best.%N.%A_%a.out
-#SBATCH --error=slurm_logs/best.%N.%A_%a.err
+#SBATCH --output=slurm_logs/best.%A_%a.out
+#SBATCH --error=slurm_logs/best.%A_%a.err
 #SBATCH --time=0-72:00:00
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8

@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-50
-#SBATCH --output=slurm_logs/ablation.%N.%A_%a.out
-#SBATCH --error=slurm_logs/ablation.%N.%A_%a.err
+#SBATCH --output=slurm_logs/ablation.%A_%a.out
+#SBATCH --error=slurm_logs/ablation.%A_%a.err
 #SBATCH --time=0-6:00:00
 #SBATCH --gres=gpu:1
 #SBATCH --mem=64G

@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-14          # 5 methods × 3 datasets = 15 tasks (0-indexed)
-#SBATCH --output=slurm_logs/tune_ad.%N.%A_%a.out
-#SBATCH --error=slurm_logs/tune_ad.%N.%A_%a.err
+#SBATCH --output=slurm_logs/tune_ad.%A_%a.out
+#SBATCH --error=slurm_logs/tune_ad.%A_%a.err
 #SBATCH --time=0-24:00:00
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=32G

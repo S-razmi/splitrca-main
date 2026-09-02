@@ -25,8 +25,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --array=0-119
 #SBATCH --account=DPS
-#SBATCH --output=slurm_logs/scaling.%N.%A_%a.out
-#SBATCH --error=slurm_logs/scaling.%N.%A_%a.err
+#SBATCH --output=slurm_logs/scaling.%A_%a.out
+#SBATCH --error=slurm_logs/scaling.%A_%a.err
 #SBATCH --time=0-04:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4

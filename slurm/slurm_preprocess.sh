@@ -7,8 +7,8 @@
 #SBATCH --array=0-5
 #SBATCH --mem=64G
 #SBATCH --time=0-72:00:00
-#SBATCH --output=slurm_logs/preprocess.%N.%A_%a.out
-#SBATCH --error=slurm_logs/preprocess.%N.%A_%a.err
+#SBATCH --output=slurm_logs/preprocess.%A_%a.out
+#SBATCH --error=slurm_logs/preprocess.%A_%a.err
 
 echo "=== SLURM preprocess started on $(hostname) at $(date) ==="
 export PATH=/usr/local/cuda-12.1/bin:$PATH

@@ -5,8 +5,8 @@
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
 #SBATCH --array=0-83          # 28 methods × 3 datasets = 84 tasks (0-indexed)
-#SBATCH --output=slurm_logs/baselines.%N.%A_%a.out
-#SBATCH --error=slurm_logs/baselines.%N.%A_%a.err
+#SBATCH --output=slurm_logs/baselines.%A_%a.out
+#SBATCH --error=slurm_logs/baselines.%A_%a.err
 #SBATCH --time=0-72:00:00
 #SBATCH --mem=64G
 
