@@ -36,7 +36,7 @@ mkdir -p slurm_logs
 MODELS=("lstm" "gru" "tcn" "transformer")
 
 # Dataset(s) used for every model's tuning run — override here if needed.
-DATA_GROUP="RE2-SS"
+DATA_GROUP="RE2-TT"
 
 MODEL="${MODELS[$SLURM_ARRAY_TASK_ID]}"
 STUDY_NAME="splitrca_tune_model_${MODEL}"

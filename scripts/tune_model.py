@@ -193,6 +193,7 @@ def build_args(
         from_cache=cli_args.from_cache,
         input_freq=cli_args.input_freq,
         split_ratio=cli_args.split_ratio,
+        normalization=cli_args.normalization,
         repeat=None,
         save_weights=cli_args.save_weights,
         save_pickles=cli_args.save_pickles,
@@ -280,6 +281,7 @@ def objective(
                 input_freq=args.input_freq,
                 exclude_features=exclude_features,
                 normalization_window_size=args.normalization_window_size,
+                normalization=args.normalization,
             )
         except Exception as exc:
             print(
@@ -304,6 +306,7 @@ def objective(
             for _ in range(1, args.num_rounds + 1):
                 for client in clients:
                     client.train(args.local_epoch)
+                    client.calibrate()
                 if args.enable_fl:
                     server.aggregate_weights(clients, weighted=True)
                     for client in clients:
@@ -352,13 +355,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         type=str,
-        required=True,
+        # required=True,
+        default="gru",
         choices=["lstm", "gru", "tcn", "transformer"],
         help="Model family to tune. 'tcn' is the CNN-based node model.",
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
-    parser.add_argument("--n_trials", type=int, default=50)
+    parser.add_argument("--n_trials", type=int, default=100)
     parser.add_argument("--n_jobs", type=int, default=1)
     parser.add_argument("--study_name", type=str, default=None)
     parser.add_argument("--storage", type=str, default=None)
@@ -381,19 +385,32 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr_patience", type=int, default=8)
 
     # ── Dataset / experiment ──────────────────────────────────────────────
-    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-SS"])
+    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-TT"])
     parser.add_argument("--processed_dir", type=str, default="processed_data")
     parser.add_argument("--outbase", type=str, default="outputs")
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--num_rounds", type=int, default=1)
     parser.add_argument("--enable_fl", type=bool, default=False)
     parser.add_argument("--horizon", type=int, default=1)
-    parser.add_argument("--use_logs", type=bool, default=True)
-    parser.add_argument("--use_traces", type=bool, default=True)
+    parser.add_argument("--use_logs", type=bool, default=False)
+    parser.add_argument("--use_traces", type=bool, default=False)
     parser.add_argument("--use_metrics", type=bool, default=True)
     parser.add_argument("--from_cache", type=bool, default=True)
-    parser.add_argument("--input_freq", type=str, default="15s")
+    parser.add_argument("--input_freq", type=str, default="1s")
     parser.add_argument("--split_ratio", type=float, default=0.4)
+    parser.add_argument(
+        "--normalization",
+        choices=[
+            "rolling",
+            "minmax",
+            "zscore",
+            "per_dataset_robust",
+            "per_dataset_zscore",
+            "per_dataset_first_n_score",
+        ],
+        default="minmax",
+        help="Normalization strategy passed to prepare_datasets (see main.py --normalization).",
+    )
     parser.add_argument("--save_weights", action="store_true")
     parser.add_argument("--save_pickles", action="store_true", default=False)
     parser.add_argument("--load_weights", type=str, default="")
