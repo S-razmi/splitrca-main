@@ -29,6 +29,7 @@ else
     REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 cd "$REPO_DIR"
+export PYTHONPATH="$REPO_DIR"
 mkdir -p slurm_logs
 
 # ── One job per model family ──────────────────────────────────────────────
