@@ -112,6 +112,7 @@ _RECON_METHODS = {
     "lstm": DeterministicMethod,
     "gru": DeterministicMethod,
     "tcn": DeterministicMethod,
+    "transformer": DeterministicMethod,
 }
 
 

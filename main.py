@@ -168,10 +168,10 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=1, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
     )
     parser.add_argument(
-        "--local_epoch", type=int, default=1, help="number of local epochs;"
+        "--local_epoch", type=int, default=5, help="number of local epochs;"
     )
     parser.add_argument(
         "--lr",
@@ -385,7 +385,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--lr_factor",
         type=float,
-        default=0.0,
+        default=0.5,
         help="Factor by which each per-node LR is reduced on plateau (ReduceLROnPlateau).",
     )
     parser.add_argument(

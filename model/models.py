@@ -434,8 +434,14 @@ class NodeProbLSTMModel(nn.Module):
 
 class NodeTransformerModel(nn.Module):
     """
-    Per-node temporal autoencoder using a lightweight Transformer.
-    Identical interface to NodeGRUModel.
+    Per-node next-step value forecaster using a lightweight Transformer
+    encoder. Batched interface identical to NodeGRUModel/NodeTCNModel.
+
+    Reads out the LAST timestep of the transformer's output rather than
+    pooling over the whole window — see NodeTCNModel's docstring for why
+    pooling collapses to a near-constant output on this task. Self-attention
+    runs unmasked (bidirectional) over the input window only; the forecast
+    target lies entirely outside that window, so there is no future leakage.
     """
 
     def __init__(
@@ -453,6 +459,7 @@ class NodeTransformerModel(nn.Module):
         self.horizon = horizon
 
         self.encoder = nn.Linear(num_features, hidden_dim)
+        self.encoder_dropout = nn.Dropout(dropout)
 
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=hidden_dim,
@@ -463,7 +470,7 @@ class NodeTransformerModel(nn.Module):
         )
         self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
 
-        self.temp_pool = AttentionPooling(hidden_dim, attn_dim=1)
+        self.readout_dropout = nn.Dropout(dropout)
 
         self.adapter = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
@@ -472,21 +479,22 @@ class NodeTransformerModel(nn.Module):
         )
         self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
-    def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            node_seq: list of T tensors each of shape [F].
+            x: [B, T, F] — B windows of T timesteps each, F features.
         Returns:
-            Tensor of shape [horizon, F] — predicted features for the next
-            `horizon` timesteps.
+            Tensor of shape [B, horizon, F] — predicted features for the
+            next `horizon` timesteps, one prediction trajectory per window.
         """
-        x = torch.stack(node_seq, dim=0).unsqueeze(0)
-        h = F.elu(self.encoder(x))
-        trans_out = self.transformer(h)
-        z, _ = self.temp_pool(trans_out)
+        h = F.elu(self.encoder(x))  # [B, T, H]
+        h = self.encoder_dropout(h)
+        trans_out = self.transformer(h)  # [B, T, H]
+        z = trans_out[:, -1, :]  # [B, H]
+        z = self.readout_dropout(z)
         z = self.adapter(z)
-        out = self.recon_head(z).squeeze(0)  # [F * horizon]
-        return out.view(self.horizon, self.num_features)  # [horizon, F]
+        out = self.recon_head(z)  # [B, F * horizon]
+        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
 
 
 class NodeDummyModel(nn.Module):
