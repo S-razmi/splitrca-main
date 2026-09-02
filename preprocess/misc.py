@@ -4,7 +4,6 @@ from copy import deepcopy
 from typing import Union
 from collections import defaultdict
 from torch.utils.data import Subset
-import torch
 from pathlib import Path
 
 
@@ -63,23 +62,21 @@ def unify_container_features(fused: pd.DataFrame, trace_csv: str, fill_value=0.0
 
 
 def collate_sequence(batch):
-    # We enforce processing one sample at a time since client.py expects it
-    sample = batch[0]
-    seq_len = len(sample)
-    batched_seq = []
-    for t in range(seq_len):
-        g_t = deepcopy(sample[t])
-        g_t.y = g_t.y.view(-1)  # normalize shape
-        batched_seq.append(g_t)
-    return batched_seq
+    # We enforce processing one sample (one whole run) at a time since client.py
+    # expects a single Data object per batch, with x/y spanning the full sequence
+    # (client.py does `sample = batch[0]` then unfolds sample.x over time itself).
+    sample = deepcopy(batch[0])
+    sample.y = sample.y.view(-1)  # normalize shape
+    return [sample]
 
 
-_BASELINE_NON_METRIC_PREFIXES = (
+TRACE_FEATURE_PREFIX = "trace"
+LOG_FEATURE_PREFIXES = (
     "log_volume",
     "template_entropy",
     "num_templates",
-    "trace",
 )
+_BASELINE_NON_METRIC_PREFIXES = LOG_FEATURE_PREFIXES + (TRACE_FEATURE_PREFIX,)
 
 
 def auto_convert_timestamp(timestamp: Union[str, float, int]):
@@ -271,6 +268,62 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
     if len(train_idx) < min_train_size:
         print(
             f"[WARNING] get_fault_type_splits: train set has only "
+            f"{len(train_idx)} samples, below min_train_size={min_train_size}"
+        )
+
+    return (
+        Subset(ds, train_idx),
+        Subset(ds, val_idx),
+        Subset(ds, test_idx),
+    )
+
+
+def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
+    """
+    Run-level split: for each experiment (fault_id), its repeated runs are
+    individually shuffled and distributed across train / val / test
+    according to train_ratio, so runs of the same experiment can land in
+    different splits.
+
+    Unlike get_fault_type_splits, which keeps every run of an experiment
+    together in a single split, this spreads the runs of the same
+    experiment across all three splits.
+
+    Experiments with exactly 2 runs -> 1 train, 1 test (val gets none).
+    Experiments with exactly 1 run  -> train only.
+    """
+    import random
+
+    rng = random.Random(seed)
+
+    exp_to_indices = defaultdict(list)
+    for i, fid in enumerate(ds.fault_ids):
+        exp_to_indices[fid].append(i)
+
+    train_idx, val_idx, test_idx = [], [], []
+
+    for exp, idxs in exp_to_indices.items():
+        shuffled = idxs[:]
+        rng.shuffle(shuffled)
+        n = len(shuffled)
+
+        if n >= 3:
+            n_train = max(1, round(n * train_ratio))
+            n_test = max(1, (n - n_train) // 2)
+            n_val = n - n_train - n_test
+
+            train_idx.extend(shuffled[:n_train])
+            test_idx.extend(shuffled[n_train : n_train + n_test])
+            val_idx.extend(shuffled[n_train + n_test :])
+        elif n == 2:
+            train_idx.append(shuffled[0])
+            test_idx.append(shuffled[1])
+        else:  # n == 1
+            train_idx.append(shuffled[0])
+
+    if len(train_idx) < min_train_size:
+        print(
+            f"[WARNING] sample_split: train set has only "
             f"{len(train_idx)} samples, below min_train_size={min_train_size}"
         )
 

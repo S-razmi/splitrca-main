@@ -197,6 +197,7 @@ def build_args(
         outbase=cli_args.outbase,
         num_rounds=cli_args.num_rounds,
         enable_fl=cli_args.enable_fl,
+        horizon=cli_args.horizon,
         use_logs=cli_args.use_logs,
         use_traces=cli_args.use_traces,
         use_metrics=cli_args.use_metrics,
@@ -382,6 +383,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--num_rounds", type=int, default=1)
     parser.add_argument("--enable_fl", type=bool, default=False)
+    parser.add_argument("--horizon", type=int, default=1)
     parser.add_argument("--use_logs", type=bool, default=True)
     parser.add_argument("--use_traces", type=bool, default=True)
     parser.add_argument("--use_metrics", type=bool, default=True)

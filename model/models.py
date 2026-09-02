@@ -96,10 +96,11 @@ class NodeLocalModel(nn.Module):
     Input / output dimension == num_node_features.
     """
 
-    def __init__(self, num_features: int, hidden_dim: int = 64):
+    def __init__(self, num_features: int, hidden_dim: int = 64, horizon: int = 1):
         super().__init__()
         self.num_features = num_features
         self.hidden_dim = hidden_dim
+        self.horizon = horizon
 
         self.encoder = nn.Linear(num_features, hidden_dim)
         self.gru = nn.GRU(hidden_dim, hidden_dim, batch_first=True)
@@ -109,7 +110,7 @@ class NodeLocalModel(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features)
+        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
     def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
         """
@@ -117,7 +118,8 @@ class NodeLocalModel(nn.Module):
             node_seq: list of T tensors each of shape [F] — one node's
                       features at every timestep in the input window.
         Returns:
-            Tensor of shape [F] — predicted features for the next timestep.
+            Tensor of shape [horizon, F] — predicted features for the next
+            `horizon` timesteps.
         """
         # [1, T, F]
         x = torch.stack(node_seq, dim=0).unsqueeze(0)
@@ -125,7 +127,8 @@ class NodeLocalModel(nn.Module):
         gru_out, _ = self.gru(h)  # [1, T, H]
         z, _ = self.temp_pool(gru_out)  # [1, H]
         z = self.adapter(z)
-        return self.recon_head(z).squeeze(0)  # [F]
+        out = self.recon_head(z).squeeze(0)  # [F * horizon]
+        return out.view(self.horizon, self.num_features)  # [horizon, F]
 
 
 class NodeTCNModel(nn.Module):
@@ -156,10 +159,12 @@ class NodeTCNModel(nn.Module):
         num_levels: int = 3,
         kernel_size: int = 3,
         dropout: float = 0.1,
+        horizon: int = 1,
     ):
         super().__init__()
         self.num_features = num_features
         self.hidden_dim = hidden_dim
+        self.horizon = horizon
 
         # Project raw features into the hidden space
         self.encoder = nn.Linear(num_features, hidden_dim)
@@ -181,15 +186,15 @@ class NodeTCNModel(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features)
+        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
             x: [B, T, F] — B windows of T timesteps each, F features.
         Returns:
-            Tensor of shape [B, F] — predicted features for the next
-            timestep, one prediction per window.
+            Tensor of shape [B, horizon, F] — predicted features for the
+            next `horizon` timesteps, one prediction trajectory per window.
         """
         h = F.elu(self.encoder(x))  # [B, T, H]
         h = self.encoder_dropout(h)
@@ -199,7 +204,8 @@ class NodeTCNModel(nn.Module):
         z = h[:, -1, :]  # [B, H]
         z = self.readout_dropout(z)
         z = self.adapter(z)
-        return self.recon_head(z)  # [B, F]
+        out = self.recon_head(z)  # [B, F * horizon]
+        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
 
 
 class NodeGRUModel(nn.Module):
@@ -223,10 +229,12 @@ class NodeGRUModel(nn.Module):
         hidden_dim: int = 64,
         num_layers: int = 1,
         dropout: float = 0.1,
+        horizon: int = 1,
     ):
         super().__init__()
         self.num_features = num_features
         self.hidden_dim = hidden_dim
+        self.horizon = horizon
 
         self.encoder = nn.Linear(num_features, hidden_dim)
         self.encoder_dropout = nn.Dropout(dropout)
@@ -247,15 +255,15 @@ class NodeGRUModel(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features)
+        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
             x: [B, T, F] — B windows of T timesteps each, F features.
         Returns:
-            Tensor of shape [B, F] — predicted features for the next
-            timestep, one prediction per window.
+            Tensor of shape [B, horizon, F] — predicted features for the
+            next `horizon` timesteps, one prediction trajectory per window.
         """
         h = F.elu(self.encoder(x))  # [B, T, H]
         h = self.encoder_dropout(h)
@@ -263,7 +271,8 @@ class NodeGRUModel(nn.Module):
         z = gru_out[:, -1, :]  # [B, H]
         z = self.readout_dropout(z)
         z = self.adapter(z)
-        return self.recon_head(z)  # [B, F]
+        out = self.recon_head(z)  # [B, F * horizon]
+        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
 
 
 class NodeLSTMModel(nn.Module):
@@ -290,10 +299,12 @@ class NodeLSTMModel(nn.Module):
         hidden_dim: int = 64,
         num_layers: int = 1,
         dropout: float = 0.1,
+        horizon: int = 1,
     ):
         super().__init__()
         self.num_features = num_features
         self.hidden_dim = hidden_dim
+        self.horizon = horizon
 
         self.encoder = nn.Linear(num_features, hidden_dim)
         self.encoder_dropout = nn.Dropout(dropout)
@@ -313,14 +324,15 @@ class NodeLSTMModel(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features)
+        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
     def forward(self, x: List[torch.Tensor]) -> torch.Tensor:
         """
         Args:
             node_seq:  tensors of shape [T, F].
         Returns:
-            Tensor of shape [F] — predicted features for the next timestep.
+            Tensor of shape [B, horizon, F] — predicted features for the
+            next `horizon` timesteps.
         """
         h = F.elu(self.encoder(x))
         h = self.encoder_dropout(h)
@@ -328,7 +340,8 @@ class NodeLSTMModel(nn.Module):
         z = lstm_out[:, -1, :]
         z = self.readout_dropout(z)
         z = self.adapter(z)
-        return self.recon_head(z)
+        out = self.recon_head(z)  # [B, F * horizon]
+        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
 
 
 class NodeProbLSTMModel(nn.Module):
@@ -343,10 +356,12 @@ class NodeProbLSTMModel(nn.Module):
         hidden_dim: int = 64,
         num_layers: int = 1,
         dropout: float = 0.1,
+        horizon: int = 1,
     ):
         super().__init__()
         self.input_dim = input_dim
         self.hidden_dim = hidden_dim
+        self.horizon = horizon
 
         # self.encoder = nn.Linear(input_dim, hidden_dim)
 
@@ -357,7 +372,7 @@ class NodeProbLSTMModel(nn.Module):
             batch_first=True,
             dropout=dropout if num_layers > 1 else 0.0,
         )
-        self.mean_head = nn.Linear(hidden_dim, input_dim)
+        self.mean_head = nn.Linear(hidden_dim, input_dim * horizon)
 
         # For d features, a full covariance matrix has
         # d(d+1)/2 unique parameters because Sigma is symmetric.
@@ -372,26 +387,24 @@ class NodeProbLSTMModel(nn.Module):
         num_cov_params = input_dim * (input_dim + 1) // 2
 
         # self.cov_head = nn.Linear(hidden_dim, num_cov_params)
-        self.var_head = nn.Linear(hidden_dim, input_dim)
+        self.var_head = nn.Linear(hidden_dim, input_dim * horizon)
 
     def forward(self, x):
         output, _ = self.lstm(x)
 
         h = output[:, -1, :]
 
-        mu = self.mean_head(h)
+        mu = self.mean_head(h).view(h.shape[0], self.horizon, self.input_dim)
 
         # cov_params = self.cov_head(h)
-        var = self.var_head(h)
-
-        log_var = self.var_head(h)
+        log_var = self.var_head(h).view(h.shape[0], self.horizon, self.input_dim)
 
         # constrain variance
         log_var = torch.clamp(log_var, -5.0, 3.0)
 
         var = torch.exp(log_var)
 
-        cov = torch.diag_embed(var)
+        cov = torch.diag_embed(var)  # [B, horizon, F, F]
         # d = self.input_dim
 
         # Generate indices of lower triangular matrix
@@ -432,10 +445,12 @@ class NodeTransformerModel(nn.Module):
         num_layers: int = 1,
         nhead: int = 4,
         dropout: float = 0.1,
+        horizon: int = 1,
     ):
         super().__init__()
         self.num_features = num_features
         self.hidden_dim = hidden_dim
+        self.horizon = horizon
 
         self.encoder = nn.Linear(num_features, hidden_dim)
 
@@ -455,35 +470,43 @@ class NodeTransformerModel(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features)
+        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
     def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
         """
         Args:
             node_seq: list of T tensors each of shape [F].
         Returns:
-            Tensor of shape [F] — predicted features for the next timestep.
+            Tensor of shape [horizon, F] — predicted features for the next
+            `horizon` timesteps.
         """
         x = torch.stack(node_seq, dim=0).unsqueeze(0)
         h = F.elu(self.encoder(x))
         trans_out = self.transformer(h)
         z, _ = self.temp_pool(trans_out)
         z = self.adapter(z)
-        return self.recon_head(z).squeeze(0)
+        out = self.recon_head(z).squeeze(0)  # [F * horizon]
+        return out.view(self.horizon, self.num_features)  # [horizon, F]
 
 
 class NodeDummyModel(nn.Module):
     """Baseline per-node model that predicts the last observed value."""
 
-    def __init__(self, num_features: int, hidden_dim: int = 64):
+    def __init__(self, num_features: int, hidden_dim: int = 64, horizon: int = 1):
         super().__init__()
         self.num_features = num_features
+        self.horizon = horizon
         # Dummy parameter so optimizers don't complain
         self._dummy = nn.Parameter(torch.zeros(1), requires_grad=False)
 
     def forward(self, node_seq: List[torch.Tensor]) -> torch.Tensor:
-        """Returns the last observed feature vector unchanged."""
-        return node_seq[-1].detach()
+        """Returns the last observed feature vector, repeated `horizon` times
+        along a new second-to-last axis (naive baseline: predicts no change
+        over the forecast window)."""
+        last = node_seq[-1].detach()  # [..., F]
+        return last.unsqueeze(-2).expand(
+            *([-1] * (last.dim() - 1)), self.horizon, -1
+        ).clone()  # [..., horizon, F]
 
 
 class Globalsplitrca(nn.Module):
@@ -676,8 +699,12 @@ class GlobalTransformersplitrca(nn.Module):
 
 
 class Localsplitrca(nn.Module):
-    def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
+    def __init__(
+        self, num_node_features=830, hidden_dim=64, max_window_size=50, horizon=1
+    ):
         super().__init__()
+        self.horizon = horizon
+        self.num_node_features = num_node_features
 
         # =====================================================================
         # 1. SHARED LAYERS (Public)
@@ -697,7 +724,7 @@ class Localsplitrca(nn.Module):
             nn.LeakyReLU(0.1),
             nn.Linear(hidden_dim, hidden_dim),
         )
-        self.priv_recon_head = nn.Linear(hidden_dim, num_node_features)
+        self.priv_recon_head = nn.Linear(hidden_dim, num_node_features * horizon)
 
         # self.pub_pos_embedding = nn.Embedding(max_window_size, hidden_dim)
 
@@ -752,9 +779,11 @@ class Localsplitrca(nn.Module):
 
         # 4. Decode (Private)
         z_adapted = self.priv_adapter(z_nodes)
-        reconstruction = self.priv_recon_head(z_adapted)
+        reconstruction = self.priv_recon_head(z_adapted)  # [Nodes, F * horizon]
 
-        return reconstruction
+        return reconstruction.view(
+            reconstruction.shape[0], self.horizon, self.num_node_features
+        )  # [Nodes, horizon, F]
 
     def get_fingerprint(self, snapshot_sequence):
         """
@@ -793,8 +822,11 @@ class Localsplitrca(nn.Module):
 
 
 class DummyModel(nn.Module):
-    def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
+    def __init__(
+        self, num_node_features=830, hidden_dim=64, max_window_size=50, horizon=1
+    ):
         super().__init__()
+        self.horizon = horizon
 
         # =====================================================================
         # 1. SHARED LAYERS (Public)
@@ -821,9 +853,9 @@ class DummyModel(nn.Module):
         TASK: Forecasting (Anomaly Detection)
         Returns: Predicted Node Features for the NEXT timestep.
         """
-        reconstruction = snapshot_sequence[-1].x
+        last = snapshot_sequence[-1].x  # [Nodes, F]
 
-        return reconstruction
+        return last.unsqueeze(1).expand(-1, self.horizon, -1).clone()  # [Nodes, horizon, F]
 
     def get_fingerprint(self, snapshot_sequence):
         """

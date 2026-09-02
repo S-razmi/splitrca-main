@@ -9,6 +9,20 @@ def _quantiles(grouped, quantiles, names):
     return q
 
 
+def _smoothed_rate(successes, totals, prior=0.5, strength=2.0):
+    """Laplace/Beta-smoothed rate: shrinks toward `prior` when `totals` is
+    small, preventing counts like errrate from snapping between 0 and 1
+    on low-volume minutes."""
+    return (successes + prior * strength) / (totals + strength)
+
+
+def smooth_over_time(df, span=5):
+    """EWMA smoothing across the minute index to damp single-bucket noise
+    caused by low per-minute sample counts. `span` is in units of rows
+    (minutes at input_freq='1min')."""
+    return df.ewm(span=span, adjust=False, min_periods=1).mean()
+
+
 def _span_to_service_map(trace_df):
     """spanID -> serviceName, deduplicated to avoid InvalidIndexError on map()."""
     return (
@@ -17,21 +31,24 @@ def _span_to_service_map(trace_df):
     )
 
 
-def prep_trace2(trace_df: pd.DataFrame, input_freq="1min"):
+def prep_trace2(trace_df: pd.DataFrame, input_freq="1min", smooth_span=5):
     trace_df["minute"] = trace_df["datetime"].dt.floor(input_freq)
     trace_df["_is_err"] = trace_df["statusCode"] > 0
 
     g = trace_df.groupby(["minute", "serviceName"])
     agg = g.agg(
         reqcount=("traceID", "count"),
+        errcount=("_is_err", "sum"),
         latmean=("duration", "mean"),
-        errrate=("_is_err", "mean"),
     )
     p95 = _quantiles(g["duration"], [0.95], ["latp95"])
     agg = agg.join(p95).reset_index()
+    agg["errrate"] = _smoothed_rate(agg["errcount"], agg["reqcount"])
+    agg = agg.drop(columns="errcount")
 
     trace_stats = agg.pivot(index="minute", columns="serviceName")
     trace_stats.columns = [f"{svc}_trace-{feat}" for feat, svc in trace_stats.columns]
+    trace_stats = smooth_over_time(trace_stats.fillna(0.0), span=smooth_span)
 
     return trace_stats
 
@@ -235,7 +252,7 @@ def mark_cp_spans(trace_df):
     return trace_df
 
 
-def prep_trace_tt_ob(trace_df, input_freq="1min"):
+def prep_trace_tt_ob(trace_df, input_freq="1min", smooth_span=5):
     trace_df['minute'] = trace_df['datetime'].dt.floor(input_freq)
     trace_df = mark_cp_spans(trace_df)
     local = compute_local_trace_features(trace_df)
@@ -273,11 +290,13 @@ def prep_trace_tt_ob(trace_df, input_freq="1min"):
         for feature, service in wide.columns
     ]
 
-    return wide.fillna(0.0), nan_stats
+    wide = smooth_over_time(wide.fillna(0.0), span=smooth_span)
+
+    return wide, nan_stats
 
 
 
-def prep_trace_ss(df, input_freq="1min"):
+def prep_trace_ss(df, input_freq="1min", smooth_span=5):
 
     df = df.copy()
 
@@ -332,5 +351,7 @@ def prep_trace_ss(df, input_freq="1min"):
     # ensure index name
     features.index.name = "minute"
     nan_stats = report_nan(features, "traces (before fillna)")
+
+    features = smooth_over_time(features.fillna(0.0), span=smooth_span)
 
     return features, nan_stats

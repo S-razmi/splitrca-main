@@ -11,7 +11,6 @@ from prettytable import PrettyTable
 from model.ablation import AblationConfig
 from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
 
-
 # =============================================================================
 # RECONSTRUCTION METHODS
 # =============================================================================
@@ -33,53 +32,79 @@ from model.graph import build_graph_and_rank, build_microservice_graph, pagerank
 class ReconstructionMethod:
     extra_field_names: tuple = ()
 
+    def __init__(self, horizon: int = 1):
+        if horizon < 1:
+            raise ValueError(f"horizon must be >= 1, got {horizon}")
+        self.horizon = horizon
+
+    def _stack_horizon(self, target):
+        """[T, F] -> [T - horizon + 1, horizon, F]: for every step t, the
+        `horizon` ground-truth values starting at t."""
+        return target.unfold(0, self.horizon, 1).permute(0, 2, 1)
+
     def compute(self, raw_output, target):
         """
         raw_output: whatever node_model(window) returned for one node,
-                    covering ALL windows in the input sequence.
-        target: [T, F] ground-truth next-step values (T == num_windows - 1).
+                    covering ALL windows in the input sequence. Each window's
+                    prediction covers `self.horizon` future steps.
+        target: [T, F] ground-truth next-step values (T == num_windows - 1),
+                the same 1-step-shifted slice used before horizon support —
+                this method reshapes it into overlapping horizon-length
+                windows internally via `_stack_horizon`.
         Returns:
-            loss:  scalar tensor used for backprop
-            score: [T] per-timestep anomaly score
-            mu:    [T, F] predicted values
-            extra: dict[str, Tensor[T, F]] additional per-timestep diagnostics,
-                   keyed by the names in `extra_field_names`
+            loss:  scalar tensor used for backprop, averaged over the horizon
+            score: [T - horizon + 1] per-window anomaly score, averaged over
+                   the horizon (and feature) dims so calibrate_values/
+                   find_anomalies/find_root_cause are unaffected by horizon
+            mu:    [T - horizon + 1, F] the next-step (h=0) prediction slice
+                   — kept single-step so it still aligns 1:1 with the real
+                   time axis for diagnostics/plotting (mu_h, plot_node_prediction)
+            extra: dict[str, Tensor[T - horizon + 1, F]] additional
+                   per-timestep diagnostics (also the h=0 slice), keyed by
+                   the names in `extra_field_names`
         """
         raise NotImplementedError
 
 
 class ProbabilisticMethod(ReconstructionMethod):
-    """problstm: the node model predicts a per-timestep Gaussian (mu, cov).
-    Loss and anomaly score are both the Gaussian NLL; the predictive std is
-    persisted as an extra diagnostic."""
+    """problstm: the node model predicts a per-timestep Gaussian (mu, cov)
+    for each of the next `horizon` steps. Loss and anomaly score are both
+    the Gaussian NLL, averaged over the horizon; the predictive std is
+    persisted as an extra diagnostic (h=0 slice)."""
 
     extra_field_names = ("std_h",)
 
     def compute(self, raw_output, target):
-        mu_full, cov_full = raw_output
-        mu, cov = mu_full[:-1], cov_full[:-1]
+        mu_full, cov_full = raw_output  # [W, horizon, F], [W, horizon, F, F]
+        valid = target.shape[0] - self.horizon + 1
+        mu, cov = mu_full[:valid], cov_full[:valid]
+        target_h = self._stack_horizon(target)  # [valid, horizon, F]
         dist = torch.distributions.MultivariateNormal(loc=mu, covariance_matrix=cov)
-        nll = -dist.log_prob(target)
-        return nll.mean(), nll, mu, {"std_h": dist.stddev}
+        nll = -dist.log_prob(target_h)  # [valid, horizon]
+        per_step = nll.mean(dim=-1)  # [valid] — averaged over horizon
+        return nll.mean(), per_step, mu[:, 0, :], {"std_h": dist.stddev[:, 0, :]}
 
 
 class DeterministicMethod(ReconstructionMethod):
-    """lstm / gru / tcn: the node model predicts the next-step feature vector
-    directly (one [B, F] tensor per window, B-1 of which have a target — see
-    each model's forward() docstring in model/models.py). The anomaly score
-    is the per-timestep MSE. The training loss is Huber (smooth L1) instead
-    of raw MSE: unlike ProbabilisticMethod, where a large residual is
-    tempered by the (clamped) predicted variance, a plain squared error has
-    no such bound — one outlier window can spike the loss and blow the
-    gradient up. Huber caps that growth to linear beyond delta=1.0 while
-    staying identical to MSE near zero, without changing what's reported."""
+    """lstm / gru / tcn: the node model predicts the next `horizon` feature
+    vectors directly (one [B, horizon, F] tensor per window — see each
+    model's forward() docstring in model/models.py). The anomaly score is
+    the per-window MSE averaged over the horizon. The training loss is Huber
+    (smooth L1) instead of raw MSE: unlike ProbabilisticMethod, where a large
+    residual is tempered by the (clamped) predicted variance, a plain
+    squared error has no such bound — one outlier window can spike the loss
+    and blow the gradient up. Huber caps that growth to linear beyond
+    delta=1.0 while staying identical to MSE near zero, without changing
+    what's reported."""
 
     def compute(self, raw_output, target):
-        mu = raw_output[:-1]
-        se = (mu - target) ** 2
-        per_step = se.mean(dim=-1)
-        loss = F.smooth_l1_loss(mu, target)
-        return loss, per_step, mu, {}
+        valid = target.shape[0] - self.horizon + 1
+        mu = raw_output[:valid]  # [valid, horizon, F]
+        target_h = self._stack_horizon(target)  # [valid, horizon, F]
+        se = (mu - target_h) ** 2
+        per_step = se.mean(dim=(-2, -1))  # [valid] — averaged over horizon + feature
+        loss = F.smooth_l1_loss(mu, target_h)
+        return loss, per_step, mu[:, 0, :], {}
 
 
 _RECON_METHODS = {
@@ -90,13 +115,13 @@ _RECON_METHODS = {
 }
 
 
-def get_recon_method(model_name):
+def get_recon_method(model_name, horizon: int = 1):
     if model_name not in _RECON_METHODS:
         raise ValueError(
             f"No reconstruction method registered for model '{model_name}'. "
             f"RCAClient currently supports: {sorted(_RECON_METHODS)}."
         )
-    return _RECON_METHODS[model_name]()
+    return _RECON_METHODS[model_name](horizon)
 
 
 class RCAClient:
@@ -129,7 +154,7 @@ class RCAClient:
         # Per-node feature indices: only the features available for each node are used.
         # Empty dict means all features are used for every node (backward-compat fallback).
         self.node_feature_indices = node_feature_indices or {}
-        self.recon_method = get_recon_method(args.model)
+        self.recon_method = get_recon_method(args.model, args.horizon)
 
         self.train_stats = {
             "trainLosses": [],
@@ -327,9 +352,11 @@ class RCAClient:
                 input_window = seq.unfold(0, window_size, 1).permute([0, 3, 1, 2])
                 node_info = sample.node_info
 
-                per_step_nll = torch.zeros(
-                    (seq.shape[0] - window_size, num_registry)
-                ).to(device)
+                # Fewer usable steps than window_size-only: the last
+                # (horizon - 1) windows don't have a full horizon-length
+                # target available (see ReconstructionMethod.compute).
+                usable_len = seq.shape[0] - window_size - self.recon_method.horizon + 1
+                per_step_nll = torch.zeros((usable_len, num_registry)).to(device)
 
                 for reg_idx, node_name in enumerate(self.node_registry):
                     if node_name not in node_info:
@@ -410,10 +437,8 @@ class RCAClient:
                 # Setup Stats Entry
                 if fault_type not in per_fault_stats:
                     per_fault_stats[fault_type] = {
-                        "tp": 0,
-                        "fn": 0,
-                        "fp": 0,
-                        "tn": 0,
+                        "y_true": [],
+                        "y_pred": [],
                         "delays": [],
                         "rca_ac1": [],
                         "rca_ac3": [],
@@ -432,19 +457,20 @@ class RCAClient:
                 node_info = sample.node_info
                 num_registry = len(self.node_registry)
 
+                # Fewer usable steps than window_size-only: the last
+                # (horizon - 1) windows don't have a full horizon-length
+                # target available (see ReconstructionMethod.compute).
+                usable_len = seq.shape[0] - window_size - self.recon_method.horizon + 1
+
                 # --- Per-node inference using the stable global registry ---
-                mu_h = torch.zeros(
-                    (seq.shape[0] - window_size, num_registry, seq.shape[2])
-                ).to(device)
+                mu_h = torch.zeros((usable_len, num_registry, seq.shape[2])).to(device)
                 extra_h = {
-                    key: torch.zeros(
-                        (seq.shape[0] - window_size, num_registry, seq.shape[2])
-                    ).to(device)
+                    key: torch.zeros((usable_len, num_registry, seq.shape[2])).to(
+                        device
+                    )
                     for key in self.recon_method.extra_field_names
                 }
-                per_step_nll = torch.zeros(
-                    (seq.shape[0] - window_size, num_registry)
-                ).to(device)
+                per_step_nll = torch.zeros((usable_len, num_registry)).to(device)
                 for reg_idx, node_name in enumerate(self.node_registry):
                     if node_name not in node_info:
                         # Node absent from this sample → left as zero recon/loss
@@ -487,18 +513,15 @@ class RCAClient:
                 # --- Root cause: pagerank over the calibrated anomaly trajectory ---
                 N = len(self.node_registry)
                 adj = torch.ones(N, N) - torch.eye(N)
-                _rca_ref_time = t_fault if use_gt_anomaly else detection_time
-                if _rca_ref_time is not None:
-                    _rca_start = max(0, _rca_ref_time - window_size - rca_lookback)
-                    _rca_input = calibrated_nll_hist[_rca_start:]
-                else:
-                    _rca_input = calibrated_nll_hist
+                _time_injected = max(0, t_fault - window_size)
 
                 _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
                 rc_ranking = None
                 ranked_names = []
-                if _rca_input.shape[0] > 0:
-                    rc_ranking, _ = find_root_cause(_rca_input, 0.85, adj)
+                if calibrated_nll_hist.shape[0] > _time_injected:
+                    rc_ranking, _ = find_root_cause(
+                        calibrated_nll_hist, 0.85, adj, _time_injected
+                    )
                     ranked_names = [self.node_registry[idx] for idx, _ in rc_ranking]
                     root_cause = sample.root_cause
                     _rca_ac1 = 1.0 if root_cause in ranked_names[:1] else 0.0
@@ -517,15 +540,23 @@ class RCAClient:
                 per_fault_stats[fault_type]["rca_entropy"].append(0.0)
 
                 # --- Per-timestep detection labels for precision/recall/F1 ---
-                processed_labels = (seq_labels[window_size:] == 1).long().tolist()
-                y_det_true.extend(processed_labels)
+                # Sliced to `usable_len` to stay aligned with per_step_nll/
+                # calibrated_nll_hist, which are shorter than window_size-only
+                # when horizon > 1 (see usable_len above).
+                processed_labels = (
+                    (seq_labels[window_size : window_size + usable_len] == 1)
+                    .long()
+                    .tolist()
+                )
                 if detected:
                     onset = anomaly[0][0]
-                    y_det_pred.extend(
-                        [0] * onset + [1] * (len(processed_labels) - onset)
-                    )
+                    sample_pred = [0] * onset + [1] * (len(processed_labels) - onset)
                 else:
-                    y_det_pred.extend([0] * len(processed_labels))
+                    sample_pred = [0] * len(processed_labels)
+                y_det_true.extend(processed_labels)
+                y_det_pred.extend(sample_pred)
+                per_fault_stats[fault_type]["y_true"].extend(processed_labels)
+                per_fault_stats[fault_type]["y_pred"].extend(sample_pred)
 
                 current_sample_fault_steps_gt = int(sum(processed_labels))
 
@@ -642,6 +673,7 @@ class RCAClient:
                 sample_diag_data,
                 node_registry=self.node_registry,
                 node_feature_indices=self.node_feature_indices,
+                horizon=self.recon_method.horizon,
             )
 
         per_node_val_loss = {
@@ -717,6 +749,9 @@ def write_log(name, log_file, loader_name, detailed_rows, fault_rows, normal_row
                 "FP",
                 "TN",
                 "MCC",
+                "F1",
+                "Prec",
+                "Rec",
                 "Avg Delay",
                 "Recon Loss",
                 "AC@1",
@@ -741,6 +776,9 @@ def write_log(name, log_file, loader_name, detailed_rows, fault_rows, normal_row
                 "FP",
                 "TN",
                 "MCC",
+                "F1",
+                "Prec",
+                "Rec",
                 "Recon Loss",
             ]
             for r in normal_rows:
@@ -761,6 +799,9 @@ def write_csv_file(name, csv_file, loader_name, fault_rows, normal_rows):
         "FP",
         "TN",
         "MCC",
+        "F1",
+        "Prec",
+        "Rec",
         "Avg Delay",
         "Recon Loss",
         "AC@1",
@@ -792,11 +833,21 @@ def save_node_loss_map(
     node_loss_sequences,
     node_registry=None,
     node_feature_indices=None,
+    horizon=1,
 ):
     """Write the per-sample reporting data (mu_h, std_h, per_step_nll,
     calibrated_nll_hist, RCA ranking, ...) to a single HDF5 file, grouped
     /{fault_type}/{sample_idx}/. Arrays are stored as datasets; everything
     else (run id, ground truth, ranking order, ...) as JSON-encoded attrs.
+
+    `horizon` (also written as a file-level attr) is the prediction horizon
+    the model was trained/evaluated with. mu_h/std_h/per_step_nll here are
+    already the h=0 (next-step) slice — see ReconstructionMethod.compute —
+    so they still align 1:1 with the real time axis, but the usable length is
+    `seq_len - window_size - horizon + 1` rather than `seq_len - window_size`:
+    when deriving window_size from shapes (e.g.
+    `input_data.shape[0] - mu_h.shape[0]`), add back `horizon - 1` to recover
+    the true window_size.
 
     Two index spaces coexist in this file and are NOT interchangeable:
       - registry index (0..len(node_registry)-1): axis 1 of mu_h/std_h/
@@ -805,8 +856,10 @@ def save_node_loss_map(
         already written per sample, and is also written once at the file
         root below for direct lookup without opening a sample group).
       - local/graph index (node_info[name][0]): axis 1 of input_data. Indexes
-        into THIS SAMPLE's full node list (service + infra nodes), which is
-        why it disagrees with the registry index and has a different length.
+        into THIS SAMPLE's service-node-only node list (infra nodes are
+        dropped from `x` upstream), which is why it can still disagree with
+        the registry index and have a different length (this sample may be
+        missing service nodes present elsewhere in `node_registry`).
 
     `node_feature_indices` ({node_name: [feat_idx, ...]}) records, per node,
     which columns of `feature_names` that node's model was actually trained
@@ -856,15 +909,14 @@ def save_node_loss_map(
             f.attrs["node_feature_indices"] = json.dumps(
                 {k: list(v) for k, v in node_feature_indices.items()}
             )
+        f.attrs["horizon"] = horizon
 
         for fault_type, samples in node_loss_sequences.items():
             fault_group = f.create_group(fault_type)
             for sample_data in samples:
                 grp = fault_group.create_group(str(sample_data["sample_idx"]))
                 for key in _BASE_ARRAY_KEYS:
-                    grp.create_dataset(
-                        key, data=sample_data[key], compression="gzip"
-                    )
+                    grp.create_dataset(key, data=sample_data[key], compression="gzip")
                 # Extra per-method diagnostics (e.g. std_h for problstm) —
                 # any array key beyond the fixed base set is persisted here.
                 for key, value in sample_data.items():
@@ -896,6 +948,58 @@ def save_node_loss_map(
                 grp.attrs["ac5"] = sample_data["ac5"]
 
 
+def _balance_binary_labels(y_true, y_pred):
+    """Trim excess majority-class points from the END of the sequence so the
+    number of positive and negative timesteps is equal, per-request for
+    unbiased precision/recall/F1 (does not affect TP/FN/FP/TN/MCC, which are
+    computed on the raw, unbalanced labels)."""
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
+    n_pos = int((y_true == 1).sum())
+    n_neg = int((y_true == 0).sum())
+    if len(y_true) == 0 or n_pos == n_neg:
+        return y_true, y_pred
+
+    majority_label = 1 if n_pos > n_neg else 0
+    excess = abs(n_pos - n_neg)
+    keep = np.ones(len(y_true), dtype=bool)
+    removed = 0
+    for i in range(len(y_true) - 1, -1, -1):
+        if removed >= excess:
+            break
+        if y_true[i] == majority_label:
+            keep[i] = False
+            removed += 1
+    return y_true[keep], y_pred[keep]
+
+
+def compute_classification_stats(y_true, y_pred):
+    """TP/FN/FP/TN + MCC from the raw labels, and precision/recall/F1 from
+    class-balanced labels (see _balance_binary_labels)."""
+    y_true = np.asarray(y_true)
+    y_pred = np.asarray(y_pred)
+    if len(y_true) == 0:
+        return 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0
+
+    tp = int(((y_true == 1) & (y_pred == 1)).sum())
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())
+    tn = int(((y_true == 0) & (y_pred == 0)).sum())
+
+    mcc_d = (tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)
+    mcc = (tp * tn - fp * fn) / (mcc_d**0.5) if mcc_d > 0 else 0.0
+
+    bal_true, bal_pred = _balance_binary_labels(y_true, y_pred)
+    if len(bal_true) > 0 and len(np.unique(bal_true)) > 1:
+        prec, rec, f1, _ = precision_recall_fscore_support(
+            bal_true, bal_pred, average="binary", zero_division=0
+        )
+    else:
+        prec = rec = f1 = 0.0
+
+    return tp, fn, fp, tn, mcc, float(prec), float(rec), float(f1)
+
+
 def generate_report_table(per_fault_stats, train_stats):
     fault_rows = []
     normal_rows = []
@@ -906,12 +1010,9 @@ def generate_report_table(per_fault_stats, train_stats):
         tr_loss_str = f"{tr_loss_val:.4f}" if tr_count > 0 else "-"
 
         if f_type == "Normal":
-            _tp = stats["tp"]
-            _fn = stats["fn"]
-            _fp = stats["fp"]
-            _tn = stats["tn"]
-            _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
-            _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d**0.5) if _mcc_d > 0 else 0.0
+            _tp, _fn, _fp, _tn, _mcc, _prec, _rec, _f1 = compute_classification_stats(
+                stats["y_true"], stats["y_pred"]
+            )
             avg_l = np.mean(stats["sample_nll"]) if stats["sample_nll"] else 0.0
             normal_rows.append(
                 [
@@ -924,16 +1025,16 @@ def generate_report_table(per_fault_stats, train_stats):
                     _fp,
                     _tn,
                     f"{_mcc:.3f}",
+                    f"{_f1:.3f}",
+                    f"{_prec:.3f}",
+                    f"{_rec:.3f}",
                     f"{avg_l:.4f}",
                 ]
             )
         else:
-            _tp = stats["tp"]
-            _fn = stats["fn"]
-            _fp = stats["fp"]
-            _tn = stats["tn"]
-            _mcc_d = (_tp + _fp) * (_tp + _fn) * (_tn + _fp) * (_tn + _fn)
-            _mcc = (_tp * _tn - _fp * _fn) / (_mcc_d**0.5) if _mcc_d > 0 else 0.0
+            _tp, _fn, _fp, _tn, _mcc, _prec, _rec, _f1 = compute_classification_stats(
+                stats["y_true"], stats["y_pred"]
+            )
             avg_d = (
                 np.mean([abs(d) for d in stats["delays"]]) if stats["delays"] else 0.0
             )
@@ -956,6 +1057,9 @@ def generate_report_table(per_fault_stats, train_stats):
                     _fp,
                     _tn,
                     f"{_mcc:.3f}",
+                    f"{_f1:.3f}",
+                    f"{_prec:.3f}",
+                    f"{_rec:.3f}",
                     f"{avg_d:.2f}",
                     f"{avg_l:.4f}",
                     f"{ac1:.2f}",
@@ -1139,17 +1243,23 @@ def find_anomalies(calibrated_nll_hist, thresh):
     return anomaly_onsets
 
 
-def find_root_cause(calibrated_nll_hist, alpha, graph):
+def find_root_cause(calibrated_nll_hist, alpha, graph, time_injected):
     """
-    calibrated_nll_hist [T,N], set of calibrated values of nlls
+    calibrated_nll_hist [T,N], the FULL calibrated NLL trajectory of nlls (not
+        truncated to any detection window)
     alpha: float, pagerank dump factor
     graph: [N,N] matrix, adjacency matrix of dependancy graph, if not available assume fully connected
-
+    time_injected: int, ground-truth fault injection step (index into
+        calibrated_nll_hist) used as the anomaly onset every node's series is
+        split on
 
     returns: sorted list of nodes based on theri probability of root cause along with the value
 
     """
     T, N = calibrated_nll_hist.shape
+
+    if not (0 <= time_injected <= T):
+        raise ValueError(f"time_injected must be within [0, {T}], got {time_injected}")
 
     # ---------------------------------------------------------
     # Build graph
@@ -1188,67 +1298,69 @@ def find_root_cause(calibrated_nll_hist, alpha, graph):
     )
 
     # ---------------------------------------------------------
-    # Historical PageRank
+    # Per-node anomaly score: at each post-onset step, scale the
+    # current loss against the median prefault (before-onset) loss,
+    # then aggregate the per-step scores into a single node score.
     # ---------------------------------------------------------
 
-    historical_pagerank = torch.zeros_like(calibrated_nll_hist)
+    before = calibrated_nll_hist[:time_injected]
+    after = calibrated_nll_hist[time_injected:]
 
-    for t in range(T):
+    before_level = before.median(dim=0).values if before.shape[0] > 0 else None
 
-        # Anomaly scores at this particular time step
-        scores = calibrated_nll_hist[t]
+    if before_level is None:
+        raise ValueError(
+            "time_injected leaves no 'before' segment; cannot compute a scale"
+        )
+    if after.shape[0] == 0:
+        raise ValueError(
+            "time_injected leaves no 'after' segment; cannot compute a scale"
+        )
 
-        # -----------------------------------------------------
-        # Personalization vector
-        # -----------------------------------------------------
-        #
-        # Convert anomaly scores into a probability distribution.
-        #
-        score_sum = scores.sum()
+    # [T_after, N] ratio of current loss to prefault median loss, one score
+    # per post-onset step rather than a single score for the whole fault.
+    per_step_scores = after / before_level
 
-        if score_sum > 0:
-            personalization = scores / score_sum
-        else:
-            personalization = torch.ones_like(scores) / N
+    scores = per_step_scores.mean(dim=0)
 
-        # -----------------------------------------------------
-        # Initialize PageRank
-        # -----------------------------------------------------
+    # -----------------------------------------------------
+    # Personalization vector
+    # -----------------------------------------------------
+    #
+    # Convert anomaly scores into a probability distribution.
+    #
+    score_sum = scores.sum()
 
-        pagerank = personalization.clone()
+    if score_sum > 0:
+        personalization = scores / score_sum
+    else:
+        personalization = torch.ones_like(scores) / N
 
-        # -----------------------------------------------------
-        # Power iteration
-        # -----------------------------------------------------
+    # -----------------------------------------------------
+    # Initialize PageRank
+    # -----------------------------------------------------
 
-        for _ in range(100):
+    pagerank = personalization.clone()
 
-            new_pagerank = (
-                alpha * transition.T @ pagerank + (1 - alpha) * personalization
-            )
+    # -----------------------------------------------------
+    # Power iteration
+    # -----------------------------------------------------
 
-            if torch.max(torch.abs(new_pagerank - pagerank)) < 1e-8:
-                pagerank = new_pagerank
-                break
+    for _ in range(100):
 
+        new_pagerank = alpha * transition.T @ pagerank + (1 - alpha) * personalization
+
+        if torch.max(torch.abs(new_pagerank - pagerank)) < 1e-8:
             pagerank = new_pagerank
+            break
 
-        # Store historical PageRank
-        historical_pagerank[t] = pagerank / pagerank.sum()
+        pagerank = new_pagerank
 
-    # ---------------------------------------------------------
-    # Aggregate historical PageRank
-    # ---------------------------------------------------------
-    #
-    # Average PageRank over time gives the overall root-cause
-    # ranking across the entire observation period.
-    #
+    pagerank = pagerank / pagerank.sum()
 
-    historical_score = historical_pagerank.mean(dim=0)
-
-    # Sort nodes by historical PageRank
+    # Sort nodes by PageRank
     probabilities, nodes = torch.sort(
-        historical_score,
+        pagerank,
         descending=True,
     )
 
@@ -1257,4 +1369,4 @@ def find_root_cause(calibrated_nll_hist, alpha, graph):
         for node, probability in zip(nodes, probabilities)
     ]
 
-    return root_causes, historical_pagerank
+    return root_causes, pagerank

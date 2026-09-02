@@ -187,6 +187,7 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
         outbase=cli_args.outbase,
         num_rounds=cli_args.num_rounds,
         enable_fl=cli_args.enable_fl,
+        horizon=cli_args.horizon,
         use_logs=cli_args.use_logs,
         use_traces=cli_args.use_traces,
         use_metrics=cli_args.use_metrics,
@@ -384,6 +385,7 @@ def parse_args():
         help="FL communication rounds (kept fixed during search).",
     )
     parser.add_argument("--enable_fl", type=bool, default=False)
+    parser.add_argument("--horizon", type=int, default=1)
     parser.add_argument("--use_logs", type=bool, default=True)
     parser.add_argument("--use_traces", type=bool, default=True)
     parser.add_argument("--use_metrics", type=bool, default=True)

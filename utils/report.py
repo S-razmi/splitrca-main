@@ -11,7 +11,6 @@ _TEST_COLS = [
     "test_ad_f1",
     "test_ad_prec",
     "test_ad_rec",
-    "test_avg5",
     "test_macro_avg5",
     "runtime_sec",
     "memory_mb",
@@ -59,7 +58,6 @@ def _read_training_log(csv_path):
 _TRAIN_LINE_RE = re.compile(
     r"(?:\[(?P<dataset>[^\]]+)\]\s+)?Round\s+(?P<round>\d+):\s+"
     r"TrainLoss=(?P<train_loss>[0-9.eE+\-]+)\s+"
-    r"TrainEvalRecLoss=(?P<train_eval_rec_loss>[0-9.eE+\-]+)\s+"
     r"TrainAD_F1=(?P<train_ad_f1>[0-9.eE+\-]+)\s+"
     r"ValRecLoss=(?P<val_rec_loss>[0-9.eE+\-]+)\s+"
     r"ValAD_F1=(?P<val_ad_f1>[0-9.eE+\-]+)"
@@ -71,8 +69,7 @@ _TEST_VALUES_RE = re.compile(
     r"AD_Prec=(?P<ad_prec>[0-9.eE+\-]+)\s+"
     r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
     r"(?:Avg_Delay=(?P<avg_delay>[0-9.eE+\-]+)steps\s+\([^)]*\)\s+)?"
-    r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s+"
-    r"RCA_MacroAvg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s+"
+    r"RCA_Avg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s+"
 )
 
 
@@ -90,7 +87,6 @@ def _parse_training_log_txt(log_path):
                         "dataset": g.get("dataset") or "",
                         "round": int(g["round"]),
                         "train_loss": float(g["train_loss"]),
-                        "train_eval_rec_loss": float(g["train_eval_rec_loss"]),
                         "train_ad_f1": float(g["train_ad_f1"]),
                         "val_rec_loss": float(g["val_rec_loss"]),
                         "val_ad_f1": float(g["val_ad_f1"]),
@@ -113,7 +109,6 @@ def _parse_training_log_txt(log_path):
                         "ad_f1": float(g["ad_f1"]),
                         "ad_prec": float(g["ad_prec"]),
                         "ad_rec": float(g["ad_rec"]),
-                        "rca_avg5": float(g["rca_avg5"]),
                         "rca_macro_avg5": float(g["rca_macro_avg5"]),
                     }
                     if g.get("avg_delay") is not None:
@@ -132,6 +127,10 @@ _EVAL_DETAIL_NUMERIC = [
     "FN",
     "FP",
     "TN",
+    "MCC",
+    "F1",
+    "Prec",
+    "Rec",
     "Avg Delay",
     "Recon Loss",
     "AC@1",
@@ -238,7 +237,6 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
     """Parse training_log.txt from every repeat and write a human-readable average report."""
     _TRAIN_NUMERIC = [
         "train_loss",
-        "train_eval_rec_loss",
         "train_ad_f1",
         "val_rec_loss",
         "val_ad_f1",
@@ -249,7 +247,6 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "ad_prec",
         "ad_rec",
         "avg_delay",
-        "rca_avg5",
         "rca_macro_avg5",
     ]
 
@@ -291,7 +288,6 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f.write(
                         f"{tag}Round {rnd}: "
                         f"TrainLoss={row['train_loss']:.4f} "
-                        f"TrainEvalRecLoss={row['train_eval_rec_loss']:.4f} "
                         f"TrainAD_F1={row['train_ad_f1']:.4f} "
                         f"ValRecLoss={row['val_rec_loss']:.4f} "
                         f"ValAD_F1={row['val_ad_f1']:.4f}\n"
@@ -314,6 +310,10 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     "FN",
                     "FP",
                     "TN",
+                    "MCC",
+                    "F1",
+                    "Prec",
+                    "Rec",
                     "Avg Delay",
                     "Recon Loss",
                     "AC@1",
@@ -331,6 +331,10 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                             f"{row['FN']:.3f}",
                             f"{row['FP']:.3f}",
                             f"{row['TN']:.3f}",
+                            f"{row['MCC']:.3f}",
+                            f"{row['F1']:.3f}",
+                            f"{row['Prec']:.3f}",
+                            f"{row['Rec']:.3f}",
                             f"{row['Avg Delay']:.2f}",
                             f"{row['Recon Loss']:.4f}",
                             f"{row['AC@1']:.2f}",
@@ -371,8 +375,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f"AD_Prec={avg['ad_prec']:.4f}  "
                     f"AD_Rec={avg['ad_rec']:.4f}"
                     f"{delay_str}  "
-                    f"RCA_Avg5={avg['rca_avg5']:.4f}  "
-                    f"RCA_MacroAvg5={avg['rca_macro_avg5']:.4f}  "
+                    f"RCA_Avg5={avg['rca_macro_avg5']:.4f}  "
                 )
 
             for ds in datasets:

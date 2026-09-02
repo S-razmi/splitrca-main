@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from typing import Any
 from preprocess.extract_samples import extract_samples
 from utils.h5_io import load_sequence_h5
-from preprocess.misc import get_original_path
+from preprocess.misc import (
+    get_original_path,
+    TRACE_FEATURE_PREFIX,
+    LOG_FEATURE_PREFIXES,
+)
 from pathlib import Path
 
 
@@ -50,16 +54,26 @@ class Data:
 
 class FaultsDataset(Dataset):
     def __init__(
-        self, root, from_cache=False, input_freq="1min", exclude_features=None
+        self,
+        root,
+        from_cache=False,
+        input_freq="1min",
+        exclude_features=None,
+        use_logs=True,
+        use_traces=True,
+        use_metrics=True,
     ):
         self.samples = []
         self.fault_ids = []
         self.run_ids = []
-        faults_dir = [p for p in root.iterdir() if not p.name.startswith("_")]
+        faults_dir = sorted(
+            (p for p in root.iterdir() if not p.name.startswith("_")),
+            key=lambda p: p.name,
+        )
 
         for fault in faults_dir:
             # list of 15 graphs
-            for path in fault.iterdir():
+            for path in sorted(fault.iterdir(), key=lambda p: p.name):
                 if from_cache:
                     seq_path = path / "sequence.h5"
                     if seq_path.exists():
@@ -90,17 +104,37 @@ class FaultsDataset(Dataset):
                         save=True,
                         input_freq=input_freq,
                     )
-                x = sequence["x"]
-                feature_names = sequence["feature_names"]
-                node_feature_mask = sequence["node_feature_mask"]
+                service_names = [
+                    n for n, v in sequence["node_info"].items() if v[1] == 1
+                ]
+                node_filter_idx = [
+                    sequence["node_info"][n][0] for n in service_names
+                ]
+                x = sequence["x"][:, node_filter_idx, :]
+                node_info = {
+                    n: [new_idx, 1.0] for new_idx, n in enumerate(service_names)
+                }
 
-                if exclude_features:
-                    # Find indices of features that do NOT match any exclusion pattern
-                    keep_indices = [
-                        i
-                        for i, name in enumerate(feature_names)
-                        if not any(pattern in name for pattern in exclude_features)
-                    ]
+                feature_names = sequence["feature_names"]
+                node_feature_mask = sequence["node_feature_mask"][node_filter_idx, :]
+
+                # Keep a feature unless it matches an explicit exclusion pattern, or
+                # belongs to a signal category (trace / log / metric) disabled via
+                # use_traces / use_logs / use_metrics. Trace and log features are
+                # identified by name prefix; anything left over is a metric.
+                keep_indices = [
+                    i
+                    for i, name in enumerate(feature_names)
+                    if not (exclude_features and any(p in name for p in exclude_features))
+                    and not (name.startswith(TRACE_FEATURE_PREFIX) and not use_traces)
+                    and not (name.startswith(LOG_FEATURE_PREFIXES) and not use_logs)
+                    and not (
+                        not name.startswith(TRACE_FEATURE_PREFIX)
+                        and not name.startswith(LOG_FEATURE_PREFIXES)
+                        and not use_metrics
+                    )
+                ]
+                if len(keep_indices) != len(feature_names):
                     x = x[:, :, keep_indices]
                     feature_names = [feature_names[i] for i in keep_indices]
                     node_feature_mask = node_feature_mask[:, keep_indices]
@@ -111,7 +145,7 @@ class FaultsDataset(Dataset):
                     fault_type=sequence["fault_type"],
                     root_cause=sequence["root_cause"],
                     run=sequence["run"],
-                    node_info=sequence["node_info"],
+                    node_info=node_info,
                     feature_names=feature_names,
                     node_feature_mask=node_feature_mask,
                 )

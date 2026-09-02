@@ -26,14 +26,17 @@ from utils.dataset import FaultsDataset
 from preprocess.misc import (
     get_fault_grouped_splits,
     get_fault_type_splits,
+    sample_split,
     collate_sequence,
     get_split_report,
 )
 from preprocess.data_normalization import (
-    preprocess_dataset_like_baseline,
+    normalize_dataset_per_dataset_robust,
     normalize_dataset_per_fault_zscore,
     normalize_dataset_per_fault_minmax,
-    normalize_dataset,
+    normalize_dataset_per_fault_roll_zscore,
+    normalize_dataset_per_dataset_zscore,
+    normalize_dataset_first_n_zscore,
 )
 
 warnings.filterwarnings("ignore")
@@ -67,12 +70,15 @@ def prepare_datasets(
         from_cache=from_cache,
         input_freq=input_freq,
         exclude_features=exclude_features,
+        use_logs=use_logs,
+        use_traces=use_traces,
+        use_metrics=use_metrics,
     )
     if len(dataset) == 0:
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}
 
-    train_ds, val_ds, test_ds = get_fault_type_splits(
+    train_ds, val_ds, test_ds = sample_split(
         dataset, seed=seed, train_ratio=train_ratio
     )
 
@@ -88,7 +94,7 @@ def prepare_datasets(
             train_ds, val_ds, test_ds
         )
     elif normalization == "rolling":
-        train_ds, val_ds, test_ds = normalize_dataset(
+        train_ds, val_ds, test_ds = normalize_dataset_per_fault_roll_zscore(
             train_ds,
             val_ds,
             test_ds,
@@ -96,6 +102,24 @@ def prepare_datasets(
             use_traces,
             use_metrics,
             window_size=normalization_window_size,
+        )
+    elif normalization == "per_dataset_robust":
+        train_ds, val_ds, test_ds = normalize_dataset_per_dataset_robust(
+            train_ds,
+            val_ds,
+            test_ds,
+        )
+    elif normalization == "per_dataset_zscore":
+        train_ds, val_ds, test_ds = normalize_dataset_per_dataset_zscore(
+            train_ds,
+            val_ds,
+            test_ds,
+        )
+    elif normalization == "per_dataset_first_n_score":
+        train_ds, val_ds, test_ds = normalize_dataset_first_n_zscore(
+            train_ds,
+            val_ds,
+            test_ds,
         )
     else:
         raise ValueError(f'Normalization method "{normalization}" not defined.')
@@ -113,6 +137,13 @@ def prepare_datasets(
     train_loader = DataLoader(
         train_ds, batch_size=1, shuffle=True, collate_fn=collate_sequence
     )
+    # Fixed-order view of the same train split, used for evaluation/diagnostics
+    # (client.evaluate(loader_name=...)). `train_loader` reshuffles on every
+    # iteration, so its enumerate()-based sample_idx has no stable identity
+    # across rounds — unusable for keying per-sample diagnostic dumps.
+    train_eval_loader = DataLoader(
+        train_ds, batch_size=1, shuffle=False, collate_fn=collate_sequence
+    )
 
     val_loader = DataLoader(
         val_ds, batch_size=1, shuffle=False, collate_fn=collate_sequence
@@ -127,6 +158,7 @@ def prepare_datasets(
     return {
         dataset_dir.name: {
             "train": train_loader,
+            "train_eval": train_eval_loader,
             "val": val_loader,
             "test": test_loader,
             "split_report": split_report,
@@ -223,9 +255,9 @@ def setup_devices(splited_data, args):
                 len(feat_indices) if feat_indices is not None else num_node_features
             )
             if args.model in ("splitrca", "per_node_local"):
-                m = NodeLocalModel(node_feat_count, args.hidden)
+                m = NodeLocalModel(node_feat_count, args.hidden, horizon=args.horizon)
             elif args.model in ("dummy", "per_node_dummy"):
-                m = NodeDummyModel(node_feat_count, args.hidden)
+                m = NodeDummyModel(node_feat_count, args.hidden, horizon=args.horizon)
             elif args.model == "tcn":
                 m = NodeTCNModel(
                     node_feat_count,
@@ -233,6 +265,7 @@ def setup_devices(splited_data, args):
                     num_levels=args.tcn_levels,
                     kernel_size=args.tcn_kernel,
                     dropout=args.tcn_dropout,
+                    horizon=args.horizon,
                 )
             elif args.model == "gru":
                 m = NodeGRUModel(
@@ -240,6 +273,7 @@ def setup_devices(splited_data, args):
                     hidden_dim=args.hidden,
                     num_layers=args.gru_layers,
                     dropout=args.gru_dropout,
+                    horizon=args.horizon,
                 )
             elif args.model == "lstm":
                 m = NodeLSTMModel(
@@ -247,6 +281,7 @@ def setup_devices(splited_data, args):
                     hidden_dim=args.hidden,
                     num_layers=args.lstm_layers,
                     dropout=args.lstm_dropout,
+                    horizon=args.horizon,
                 )
             elif args.model == "problstm":
                 m = NodeProbLSTMModel(
@@ -254,6 +289,7 @@ def setup_devices(splited_data, args):
                     hidden_dim=args.hidden,
                     num_layers=args.lstm_layers,
                     dropout=args.lstm_dropout,
+                    horizon=args.horizon,
                 )
             elif args.model == "transformer":
                 m = NodeTransformerModel(
@@ -262,9 +298,10 @@ def setup_devices(splited_data, args):
                     num_layers=args.transformer_layers,
                     nhead=args.transformer_nhead,
                     dropout=args.transformer_dropout,
+                    horizon=args.horizon,
                 )
             else:
-                m = NodeLocalModel(node_feat_count, args.hidden)
+                m = NodeLocalModel(node_feat_count, args.hidden, horizon=args.horizon)
             node_models[name] = m
             node_optimizers[name] = torch.optim.Adam(
                 m.parameters(), lr=args.lr, weight_decay=args.weight_decay

@@ -77,42 +77,52 @@ def normalize_dataset_per_fault_minmax(
             x_max = x.amax(dim=0)  # [num_nodes, num_features]
             denom = (x_max - x_min).clamp_min(eps)
 
-            normalized_item = []
+            # normalized_item = []
             item_normalized = item.clone()
             item_normalized.x_orig = item.x.clone()
             item_normalized.x = (item_normalized.x - x_min) / denom
-            normalized_item.append(item_normalized)
+            # normalized_item.append(item_normalized)
 
-            norm_ds.append(normalized_item)
+            norm_ds.append(item_normalized)
         return norm_ds
 
     return func(train_ds), func(val_ds), func(test_ds)
 
 
-def normalize_dataset(
-    train_ds, val_ds, test_ds, use_logs, use_traces, use_metrics, window_size
-):
+import torch
+
+
+def normalize_dataset_per_fault_roll_zscore(train_ds, val_ds, test_ds, window_size):
+
     def func(ds):
         norm_ds = []
 
         for item in ds:
+
+            # [T, N, F]
+            x = torch.stack([g.x for g in item], dim=0)
+
+            # [T - window_size, N, F]
+            # Mean/std for every sliding window
+            windows = x.unfold(0, window_size, 1)
+
+            # unfold gives [num_windows, N, F, window_size]
+            mean = windows.mean(dim=-1)
+            std = windows.std(dim=-1).clamp_min(1e-5)
+
+            # Target graphs: t = window_size ... T-1
+            target_x = x[window_size:]
+
+            # Normalize all target graphs simultaneously
+            normalized_x = (target_x - mean) / std
+            normalized_x = normalized_x.clamp(-10, 10)
+
             normalized_item = []
 
-            for start_index in range(len(item) - window_size):
-
-                window_graphs = item[start_index : start_index + window_size]
-
-                x_window = torch.stack([g.x for g in window_graphs], dim=0)
-
-                mean = x_window.mean(dim=0)
-                std = x_window.std(dim=0).clamp_min(1e-5)
-
-                graph = item[start_index + window_size].clone()
-
-                graph.x_orig = graph.x.clone()  # save original before normalising
-                graph.x = (graph.x - mean) / std
-                graph.x = graph.x.clamp(-10, 10)
-
+            for i, graph in enumerate(item[window_size:]):
+                graph = graph.clone()
+                graph.x_orig = graph.x.clone()
+                graph.x = normalized_x[i]
                 normalized_item.append(graph)
 
             norm_ds.append(normalized_item)
@@ -120,6 +130,241 @@ def normalize_dataset(
         return norm_ds
 
     return func(train_ds), func(val_ds), func(test_ds)
+
+
+import torch
+
+
+def normalize_dataset_per_dataset_zscore(
+    train_ds,
+    val_ds,
+    test_ds,
+    margin=50,
+):
+    """
+    Normalize each item using robust statistics calculated from
+    its normal training portion.
+
+    The first occurrence of y == 1 is treated as the fault onset.
+    The `margin` steps immediately before the fault are excluded
+    from the normalization statistics.
+
+    Normalization:
+        x_norm = (x - median) / IQR
+
+    Args:
+        train_ds: Training dataset.
+        val_ds: Validation dataset.
+        test_ds: Test dataset.
+        margin: Number of steps before the fault to exclude.
+
+    Returns:
+        normalized_train_ds,
+        normalized_val_ds,
+        normalized_test_ds
+    """
+
+    def get_normal_statistics(ds, margin=50):
+        """
+        Calculate robust normalization statistics from all normal
+        training observations in the dataset.
+
+        Returns:
+            median: [N, F]
+            iqr:    [N, F]
+        """
+
+        normal_parts = []
+
+        for item in ds:
+
+            # [T, N, F]
+            x = item.x
+
+            # [T]
+            y = item.y[0]
+
+            # Find first anomaly
+            anomaly_indices = torch.where(y == 1)[0]
+
+            if len(anomaly_indices) == 0:
+                # No anomaly: use entire sequence
+                normal_end = x.shape[0]
+            else:
+                fault_start = anomaly_indices[0].item()
+
+                # Exclude the `margin` observations immediately
+                # before the fault
+                normal_end = max(0, fault_start - margin)
+
+            normal_x = x[:normal_end]
+
+            if normal_x.shape[0] == 0:
+                raise ValueError("No normal data available after applying the margin.")
+
+            normal_parts.append(normal_x)
+
+        # Pool all normal observations
+        # [total_normal_timesteps, N, F]
+        normal_x = torch.cat(normal_parts, dim=0)
+
+        # Robust statistics per node/feature
+        # [N, F]
+        mean = normal_x.mean(dim=0)
+
+        std = normal_x.std(dim=0)
+
+        return mean, std
+
+    # Calculate statistics ONLY from training data
+    mean, std = get_normal_statistics(train_ds, margin)
+
+    def normalize(ds):
+        norm_ds = []
+
+        for item in ds:
+
+            x = item.x
+
+            normalized_x = (x - mean) / (std + 1e-6)
+            normalized_x = normalized_x.clamp(-5, 5)
+
+            item = item.clone()
+
+            item.x_orig = item.x.clone()
+            item.x = normalized_x
+
+            norm_ds.append(item)
+
+        return norm_ds
+
+    return (
+        normalize(train_ds),
+        normalize(val_ds),
+        normalize(test_ds),
+    )
+
+
+def normalize_dataset_per_dataset_robust(
+    train_ds,
+    val_ds,
+    test_ds,
+    margin=50,
+):
+    """
+    Normalize each item using robust statistics calculated from
+    its normal training portion.
+
+    The first occurrence of y == 1 is treated as the fault onset.
+    The `margin` steps immediately before the fault are excluded
+    from the normalization statistics.
+
+    Normalization:
+        x_norm = (x - median) / IQR
+
+    Args:
+        train_ds: Training dataset.
+        val_ds: Validation dataset.
+        test_ds: Test dataset.
+        margin: Number of steps before the fault to exclude.
+
+    Returns:
+        normalized_train_ds,
+        normalized_val_ds,
+        normalized_test_ds
+    """
+
+    def get_normal_statistics(ds, margin=50):
+        """
+        Calculate robust normalization statistics from all normal
+        training observations in the dataset.
+
+        Returns:
+            median: [N, F]
+            iqr:    [N, F]
+        """
+
+        normal_parts = []
+
+        for item in ds:
+
+            # [T, N, F]
+            x = item.x
+
+            # [T]
+            y = item.y[0]
+
+            # Find first anomaly
+            anomaly_indices = torch.where(y == 1)[0]
+
+            if len(anomaly_indices) == 0:
+                # No anomaly: use entire sequence
+                normal_end = x.shape[0]
+            else:
+                fault_start = anomaly_indices[0].item()
+
+                # Exclude the `margin` observations immediately
+                # before the fault
+                normal_end = max(0, fault_start - margin)
+
+            normal_x = x[:normal_end]
+
+            if normal_x.shape[0] == 0:
+                raise ValueError("No normal data available after applying the margin.")
+
+            normal_parts.append(normal_x)
+
+        # Pool all normal observations
+        # [total_normal_timesteps, N, F]
+        normal_x = torch.cat(normal_parts, dim=0)
+
+        # Robust statistics per node/feature
+        # [N, F]
+        median = normal_x.median(dim=0).values
+
+        q1 = torch.quantile(
+            normal_x,
+            0.25,
+            dim=0,
+        )
+
+        q3 = torch.quantile(
+            normal_x,
+            0.75,
+            dim=0,
+        )
+
+        iqr = (q3 - q1).clamp_min(1e-5)
+
+        return median, iqr
+
+    # Calculate statistics ONLY from training data
+    median, iqr = get_normal_statistics(train_ds, margin)
+
+    def normalize(ds):
+        norm_ds = []
+
+        for item in ds:
+
+            x = item.x
+
+            normalized_x = (x - median) / iqr
+            normalized_x = normalized_x.clamp(-10, 10)
+
+            item = item.clone()
+
+            item.x_orig = item.x.clone()
+            item.x = normalized_x
+
+            norm_ds.append(item)
+
+        return norm_ds
+
+    return (
+        normalize(train_ds),
+        normalize(val_ds),
+        normalize(test_ds),
+    )
 
 
 def preprocess_dataset_like_baseline(
@@ -266,13 +511,6 @@ def _preprocess_sequence_like_baseline(item, clamp=10.0):
     return processed_item
 
 
-def _is_baseline_metric_feature(name: str) -> bool:
-    for prefix in _BASELINE_NON_METRIC_PREFIXES:
-        if name == prefix or name.startswith(prefix):
-            return False
-    return True
-
-
 def _convert_mem_features_to_mb(x: torch.Tensor, feature_names):
     mem_indices = [
         i
@@ -283,3 +521,102 @@ def _convert_mem_features_to_mb(x: torch.Tensor, feature_names):
         x = x.clone()
         x[:, mem_indices] = x[:, mem_indices] / 1e6
     return x
+
+
+def normalize_dataset_first_n_zscore(
+    train_ds,
+    val_ds,
+    test_ds,
+    n=200,
+    eps=1e-6,
+):
+    """
+    Normalize each item using statistics calculated from the first `n`
+    timesteps of every training sequence, assumed to be fault-free.
+
+    Normalization:
+        x_norm = (x - mean) / std
+
+    Args:
+        train_ds: Training dataset.
+        val_ds: Validation dataset.
+        test_ds: Test dataset.
+        n: Number of leading timesteps treated as normal/fault-free.
+        eps: Minimum std below which a (node, feature) column is treated as
+            constant and left un-scaled instead of dividing by ~0.
+
+    Returns:
+        normalized_train_ds,
+        normalized_val_ds,
+        normalized_test_ds
+    """
+
+    def get_first_n_statistics(ds, n):
+        """
+        Calculate z-score statistics from the first `n` observations of
+        every training sequence.
+
+        Returns:
+            mean: [N, F]
+            std:  [N, F]
+        """
+
+        normal_parts = []
+
+        for item in ds:
+
+            # [T, N, F]
+            x = item.x
+
+            if x.shape[0] < n:
+                raise ValueError(
+                    f"Sequence for {item.root_cause, item.fault_type, item.run} "
+                    f"has only {x.shape[0]} steps, fewer than n={n}."
+                )
+
+            normal_parts.append(x[:n])
+
+        # Pool all normal observations
+        # [total_normal_timesteps, N, F]
+        normal_x = torch.cat(normal_parts, dim=0)
+
+        # Statistics per node/feature
+        # [N, F]
+        mean = normal_x.mean(dim=0)
+        std = normal_x.std(dim=0)
+
+        return mean, std
+
+    # Calculate statistics ONLY from training data
+    mean, std = get_first_n_statistics(train_ds, n)
+
+    # Constant (node, feature) columns (e.g. features unavailable for a
+    # given node, which are zero-padded and therefore always constant)
+    # would otherwise divide by ~0 and blow up to NaN/Inf. Leave them
+    # un-scaled instead.
+    safe_std = torch.where(std > eps, std, torch.ones_like(std))
+
+    def normalize(ds):
+        norm_ds = []
+
+        for item in ds:
+
+            x = item.x
+
+            normalized_x = (x - mean) / safe_std
+            normalized_x = normalized_x.clamp(-1, 1)
+
+            item = item.clone()
+
+            item.x_orig = item.x.clone()
+            item.x = normalized_x
+
+            norm_ds.append(item)
+
+        return norm_ds
+
+    return (
+        normalize(train_ds),
+        normalize(val_ds),
+        normalize(test_ds),
+    )

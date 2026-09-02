@@ -168,15 +168,15 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
+        "--num_rounds", type=int, default=1, help="number of rounds to simulate;"
     )
     parser.add_argument(
-        "--local_epoch", type=int, default=5, help="number of local epochs;"
+        "--local_epoch", type=int, default=1, help="number of local epochs;"
     )
     parser.add_argument(
         "--lr",
         type=float,
-        default=0.01,
+        default=0.005,
         help="learning rate for inner solver; 0.1 was tuned for problstm's "
         "variance-clamped NLL loss and destabilizes plain MSE/Huber "
         "regression (e.g. --model lstm), causing training to collapse to a "
@@ -222,6 +222,13 @@ if __name__ == "__main__":
         "--window_size", help="Window size for historical graphs", type=int, default=200
     )
     parser.add_argument(
+        "--horizon",
+        help="Prediction horizon: number of future steps each model predicts "
+        "from a single input window, instead of only the next step.",
+        type=int,
+        default=50,
+    )
+    parser.add_argument(
         "--normalization_window_size",
         help="Window size for historical graphs",
         type=int,
@@ -234,8 +241,10 @@ if __name__ == "__main__":
             "minmax",
             "zscore",
             "per_dataset_robust",
+            "per_dataset_zscore",
+            "per_dataset_first_n_score",
         ],
-        default="per_dataset_robust",
+        default="minmax",
         help=(
             "Normalization strategy: 'rolling' = sliding-window z-score; "
             "'minmax' = per-experiment global min-max scaling to [0, 1]."
@@ -252,13 +261,13 @@ if __name__ == "__main__":
         "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4
     )
     parser.add_argument(
-        "--use_logs", help="include logs in input", type=bool, default=True
+        "--use_logs", help="include logs in input", type=bool, default=False
     )
     parser.add_argument(
         "--use_metrics", help="include metrics in input", type=bool, default=True
     )
     parser.add_argument(
-        "--use_traces", help="include traces in input", type=bool, default=True
+        "--use_traces", help="include traces in input", type=bool, default=False
     )
 
     parser.add_argument("--from_cache", help="use cached data", type=bool, default=True)
@@ -269,36 +278,11 @@ if __name__ == "__main__":
         default=10,
     )
     parser.add_argument(
-        "--entropy_drop_thresh",
-        help="Entropy collapse threshold",
-        type=float,
-        default=0.4,
-    )
-    parser.add_argument(
-        "--mean_elev_thresh", help="Mean elevation threshold", type=float, default=2.0
-    )
-    parser.add_argument(
-        "--std_elev_thresh", help="Std expansion threshold", type=float, default=2.0
-    )
-    parser.add_argument(
         "--rca_lookback",
         help="Number of steps before the first detected anomaly"
         "to include in RCA loss accumulation (0 = start exactly at detection)",
         type=int,
         default=0,
-    )
-    parser.add_argument(
-        "--rca_use_gt_anomaly",
-        action="store_true",
-        default=False,
-        help="Use ground-truth fault labels to trigger RCA instead of the predicted anomaly alarm. "
-        "AD metrics are still computed from predictions; only the RCA loss accumulation window changes.",
-    )
-    parser.add_argument(
-        "--pagerank_alpha",
-        help="Teleport probability for PageRank ranking.",
-        type=float,
-        default=None,
     )
     parser.add_argument(
         "--ablation_config",
@@ -317,33 +301,6 @@ if __name__ == "__main__":
         choices=SIGNAL_KEYS,
         default=None,
         help="Golden signals to exclude from AD and RCA.",
-    )
-    parser.add_argument("--use_entropy_trigger", type=str2bool, default=None)
-    parser.add_argument("--use_std_trigger", type=str2bool, default=None)
-    parser.add_argument("--use_mean_trigger", type=str2bool, default=None)
-    parser.add_argument(
-        "--ad_mode",
-        choices=["geometry", "percentile"],
-        default=None,
-    )
-    parser.add_argument(
-        "--signal_vote_threshold",
-        type=int,
-        default=None,
-        help="Number of enabled golden signals that must fire for a system anomaly.",
-    )
-    parser.add_argument("--signal_vote_window", type=int, default=None)
-    parser.add_argument(
-        "--per_signal_trigger_threshold",
-        type=int,
-        default=None,
-        help="Number of geometry triggers required for a per-signal flag.",
-    )
-    parser.add_argument(
-        "--no_pagerank",
-        action="store_true",
-        default=True,
-        help="Disable PageRank and rank nodes by raw anomaly score only.",
     )
     parser.add_argument(
         "--save_weights",
@@ -422,19 +379,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--weight_decay",
         type=float,
-        default=0.0,
+        default=1e-3,
         help="L2 weight decay (Adam) applied to every per-node optimizer.",
     )
     parser.add_argument(
         "--lr_factor",
         type=float,
-        default=0.5,
+        default=0.0,
         help="Factor by which each per-node LR is reduced on plateau (ReduceLROnPlateau).",
     )
     parser.add_argument(
         "--lr_patience",
         type=int,
-        default=3,
+        default=8,
         help="Number of local epochs with no train-loss improvement before reducing a node's LR.",
     )
     parser.add_argument(
