@@ -312,7 +312,7 @@ class RCAClient:
                 "losses": losses_to_store,
             }
 
-    def calibrate(self, loader_name="val", num_samples=50):
+    def calibrate(self, loader_name="val", num_samples=5):
         """
         Build a per-node calibration set of normal-period NLL values.
 
@@ -519,6 +519,7 @@ class RCAClient:
                 _rca_ac1 = _rca_ac3 = _rca_ac5 = 0.0
                 rc_ranking = None
                 ranked_names = []
+                pagerank_hist = torch.zeros(calibrated_nll_hist.shape[0], N)
                 if calibrated_nll_hist.shape[0] > _time_injected:
                     rc_ranking, _ = find_root_cause(
                         calibrated_nll_hist, 0.85, adj, _time_injected
@@ -528,6 +529,9 @@ class RCAClient:
                     _rca_ac1 = 1.0 if root_cause in ranked_names[:1] else 0.0
                     _rca_ac3 = 1.0 if root_cause in ranked_names[:3] else 0.0
                     _rca_ac5 = 1.0 if root_cause in ranked_names[:5] else 0.0
+                    pagerank_hist = find_root_cause_over_time(
+                        calibrated_nll_hist, 0.85, adj, _time_injected
+                    )
 
                 # End of Sequence Processing
                 avg_sample_nll = per_step_nll.mean()
@@ -586,6 +590,7 @@ class RCAClient:
                         "labels": np.array(processed_labels, dtype=np.int8),
                         "rc_ranking_order": ranked_names,
                         "rc_ranking_probs": rc_probs,
+                        "pagerank_hist": pagerank_hist.detach().cpu().numpy(),
                         "ac1": _rca_ac1,
                         "ac3": _rca_ac3,
                         "ac5": _rca_ac5,
@@ -852,7 +857,8 @@ def save_node_loss_map(
 
     Two index spaces coexist in this file and are NOT interchangeable:
       - registry index (0..len(node_registry)-1): axis 1 of mu_h/std_h/
-        per_step_nll/calibrated_nll_hist. Position of a node in the sorted,
+        per_step_nll/calibrated_nll_hist/pagerank_hist. Position of a node
+        in the sorted,
         SERVICE-nodes-only `node_registry` (this is the "node_names" attr
         already written per sample, and is also written once at the file
         root below for direct lookup without opening a sample group).
@@ -1155,25 +1161,6 @@ import torch
 import torch.nn.functional as F
 
 
-def rolling_mean(x, window=5):
-    """
-    x: [T, N]
-    returns: [T, N]
-    """
-    # [T, N] -> [1, N, T]
-    x = x.T.unsqueeze(0)
-
-    # Replicate padding so output has the same length
-    pad = window // 2
-    x = F.pad(x, (pad, pad), mode="replicate")
-
-    # Average over time
-    x = F.avg_pool1d(x, kernel_size=window, stride=1)
-
-    # [1, N, T] -> [T, N]
-    return x.squeeze(0).T
-
-
 def ema(x, alpha=0.2):
     """
     x: [T, N]
@@ -1194,7 +1181,6 @@ def calibrate_values(per_step_nll, calibration_set):
 
 
     """
-    per_step_nll = rolling_mean(per_step_nll, window=50)
     sorted_calibration, _ = torch.sort(calibration_set, dim=0)
     ranks = torch.stack(
         [
@@ -1244,6 +1230,39 @@ def find_anomalies(calibrated_nll_hist, thresh):
     return anomaly_onsets
 
 
+def _build_transition_matrix(graph, N, dtype, device):
+    """Row-normalize `graph` [N,N] into a PageRank transition matrix, falling
+    back to a fully-connected graph (no self-links) when `graph` is None and
+    to a uniform row when a node has no outgoing edges."""
+    if graph is None:
+        graph = torch.ones(N, N, dtype=dtype, device=device)
+        graph.fill_diagonal_(0)
+    else:
+        if graph.shape != (N, N):
+            raise ValueError(f"graph must have shape [{N}, {N}], " f"got {graph.shape}")
+        graph = graph.to(device=device, dtype=dtype)
+
+    row_sum = graph.sum(dim=1, keepdim=True)
+    return torch.where(
+        row_sum > 0,
+        graph / row_sum,
+        torch.ones_like(graph) / N,
+    )
+
+
+def _power_iterate_pagerank(transition, personalization, alpha, max_iter=100, tol=1e-8):
+    """Personalized PageRank power iteration; returns the normalized
+    stationary vector."""
+    pagerank = personalization.clone()
+    for _ in range(max_iter):
+        new_pagerank = alpha * transition.T @ pagerank + (1 - alpha) * personalization
+        if torch.max(torch.abs(new_pagerank - pagerank)) < tol:
+            pagerank = new_pagerank
+            break
+        pagerank = new_pagerank
+    return pagerank / pagerank.sum()
+
+
 def find_root_cause(calibrated_nll_hist, alpha, graph, time_injected):
     """
     calibrated_nll_hist [T,N], the FULL calibrated NLL trajectory of nlls (not
@@ -1262,40 +1281,8 @@ def find_root_cause(calibrated_nll_hist, alpha, graph, time_injected):
     if not (0 <= time_injected <= T):
         raise ValueError(f"time_injected must be within [0, {T}], got {time_injected}")
 
-    # ---------------------------------------------------------
-    # Build graph
-    # ---------------------------------------------------------
-
-    if graph is None:
-        graph = torch.ones(
-            N,
-            N,
-            dtype=calibrated_nll_hist.dtype,
-            device=calibrated_nll_hist.device,
-        )
-
-        # No self-links
-        graph.fill_diagonal_(0)
-
-    else:
-        if graph.shape != (N, N):
-            raise ValueError(f"graph must have shape [{N}, {N}], " f"got {graph.shape}")
-
-        graph = graph.to(
-            device=calibrated_nll_hist.device,
-            dtype=calibrated_nll_hist.dtype,
-        )
-
-    # ---------------------------------------------------------
-    # Construct transition matrix
-    # ---------------------------------------------------------
-
-    row_sum = graph.sum(dim=1, keepdim=True)
-
-    transition = torch.where(
-        row_sum > 0,
-        graph / row_sum,
-        torch.ones_like(graph) / N,
+    transition = _build_transition_matrix(
+        graph, N, calibrated_nll_hist.dtype, calibrated_nll_hist.device
     )
 
     # ---------------------------------------------------------
@@ -1337,27 +1324,7 @@ def find_root_cause(calibrated_nll_hist, alpha, graph, time_injected):
     else:
         personalization = torch.ones_like(scores) / N
 
-    # -----------------------------------------------------
-    # Initialize PageRank
-    # -----------------------------------------------------
-
-    pagerank = personalization.clone()
-
-    # -----------------------------------------------------
-    # Power iteration
-    # -----------------------------------------------------
-
-    for _ in range(100):
-
-        new_pagerank = alpha * transition.T @ pagerank + (1 - alpha) * personalization
-
-        if torch.max(torch.abs(new_pagerank - pagerank)) < 1e-8:
-            pagerank = new_pagerank
-            break
-
-        pagerank = new_pagerank
-
-    pagerank = pagerank / pagerank.sum()
+    pagerank = _power_iterate_pagerank(transition, personalization, alpha)
 
     # Sort nodes by PageRank
     probabilities, nodes = torch.sort(
@@ -1371,3 +1338,67 @@ def find_root_cause(calibrated_nll_hist, alpha, graph, time_injected):
     ]
 
     return root_causes, pagerank
+
+
+def find_root_cause_over_time(calibrated_nll_hist, alpha, graph, time_injected):
+    """
+    Same personalized-PageRank root-cause scoring as `find_root_cause`, but
+    projected through time instead of collapsed into one ranking: each
+    post-onset timestep's per-node score (that step's calibrated NLL over
+    the prefault median, undiluted by averaging across the whole fault
+    window) seeds its own power iteration, so the returned trajectory shows
+    how the PageRank mass over nodes shifts step by step as the fault
+    unfolds.
+
+    calibrated_nll_hist [T,N], the FULL calibrated NLL trajectory (not
+        truncated to any detection window)
+    alpha: float, pagerank damping factor
+    graph: [N,N] adjacency matrix of the dependency graph, or None to assume
+        fully connected
+    time_injected: int, ground-truth fault injection step (index into
+        calibrated_nll_hist) every node's series is split on
+
+    returns: pagerank_hist [T,N] tensor — zero for steps before
+        time_injected (no fault to attribute yet), one PageRank vector per
+        step from time_injected onward.
+    """
+    T, N = calibrated_nll_hist.shape
+
+    if not (0 <= time_injected <= T):
+        raise ValueError(f"time_injected must be within [0, {T}], got {time_injected}")
+
+    transition = _build_transition_matrix(
+        graph, N, calibrated_nll_hist.dtype, calibrated_nll_hist.device
+    )
+
+    before = calibrated_nll_hist[:time_injected]
+    after = calibrated_nll_hist[time_injected:]
+
+    before_level = before.median(dim=0).values if before.shape[0] > 0 else None
+
+    if before_level is None:
+        raise ValueError(
+            "time_injected leaves no 'before' segment; cannot compute a scale"
+        )
+    if after.shape[0] == 0:
+        raise ValueError(
+            "time_injected leaves no 'after' segment; cannot compute a scale"
+        )
+
+    # [T_after, N] ratio of current loss to prefault median loss, one score
+    # per post-onset step (not averaged, unlike find_root_cause's `scores`).
+    per_step_scores = after / before_level
+
+    pagerank_hist = torch.zeros(
+        (T, N), dtype=calibrated_nll_hist.dtype, device=calibrated_nll_hist.device
+    )
+    for step, scores in enumerate(per_step_scores):
+        score_sum = scores.sum()
+        personalization = (
+            scores / score_sum if score_sum > 0 else torch.ones_like(scores) / N
+        )
+        pagerank_hist[time_injected + step] = _power_iterate_pagerank(
+            transition, personalization, alpha
+        )
+
+    return pagerank_hist
