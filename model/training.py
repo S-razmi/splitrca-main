@@ -449,16 +449,19 @@ def run_env(
                     )
 
     # -----------------------------------------------------------
-    # Post-Training: Test Evaluation (only when --test is set)
+    # Post-Training: Final Train/Val Evaluation with Best Weights
     # -----------------------------------------------------------
-    if not getattr(args, "test", False):
-        return
+    # The per-round val/train_eval calls above (and the node_loss_map files
+    # they write) use each round's in-progress weights, not the best ones —
+    # re-run both here against the restored best weights so the final
+    # reported metrics and node_loss_map_*.h5 files reflect the checkpoint
+    # that's actually kept, not just whatever the last round happened to be.
 
-    # Restore best weights before testing — always from the in-memory snapshot
-    # so that parallel SLURM jobs cannot interfere via a shared checkpoint file.
+    # Restore best weights — always from the in-memory snapshot so that
+    # parallel SLURM jobs cannot interfere via a shared checkpoint file.
     if _best_node_weights and not getattr(args, "load_weights", ""):
         print(
-            f"\nRestoring best per-node weights from memory for test evaluation ({len(_best_node_weights)} nodes)..."
+            f"\nRestoring best per-node weights from memory for final evaluation ({len(_best_node_weights)} nodes)..."
         )
         try:
             for client in clients:
@@ -466,6 +469,125 @@ def run_env(
             print("Best per-node weights restored successfully.")
         except Exception as e:
             print(f"Warning: failed to restore best weights: {e}")
+
+    print(f"\n{'='*75}")
+    print(f"{ds_tag}FINAL EVALUATION (best weights)")
+    print(f"{'='*75}")
+
+    _eval_train_enabled = getattr(args, "eval_train", False)
+    final_metrics = {
+        "ids": [],
+        "sizes": [],
+        "val_rec_loss": [],
+        "val_ad_f1_score": [],
+        "val_ad_prec_score": [],
+        "val_ad_rec_score": [],
+        "val_avg_delay": [],
+        "val_macro_avg_5": [],
+        "train_ad_f1_score": [],
+        "train_ad_prec_score": [],
+        "train_ad_rec_score": [],
+        "train_avg_delay": [],
+        "train_macro_avg_5": [],
+    }
+
+    for client in clients:
+        val_results = client.evaluate(
+            loader_name="val",
+            ad_window=args.ad_window,
+            rca_lookback=args.rca_lookback,
+            ablation_config=ablation_config,
+            log_file=log_file,
+            csv_file=eval_csv,
+            save_dir=out_dir,
+        )
+        final_metrics["ids"].append(client.id)
+        final_metrics["sizes"].append(client.train_size)
+        final_metrics["val_rec_loss"].append(val_results["val_rec_loss"])
+        final_metrics["val_ad_f1_score"].append(val_results["ad_f1_score"])
+        final_metrics["val_ad_prec_score"].append(val_results["ad_prec_score"])
+        final_metrics["val_ad_rec_score"].append(val_results["ad_rec_score"])
+        final_metrics["val_avg_delay"].append(val_results["avg_delay_steps"])
+        final_metrics["val_macro_avg_5"].append(val_results["rca_macro_avg5"])
+
+        if _eval_train_enabled:
+            train_eval_results = client.evaluate(
+                loader_name="train_eval",
+                ad_window=args.ad_window,
+                rca_lookback=args.rca_lookback,
+                ablation_config=ablation_config,
+                log_file=log_file,
+                csv_file=eval_csv,
+                save_dir=out_dir,
+            )
+        else:
+            train_eval_results = None
+
+        final_metrics["train_ad_f1_score"].append(
+            train_eval_results["ad_f1_score"] if train_eval_results else 0.0
+        )
+        final_metrics["train_ad_prec_score"].append(
+            train_eval_results["ad_prec_score"] if train_eval_results else 0.0
+        )
+        final_metrics["train_ad_rec_score"].append(
+            train_eval_results["ad_rec_score"] if train_eval_results else 0.0
+        )
+        final_metrics["train_avg_delay"].append(
+            train_eval_results["avg_delay_steps"] if train_eval_results else 0.0
+        )
+        final_metrics["train_macro_avg_5"].append(
+            train_eval_results["rca_macro_avg5"] if train_eval_results else 0.0
+        )
+
+        _freq_s = _freq_to_seconds(args.input_freq)
+        _val_delay_s = val_results["avg_delay_steps"] * _freq_s
+        _client_log = (
+            f"  Client {client.id} ({client.name}):\n"
+            f"    Val   | Recon: {val_results['val_rec_loss']:.4f} | "
+            f"AD F1: {val_results['ad_f1_score']:.4f} "
+            f"(Prec: {val_results['ad_prec_score']:.4f}, Rec: {val_results['ad_rec_score']:.4f}) | "
+            f"Delay: {val_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | "
+            f"RCA AC@1 {val_results['rca_acc'][0]:.2f} Avg@5 {val_results['rca_macro_avg5']:.2f}"
+        )
+        if train_eval_results is not None:
+            _trn_delay_s = train_eval_results["avg_delay_steps"] * _freq_s
+            _client_log += (
+                f"\n    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | "
+                f"AD F1: {train_eval_results['ad_f1_score']:.4f} "
+                f"(Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | "
+                f"Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | "
+                f"RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_macro_avg5']:.2f}"
+            )
+        print(_client_log)
+
+    total_final_samples = sum(final_metrics["sizes"])
+
+    def weighted_avg_final(key):
+        if not final_metrics[key] or total_final_samples == 0:
+            return 0.0
+        return (
+            sum(v * s for v, s in zip(final_metrics[key], final_metrics["sizes"]))
+            / total_final_samples
+        )
+
+    print("-" * 75)
+    print(
+        f"Final (best weights) | Val Recon={weighted_avg_final('val_rec_loss'):.4f} | "
+        f"Val AD F1={weighted_avg_final('val_ad_f1_score'):.4f} | "
+        f"Val RCA Avg@5={weighted_avg_final('val_macro_avg_5'):.4f}"
+    )
+    if _eval_train_enabled:
+        print(
+            f"Final (best weights) | Train AD F1={weighted_avg_final('train_ad_f1_score'):.4f} | "
+            f"Train RCA Avg@5={weighted_avg_final('train_macro_avg_5'):.4f}"
+        )
+    print("-" * 75)
+
+    # -----------------------------------------------------------
+    # Post-Training: Test Evaluation (only when --test is set)
+    # -----------------------------------------------------------
+    if not getattr(args, "test", False):
+        return
 
     print(f"\n{'='*75}")
     print(f"{ds_tag}TEST EVALUATION")
