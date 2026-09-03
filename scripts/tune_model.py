@@ -2,20 +2,29 @@
 tune_model.py – Tune ONE prediction model's architecture params for splitrca
 using Optuna (RandomSampler).
 
-Unlike tune_ml.py (which also searches over `model` as a categorical choice),
-this script fixes --model to a single family (lstm / gru / tcn / transformer)
-and searches only that family's architecture / optimisation parameters:
+This script fixes --model to a single family (lstm / gru / tcn / transformer)
+and searches that family's architecture / optimisation parameters:
     hidden, lr, weight_decay, local_epoch, and the model-specific params
-    (e.g. lstm_layers/lstm_dropout, tcn_levels/tcn_kernel/tcn_dropout, ...).
+    (e.g. lstm_layers/lstm_dropout, tcn_levels/tcn_kernel/tcn_dropout, ...)
+plus the windowing parameters:
+    window_size, warmup_steps (calibration window) and the normalisation
+    window of the active normalisation (baseline_window for
+    per_dataset_zscore, normalization_window_size for rolling).
+The windowing ranges are derived from the data so that every trial leaves at
+least `min_normal_eval_steps` pre-fault steps for anomaly detection
+(window_size + warmup_steps + min_normal_eval_steps <= earliest injection),
+the same rule RCAClient.evaluate() enforces — so later detection results are
+comparable across tuned configurations.
 
-Windowing / signal-detection parameters (window_size, normalization_window_size,
-ad_window, ...) are NOT tuned here — they are read from a best_hyperparams.txt
-produced by a previous tune_algo.py run (--algo_params_file), or fall back to
-built-in defaults.
+Every other setting (data group, window size, normalisation, split ratio,
+LR scheduler, ...) comes from the same YAML config that main.py uses
+(--config, default configs/default.yaml). Any config key can be overridden on
+the command line exactly like main.py, so a tuning run and a main.py run
+built from the same config are guaranteed to use the same pipeline.
 
-Objective: minimise the average validation reconstruction loss (val_rec_loss).
-Lower reconstruction error on normal pre-fault data means the model has learned
-a tighter normality baseline, which improves anomaly sensitivity.
+Objective: minimise the average validation reconstruction loss. Only the node
+models are executed for the objective (RCAClient.reconstruction_loss) — no
+anomaly detection and no root-cause analysis is run during tuning.
 
 This is meant to be launched once per model family, e.g. as 4 separate SLURM
 array tasks (see slurm/slurm_tune_model.sh).
@@ -23,14 +32,13 @@ array tasks (see slurm/slurm_tune_model.sh).
 Usage examples
 --------------
 # 50 trials tuning the LSTM architecture on RE2-SS
-python tune_model.py --model lstm --n_trials 50 --data_group RE2-SS
+python scripts/tune_model.py --model lstm --n_trials 50 --data_group RE2-SS
 
-# Tune the TCN ("cnn") architecture, explicit algo-params source
-python tune_model.py --model tcn --n_trials 50 --data_group RE2-OB \\
-    --algo_params_file outputs/splitrca_tune_RE2-OB/best_hyperparams.txt
+# Different config preset, override the window size
+python scripts/tune_model.py --model tcn --config configs/other.yaml --window_size 100
 
 # Resume / parallel
-python tune_model.py --model transformer --n_trials 100 --data_group RE2-TT \\
+python scripts/tune_model.py --model transformer --n_trials 100 --data_group RE2-TT \\
     --storage sqlite:///tune_model_transformer.db \\
     --study_name splitrca_tune_model_transformer --n_jobs 4
 """
@@ -39,82 +47,59 @@ import argparse
 import json
 import os
 import random
-import re
+import sys
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import torch
 import optuna
+import torch
+import yaml
 from optuna.samplers import RandomSampler
 
-from model.setup import prepare_datasets, setup_devices
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from model.setup import prepare_datasets, setup_devices  # noqa: E402
+from utils.utils import discover_dataset_dir  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
+# Flags that existing slurm scripts pass as bare switches.
+STORE_TRUE_FLAGS = {"save_weights", "eval_train", "save_pickles", "test"}
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Algorithm-params loader  (reads best_hyperparams.txt, same as tune_ml.py)
-# ─────────────────────────────────────────────────────────────────────────────
-
-_ALGO_PARAMS = {
-    "window_size",
-    "normalization_window_size",
-    "ad_window",
-    "entropy_drop_thresh",
-    "mean_elev_thresh",
-    "std_elev_thresh",
-    "rca_lookback",
+# Config keys that the trial overrides — a CLI value for these is ignored
+# with a warning, since Optuna owns them.
+TUNED_COMMON = {"hidden", "lr", "weight_decay", "window_size", "warmup_steps"}
+# The normalisation window that is tuned depends on the active normalisation.
+TUNED_NORM_WINDOW = {
+    "per_dataset_zscore": "baseline_window",
+    "rolling": "normalization_window_size",
 }
 
+# Lower bounds of the windowing search space (upper bounds come from the data).
+WINDOW_SIZE_MIN = 20
+WARMUP_STEPS_MIN = 50
+NORM_WINDOW_MIN = 30
+NORMALIZATION_MARGIN = 50  # steps before the fault excluded by per_dataset_zscore
+TUNED_BY_MODEL = {
+    "tcn": {"tcn_levels", "tcn_kernel", "tcn_dropout"},
+    "gru": {"gru_layers", "gru_dropout"},
+    "lstm": {"lstm_layers", "lstm_dropout"},
+    "transformer": {"transformer_layers", "transformer_nhead", "transformer_dropout"},
+}
 
-def _infer_algo_params_file(data_group: list[str] | str, outbase: str) -> str | None:
-    """Derive a default algo-params path from the dataset name.
-
-    RE2-OB  →  <outbase>/splitrca_tune_RE2-OB/best_hyperparams.txt
-    """
-    key = data_group[0] if isinstance(data_group, list) else data_group
-    candidate = os.path.join(outbase, f"splitrca_tune_{key}", "best_hyperparams.txt")
-    return candidate if Path(candidate).exists() else None
-
-
-def load_best_algo_params(filepath: str) -> dict:
-    """Parse best_hyperparams.txt and return the best trial's algo params.
-
-    Selects the Pareto trial with the highest GS Avg@5 score.
-    Only keys that belong to *algorithm* parameters are returned.
-    """
-    text = Path(filepath).read_text()
-    lines = text.splitlines()
-
-    trials: list[dict] = []
-    current: dict | None = None
-
-    for line in lines:
-        # Header line:  "Trial #N | Avg Delay=X.XX steps | GS Avg@5=Y.YYYY"
-        m = re.match(r"Trial #\d+\s*\|.*Avg Delay=([0-9.]+).*GS Avg@5=([0-9.]+)", line)
-        if m:
-            current = {"_delay": float(m.group(1)), "_gs": float(m.group(2))}
-            trials.append(current)
-            continue
-
-        if current is not None:
-            # Param line:  "  param_name = value"
-            m2 = re.match(r"\s+([\w_]+)\s*=\s*(\S+)", line)
-            if m2:
-                k, raw = m2.group(1), m2.group(2)
-                try:
-                    current[k] = int(raw)
-                except ValueError:
-                    current[k] = float(raw)
-
-    if not trials:
-        return {}
-
-    best = max(trials, key=lambda t: t["_gs"])
-    # Keep only recognised algo params
-    return {k: v for k, v in best.items() if k in _ALGO_PARAMS}
+# Same trace features main.py excludes.
+EXCLUDE_FEATURES = [
+    "trace-in-edge-cv",
+    "trace-out-edge-reqcount",
+    "trace-in-edge-reqcount",
+    "trace-in-edge-p95",
+    "trace-cp-ratio",
+    "trace-out-edge-cv",
+    "trace-cp-contribution",
+    "trace-out-edge-p95",
+]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -122,97 +107,118 @@ def load_best_algo_params(filepath: str) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def suggest_model_hyperparams(trial: optuna.Trial, model: str) -> dict:
-    """Sample architecture / optimisation hyperparameters for a single fixed model."""
-    params = dict(
-        model=model,
+def min_injection_step(dirs: list) -> int:
+    """Earliest fault-injection step over every run of the given datasets,
+    read from the cached sequence labels. Every windowing constraint below
+    is derived from it so no trial can eat into a run's fault period."""
+    import h5py
+
+    t_min = None
+    for dataset_dir in dirs:
+        for seq_path in sorted(Path(dataset_dir).glob("*/*/sequence.h5")):
+            with h5py.File(seq_path, "r") as f:
+                labels = f["label"][:]
+            idx = np.flatnonzero(labels == 1)
+            if len(idx) == 0:
+                raise ValueError(f"{seq_path}: no injection point in labels")
+            t_min = int(idx[0]) if t_min is None else min(t_min, int(idx[0]))
+    if t_min is None:
+        raise ValueError(f"No cached sequence.h5 found under {[str(d) for d in dirs]}")
+    return t_min
+
+
+def windowing_bounds(
+    t_fault_min: int, min_normal_eval_steps: int, normalization: str
+) -> dict:
+    """Search bounds for window_size / warmup_steps / the normalisation window.
+
+    Constraint shared with RCAClient.evaluate():
+        window_size + warmup_steps + min_normal_eval_steps <= t_fault_min
+    so every trial leaves the same guaranteed number of normal steps for the
+    detector to be evaluated on, whatever windows it picks.
+    """
+    budget = t_fault_min - min_normal_eval_steps  # window_size + warmup_steps
+    if budget < WINDOW_SIZE_MIN + WARMUP_STEPS_MIN:
+        raise ValueError(
+            f"min_normal_eval_steps={min_normal_eval_steps} leaves no room for "
+            f"windowing: earliest injection at step {t_fault_min}, need at least "
+            f"{WINDOW_SIZE_MIN + WARMUP_STEPS_MIN} steps for window + warm-up."
+        )
+    if normalization not in TUNED_NORM_WINDOW:
+        raise ValueError(
+            f"normalization={normalization!r} has no tunable window; "
+            f"supported: {sorted(TUNED_NORM_WINDOW)}"
+        )
+    norm_hi = t_fault_min - NORMALIZATION_MARGIN
+    if norm_hi < NORM_WINDOW_MIN:
+        raise ValueError("fault too early for any normalisation window")
+    return {
+        "t_fault_min": t_fault_min,
+        "budget": budget,
+        "window_size_max": budget - WARMUP_STEPS_MIN,
+        "norm_window_key": TUNED_NORM_WINDOW[normalization],
+        "norm_window_max": norm_hi,
+    }
+
+
+def suggest_model_hyperparams(trial: optuna.Trial, model: str, bounds: dict) -> dict:
+    """Architecture, optimisation and windowing params for the chosen family."""
+    window_size = trial.suggest_int(
+        "window_size", WINDOW_SIZE_MIN, bounds["window_size_max"]
+    )
+    hp = dict(
+        window_size=window_size,
+        # the warm-up gets whatever the window left of the budget
+        warmup_steps=trial.suggest_int(
+            "warmup_steps", WARMUP_STEPS_MIN, bounds["budget"] - window_size
+        ),
         hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64, 128]),
         lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
         weight_decay=trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True),
         local_epoch=trial.suggest_int("local_epoch", 1, 10),
-        batch_size=1,
+    )
+    hp[bounds["norm_window_key"]] = trial.suggest_int(
+        bounds["norm_window_key"], NORM_WINDOW_MIN, bounds["norm_window_max"]
     )
 
     if model == "tcn":
-        params.update(
+        hp.update(
             tcn_levels=trial.suggest_int("tcn_levels", 1, 5),
             tcn_kernel=trial.suggest_categorical("tcn_kernel", [2, 3, 5, 7]),
             tcn_dropout=trial.suggest_float("tcn_dropout", 0.0, 0.5),
         )
     elif model == "gru":
-        params.update(
+        hp.update(
             gru_layers=trial.suggest_int("gru_layers", 1, 4),
             gru_dropout=trial.suggest_float("gru_dropout", 0.0, 0.5),
         )
     elif model == "lstm":
-        params.update(
+        hp.update(
             lstm_layers=trial.suggest_int("lstm_layers", 1, 4),
             lstm_dropout=trial.suggest_float("lstm_dropout", 0.0, 0.5),
         )
     elif model == "transformer":
-        params.update(
+        hp.update(
             transformer_layers=trial.suggest_int("transformer_layers", 1, 4),
             transformer_nhead=trial.suggest_categorical("transformer_nhead", [2, 4, 8]),
             transformer_dropout=trial.suggest_float("transformer_dropout", 0.0, 0.5),
         )
     else:
-        raise ValueError(f"Unsupported model family for tuning: {model!r}")
-
-    return params
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Build args
-# ─────────────────────────────────────────────────────────────────────────────
+        raise ValueError(f"Unknown model family: {model}")
+    return hp
 
 
-def build_args(
-    model_hp: dict,
-    algo_params: dict,
-    cli_args: argparse.Namespace,
-) -> SimpleNamespace:
-    """Merge tuned model params + fixed algo params + CLI settings into a namespace."""
-    return SimpleNamespace(
-        # ── CLI fixed ─────────────────────────────────────────────────────
-        seed=cli_args.seed,
-        device="cuda" if torch.cuda.is_available() else "cpu",
-        data_group=cli_args.data_group,
-        data_group_name=(
-            "_".join(cli_args.data_group)
-            if isinstance(cli_args.data_group, list)
-            else cli_args.data_group
-        ),
-        processed_dir=cli_args.processed_dir,
-        outbase=cli_args.outbase,
-        num_rounds=cli_args.num_rounds,
-        enable_fl=cli_args.enable_fl,
-        horizon=cli_args.horizon,
-        use_logs=cli_args.use_logs,
-        use_traces=cli_args.use_traces,
-        use_metrics=cli_args.use_metrics,
-        from_cache=cli_args.from_cache,
-        input_freq=cli_args.input_freq,
-        split_ratio=cli_args.split_ratio,
-        normalization=cli_args.normalization,
-        repeat=None,
-        save_weights=cli_args.save_weights,
-        save_pickles=cli_args.save_pickles,
-        load_weights=cli_args.load_weights,
-        # ── LR scheduler (fixed — not part of the architecture search) ────
-        lr_factor=cli_args.lr_factor,
-        lr_patience=cli_args.lr_patience,
-        # ── windowing / normalisation params (from algo-params file or defaults) ──
-        window_size=algo_params.get("window_size", 10),
-        normalization_window_size=algo_params.get("normalization_window_size", 27),
-        # AD params are not used for the recon-loss objective but evaluate() needs them
-        ad_window=algo_params.get("ad_window", 10),
-        entropy_drop_thresh=algo_params.get("entropy_drop_thresh", 0.4),
-        mean_elev_thresh=algo_params.get("mean_elev_thresh", 2.0),
-        std_elev_thresh=algo_params.get("std_elev_thresh", 2.0),
-        rca_lookback=algo_params.get("rca_lookback", 0),
-        # ── tuned model params ─────────────────────────────────────────────
-        **model_hp,
+def build_args(model_hp: dict, base_args: argparse.Namespace) -> SimpleNamespace:
+    """Config + CLI settings with the trial's model params applied on top."""
+    merged = dict(vars(base_args))
+    merged.update(model_hp)
+    merged["device"] = "cuda" if torch.cuda.is_available() else "cpu"
+    merged["data_group_name"] = (
+        "_".join(merged["data_group"])
+        if isinstance(merged["data_group"], list)
+        else merged["data_group"]
     )
+    return SimpleNamespace(**merged)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -221,17 +227,11 @@ def build_args(
 
 
 def objective(
-    trial: optuna.Trial,
-    cli_args: argparse.Namespace,
-    algo_params: dict,
+    trial: optuna.Trial, base_args: argparse.Namespace, bounds: dict
 ) -> float:
-    """Minimise the average validation reconstruction loss (val_rec_loss).
-
-    Reconstruction loss is averaged across all clients / datasets, for the
-    single model family fixed via --model.
-    """
-    model_hp = suggest_model_hyperparams(trial, cli_args.model)
-    args = build_args(model_hp, algo_params, cli_args)
+    """Minimise the average validation reconstruction loss across datasets."""
+    model_hp = suggest_model_hyperparams(trial, base_args.model, bounds)
+    args = build_args(model_hp, base_args)
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -239,95 +239,69 @@ def objective(
     if torch.cuda.is_available():
         torch.cuda.manual_seed(args.seed)
 
-    processed_root = Path(args.processed_dir)
-    dirs = [
-        tb
-        for phase in sorted(processed_root.iterdir())
-        if phase.is_dir()
-        for tb in sorted(phase.iterdir())
-        if tb.is_dir()
-    ]
-    dirs = [d for d in dirs if d.name in args.data_group]
-
+    dirs = discover_dataset_dir(
+        data_group=args.data_group, preprocessed_data_dir=Path(args.processed_dir)
+    )
     if not dirs:
         raise optuna.exceptions.TrialPruned(
             f"No datasets found matching {args.data_group}"
         )
 
-    exclude_features = [
-        "trace-in-edge-cv",
-        "trace-out-edge-reqcount",
-        "trace-in-edge-reqcount",
-        "trace-in-edge-p95",
-        "trace-cp-ratio",
-        "trace-out-edge-cv",
-        "trace-cp-contribution",
-        "trace-out-edge-p95",
-    ]
+    # Same guarantee evaluate() enforces, checked before any training happens.
+    if (
+        bounds["t_fault_min"] - args.window_size - args.warmup_steps
+        < args.min_normal_eval_steps
+    ):
+        raise optuna.exceptions.TrialPruned(
+            f"window_size={args.window_size} + warmup_steps={args.warmup_steps} leave "
+            f"fewer than {args.min_normal_eval_steps} normal steps"
+        )
 
     rec_losses: list[float] = []
 
     for dataset_dir in dirs:
-        try:
-            splited_data = prepare_datasets(
-                dataset=dataset_dir,
-                batch_size=args.batch_size,
-                seed=args.seed,
-                train_ratio=args.split_ratio,
-                use_logs=args.use_logs,
-                use_traces=args.use_traces,
-                use_metrics=args.use_metrics,
-                from_cache=args.from_cache,
-                input_freq=args.input_freq,
-                exclude_features=exclude_features,
-                normalization_window_size=args.normalization_window_size,
-                normalization=args.normalization,
-            )
-        except Exception as exc:
-            print(
-                f"[Trial {trial.number}] Data loading failed for {dataset_dir.name}: {exc}"
-            )
-            continue
-
+        splited_data = prepare_datasets(
+            dataset=dataset_dir,
+            batch_size=args.batch_size,
+            seed=args.seed,
+            train_ratio=args.split_ratio,
+            use_logs=args.use_logs,
+            use_traces=args.use_traces,
+            use_metrics=args.use_metrics,
+            from_cache=args.from_cache,
+            input_freq=args.input_freq,
+            exclude_features=EXCLUDE_FEATURES,
+            normalization_window_size=args.normalization_window_size,
+            normalization=args.normalization,
+            baseline_window=args.baseline_window,
+            spread_floor_frac=args.spread_floor_frac,
+        )
         if not splited_data:
+            print(f"[Trial {trial.number}] no data for {dataset_dir.name}, skipping")
             continue
 
-        try:
-            clients, server, _ = setup_devices(splited_data, args)
-        except Exception as exc:
-            print(f"[Trial {trial.number}] setup_devices failed: {exc}")
-            continue
+        clients, server, _ = setup_devices(splited_data, args)
 
-        try:
+        if args.enable_fl:
+            for client in clients:
+                server.sync_to_client(client)
+
+        for _ in range(1, args.num_rounds + 1):
+            for client in clients:
+                client.train(args.local_epoch)
             if args.enable_fl:
+                server.aggregate_weights(clients, weighted=True)
                 for client in clients:
                     server.sync_to_client(client)
 
-            for _ in range(1, args.num_rounds + 1):
-                for client in clients:
-                    client.train(args.local_epoch)
-                    client.calibrate()
-                if args.enable_fl:
-                    server.aggregate_weights(clients, weighted=True)
-                    for client in clients:
-                        server.sync_to_client(client)
-        except Exception as exc:
-            print(f"[Trial {trial.number}] Training failed: {exc}")
-            continue
-
-        try:
-            for client in clients:
-                eval_res = client.evaluate(
-                    loader_name="val",
-                    ad_window=args.ad_window,
-                    entropy_drop_thresh=args.entropy_drop_thresh,
-                    mean_elev_thresh=args.mean_elev_thresh,
-                    std_elev_thresh=args.std_elev_thresh,
-                    rca_lookback=args.rca_lookback,
-                )
-                rec_losses.append(eval_res["val_rec_loss"])
-        except Exception as exc:
-            print(f"[Trial {trial.number}] Evaluation failed: {exc}")
+        # Model inference only: no detection, no RCA. Every trial is scored
+        # on the same absolute stretch of each run, [budget, t_fault), which
+        # is the region no trial's window or warm-up can reach.
+        for client in clients:
+            eval_res = client.reconstruction_loss(
+                loader_name="val", eval_from_step=bounds["budget"]
+            )
+            rec_losses.append(eval_res["val_rec_loss"])
 
     if not rec_losses:
         raise optuna.exceptions.TrialPruned("No clients produced a valid result.")
@@ -335,8 +309,7 @@ def objective(
     avg_rec_loss = float(np.mean(rec_losses))
     print(
         f"\n[Trial {trial.number}] "
-        f"Model={cli_args.model} | Recon Loss={avg_rec_loss:.6f} | "
-        f"params: { {k: v for k, v in model_hp.items()} }"
+        f"Model={base_args.model} | Recon Loss={avg_rec_loss:.6f} | params: {model_hp}"
     )
     return avg_rec_loss
 
@@ -347,18 +320,22 @@ def objective(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Optuna architecture-parameter tuning for a single splitrca "
-        "prediction model (algo/windowing params fixed from file)."
-    )
-
-    parser.add_argument(
-        "--model",
+    # First pass: --config only, so the YAML can seed the defaults below.
+    config_parser = argparse.ArgumentParser(add_help=False)
+    config_parser.add_argument(
+        "--config",
         type=str,
-        # required=True,
-        default="gru",
-        choices=["lstm", "gru", "tcn", "transformer"],
-        help="Model family to tune. 'tcn' is the CNN-based node model.",
+        default="configs/default.yaml",
+        help="YAML file of pipeline settings (same file main.py uses).",
+    )
+    config_args, _ = config_parser.parse_known_args()
+    with open(config_args.config) as f:
+        config_defaults = yaml.safe_load(f)
+
+    parser = argparse.ArgumentParser(
+        parents=[config_parser],
+        description="Optuna architecture-parameter tuning for a single splitrca "
+        "prediction model; pipeline settings come from --config.",
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
@@ -368,54 +345,38 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--storage", type=str, default=None)
     parser.add_argument("--timeout", type=float, default=None)
 
-    # ── Algo-params source ────────────────────────────────────────────────
-    parser.add_argument(
-        "--algo_params_file",
-        type=str,
-        default=None,
-        help=(
-            "Path to best_hyperparams.txt produced by tune_algo.py. "
-            "Defaults to outputs/splitrca_tune_{DATASET_NAME}/best_hyperparams.txt "
-            "(e.g. outputs/splitrca_tune_RE2-OB/best_hyperparams.txt)."
-        ),
-    )
-
-    # ── LR scheduler (fixed, not tuned) ────────────────────────────────────
-    parser.add_argument("--lr_factor", type=float, default=0.0)
-    parser.add_argument("--lr_patience", type=int, default=8)
-
-    # ── Dataset / experiment ──────────────────────────────────────────────
-    parser.add_argument("--data_group", nargs="+", type=str, default=["RE2-TT"])
-    parser.add_argument("--processed_dir", type=str, default="processed_data")
-    parser.add_argument("--outbase", type=str, default="outputs")
-    parser.add_argument("--seed", type=int, default=123)
-    parser.add_argument("--num_rounds", type=int, default=1)
-    parser.add_argument("--enable_fl", type=bool, default=False)
-    parser.add_argument("--horizon", type=int, default=1)
-    parser.add_argument("--use_logs", type=bool, default=False)
-    parser.add_argument("--use_traces", type=bool, default=False)
-    parser.add_argument("--use_metrics", type=bool, default=True)
-    parser.add_argument("--from_cache", type=bool, default=True)
-    parser.add_argument("--input_freq", type=str, default="1s")
-    parser.add_argument("--split_ratio", type=float, default=0.4)
-    parser.add_argument(
-        "--normalization",
-        choices=[
-            "rolling",
-            "minmax",
-            "zscore",
-            "per_dataset_robust",
-            "per_dataset_zscore",
-            "per_dataset_first_n_score",
-        ],
-        default="minmax",
-        help="Normalization strategy passed to prepare_datasets (see main.py --normalization).",
-    )
-    parser.add_argument("--save_weights", action="store_true")
-    parser.add_argument("--save_pickles", action="store_true", default=False)
-    parser.add_argument("--load_weights", type=str, default="")
+    # ── Every config key becomes a flag, exactly as in main.py ────────────
+    for key, value in config_defaults.items():
+        if key in STORE_TRUE_FLAGS:
+            parser.add_argument(f"--{key}", action="store_true", default=None)
+        elif isinstance(value, list):
+            parser.add_argument(f"--{key}", nargs="+", type=str)
+        elif value is None:
+            parser.add_argument(f"--{key}", type=str)
+        else:
+            parser.add_argument(f"--{key}", type=type(value))
+    parser.set_defaults(**config_defaults)
 
     args = parser.parse_args()
+    args.config = config_args.config
+
+    if args.model not in TUNED_BY_MODEL:
+        raise ValueError(
+            f"--model must be one of {sorted(TUNED_BY_MODEL)}, got {args.model!r}"
+        )
+
+    nullable_keys = {key for key, value in config_defaults.items() if value is None}
+    missing = [
+        key
+        for key in config_defaults
+        if getattr(args, key) is None and key not in nullable_keys
+    ]
+    if missing:
+        raise ValueError(
+            f"Missing value(s) for {missing}: not set in {args.config} "
+            "and not passed on the command line."
+        )
+
     if args.study_name is None:
         args.study_name = f"splitrca_tune_model_{args.model}"
     return args
@@ -428,27 +389,40 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     cli_args = parse_args()
 
-    # ── Resolve algo params (optional — only window sizes are needed) ─────
-    algo_file = cli_args.algo_params_file or _infer_algo_params_file(
-        cli_args.data_group, cli_args.outbase
+    tuned = TUNED_COMMON | TUNED_BY_MODEL[cli_args.model]
+    if cli_args.normalization in TUNED_NORM_WINDOW:
+        tuned = tuned | {TUNED_NORM_WINDOW[cli_args.normalization]}
+    print(f"=== tune_model ({cli_args.config}, CLI overrides applied) ===")
+    for key, value in sorted(vars(cli_args).items()):
+        tag = "  [tuned by Optuna — value below is ignored]" if key in tuned else ""
+        print(f"  {key}: {value}{tag}")
+    print("=" * 50)
+
+    # ── Windowing search space, derived from the data ─────────────────────
+    data_dirs = discover_dataset_dir(
+        data_group=cli_args.data_group,
+        preprocessed_data_dir=Path(cli_args.processed_dir),
+    )
+    if not data_dirs:
+        raise ValueError(f"No datasets found matching {cli_args.data_group}")
+    bounds = windowing_bounds(
+        min_injection_step(data_dirs),
+        cli_args.min_normal_eval_steps,
+        cli_args.normalization,
+    )
+    print(
+        f"Windowing search space: earliest injection at step {bounds['t_fault_min']}, "
+        f"min_normal_eval_steps={cli_args.min_normal_eval_steps} -> "
+        f"window_size + warmup_steps <= {bounds['budget']} "
+        f"(window_size in [{WINDOW_SIZE_MIN}, {bounds['window_size_max']}], "
+        f"warmup_steps >= {WARMUP_STEPS_MIN}), "
+        f"{bounds['norm_window_key']} in [{NORM_WINDOW_MIN}, {bounds['norm_window_max']}]"
     )
 
-    if algo_file and Path(algo_file).exists():
-        algo_params = load_best_algo_params(algo_file)
-        print(f"[tune_model] Loaded algo params from: {algo_file}")
-        for k, v in algo_params.items():
-            print(f"  {k} = {v}")
-    else:
-        algo_params = {}
-        print(
-            "[tune_model] No algo params file found — using built-in defaults for "
-            "window_size and normalization_window_size."
-        )
-
     # ── Optuna storage ────────────────────────────────────────────────────
+    opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
+    os.makedirs(opt_dir, exist_ok=True)
     if cli_args.storage is None:
-        opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
-        os.makedirs(opt_dir, exist_ok=True)
         cli_args.storage = (
             f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
         )
@@ -478,7 +452,7 @@ if __name__ == "__main__":
     )
 
     study.optimize(
-        lambda trial: objective(trial, cli_args, algo_params),
+        lambda trial: objective(trial, cli_args, bounds),
         n_trials=cli_args.n_trials,
         n_jobs=cli_args.n_jobs,
         timeout=cli_args.timeout,
@@ -496,15 +470,17 @@ if __name__ == "__main__":
         print(f"  {k:35s} = {v}")
     print("=" * 70)
 
-    # ── Save text summary ─────────────────────────────────────────────────
-    opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
-    os.makedirs(opt_dir, exist_ok=True)
-
     summary_path = os.path.join(opt_dir, "best_model_params.txt")
     with open(summary_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
         f.write(f"Model : {cli_args.model}\n")
+        f.write(f"Config: {cli_args.config}\n")
         f.write("Objective : minimize val_rec_loss\n\n")
+        f.write(
+            f"Windowing constraint: window_size + warmup_steps <= {bounds['budget']} "
+            f"(earliest injection {bounds['t_fault_min']}, "
+            f"min_normal_eval_steps={cli_args.min_normal_eval_steps})\n"
+        )
         f.write(
             f"Best trial: #{best_trial.number} | Recon Loss={best_trial.value:.6f}\n"
         )
@@ -512,7 +488,7 @@ if __name__ == "__main__":
             f.write(f"  {k} = {v}\n")
     print(f"Summary saved to: {summary_path}")
 
-    # ── Save best model params as JSON (for use by tune_algo.py / main.py) ─
+    # Best params as JSON — every key is a main.py / config flag.
     json_path = os.path.join(opt_dir, "best_model_params.json")
     best_params = dict(best_trial.params)
     best_params["model"] = cli_args.model

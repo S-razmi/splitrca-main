@@ -323,14 +323,7 @@ def objective(
 
         try:
             for client in clients:
-                eval_res = client.evaluate(
-                    loader_name="val",
-                    ad_window=args.ad_window,
-                    entropy_drop_thresh=args.entropy_drop_thresh,
-                    mean_elev_thresh=args.mean_elev_thresh,
-                    std_elev_thresh=args.std_elev_thresh,
-                    rca_lookback=args.rca_lookback,
-                )
+                eval_res = client.reconstruction_loss(loader_name="val")
                 rec_losses.append(eval_res["val_rec_loss"])
         except Exception as exc:
             print(f"[Trial {trial.number}] Evaluation failed: {exc}")

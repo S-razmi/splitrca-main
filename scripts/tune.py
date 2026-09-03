@@ -297,11 +297,6 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
         try:
             eval_res = client.evaluate(
                 loader_name="val",
-                ad_window=args.ad_window,
-                entropy_drop_thresh=args.entropy_drop_thresh,
-                mean_elev_thresh=args.mean_elev_thresh,
-                std_elev_thresh=args.std_elev_thresh,
-                rca_lookback=args.rca_lookback,
                 # pagerank_alpha=args.pagerank_alpha,
             )
             ad_f1 = eval_res["ad_f1_score"]

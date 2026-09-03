@@ -212,21 +212,13 @@ def run_config(args: SimpleNamespace) -> float:
         for _ in range(1, args.num_rounds + 1):
             for client in clients:
                 client.train(args.local_epoch)
-                client.calibrate()
             if args.enable_fl:
                 server.aggregate_weights(clients, weighted=True)
                 for client in clients:
                     server.sync_to_client(client)
 
         for client in clients:
-            eval_res = client.evaluate(
-                loader_name="val",
-                ad_window=args.ad_window,
-                entropy_drop_thresh=args.entropy_drop_thresh,
-                mean_elev_thresh=args.mean_elev_thresh,
-                std_elev_thresh=args.std_elev_thresh,
-                rca_lookback=args.rca_lookback,
-            )
+            eval_res = client.reconstruction_loss(loader_name="val")
             rec_losses.append(eval_res["val_rec_loss"])
 
     if not rec_losses:

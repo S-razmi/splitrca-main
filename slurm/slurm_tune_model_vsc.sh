@@ -1,15 +1,15 @@
 #!/bin/bash -l
-#SBATCH --job-name=tune
+#SBATCH --job-name=tune_model
 #SBATCH --partition=zen2_0256_a40x2
 #SBATCH --array=0-3
 #SBATCH --qos=zen2_0256_a40x2
 #SBATCH --time=0-72:00:00
-#SBATCH --mem=256
+#SBATCH --mem=64G
 #SBATCH --gres=gpu:1
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
-#SBATCH --output=slurm_logs/%x/%x_%A_%a.out
-#SBATCH --error=slurm_logs/%x/%x_%A_%a.err
+#SBATCH --output=slurm_logs/%x_%A_%a.out
+#SBATCH --error=slurm_logs/%x_%A_%a.err
 
 echo "=== SLURM tune_model job started on $(hostname) at $(date) ==="
 mkdir -p slurm_logs
@@ -37,13 +37,15 @@ mkdir -p slurm_logs
 # "tcn" is the CNN-based node model.
 MODELS=("lstm" "gru" "tcn" "transformer")
 
-# Dataset(s) used for every model's tuning run — override here if needed.
+# Pipeline settings (dataset, window, normalisation, ...) come from CONFIG;
+# only the Optuna settings and the model family are given here. Any config
+# key can still be overridden by appending --<key> <value> below.
+CONFIG="configs/default.yaml"
 DATA_GROUP="RE2-TT"
 
 MODEL="${MODELS[$SLURM_ARRAY_TASK_ID]}"
 STUDY_NAME="splitrca_tune_model_${MODEL}"
 DB_PATH="outputs/${STUDY_NAME}/${STUDY_NAME}.db"
-ALGO_PARAMS_FILE="outputs/splitrca_tune_${DATA_GROUP}/best_hyperparams.txt"
 
 mkdir -p "outputs/${STUDY_NAME}"
 
@@ -51,22 +53,21 @@ echo "=========================================="
 echo " Array task       : $SLURM_ARRAY_TASK_ID"
 echo " Model             : $MODEL"
 echo " Dataset           : $DATA_GROUP"
+echo " Config            : $CONFIG"
 echo " Study name        : $STUDY_NAME"
 echo " Storage           : sqlite:///$DB_PATH"
-echo " Algo params file  : $ALGO_PARAMS_FILE"
 echo " Workers           : 4"
 echo "=========================================="
 
 python scripts/tune_model.py \
+    --config "$CONFIG" \
     --model "$MODEL" \
     --data_group "$DATA_GROUP" \
     --study_name "$STUDY_NAME" \
     --storage "sqlite:///$DB_PATH" \
-    --algo_params_file "$ALGO_PARAMS_FILE" \
     --n_trials 100 \
     --n_jobs 4 \
     --num_rounds 10 \
-    --seed 123 \
-    --from_cache True
+    --seed 123
 
 echo "=== Job completed at $(date) ==="

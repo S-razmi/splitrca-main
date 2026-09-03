@@ -73,3 +73,13 @@ def get_stats(df, ds, graphs_train, graphs_val=None, graphs_test=None):
         df.loc[ds, "avgEdges_test"] = avgEdges
 
     return df
+
+
+def freq_to_seconds(freq_str: str) -> int:
+    """Parse '15s', '1m', '5m' -> integer seconds."""
+    s = str(freq_str).strip()
+    if s.endswith("m"):
+        return int(s[:-1]) * 60
+    if s.endswith("s"):
+        return int(s[:-1])
+    return int(s)
