@@ -45,6 +45,62 @@ def normalize_dataset_per_fault_zscore(
     return func(train_ds), func(val_ds), func(test_ds)
 
 
+def normalize_dataset_per_fault_diff(
+    train_ds,
+    val_ds,
+    test_ds,
+):
+    """
+    Per-experiment normalization on step-to-step percentage change.
+
+    Instead of normalizing the raw feature values, this normalizes the
+    percentage change between consecutive timesteps:
+
+        pct_diff[t] = (x[t] - x[t-1]) / x[t-1]
+
+    The percentage changes are then z-score scaled using the mean/std of
+    the percentage changes within that same experiment.
+
+    The first timestep of every sequence has no predecessor and is
+    dropped, so `x`, `x_orig`, and `y` all shrink by one timestep.
+    """
+    eps = 1e-8
+
+    def func(ds):
+        norm_ds = []
+        for item in ds:
+            if not item:
+                norm_ds.append(item)
+                continue
+
+            # [T, num_nodes, num_features] — all timesteps in this experiment
+            x = item.x
+            if x.shape[0] < 2:
+                raise ValueError(
+                    f"Sequence for {item.root_cause, item.fault_type, item.run} "
+                    "has fewer than 2 timesteps; cannot compute step differences."
+                )
+
+            # [T-1, num_nodes, num_features]
+            prev = x[:-1]
+            pct_diff = (x[1:] - prev) / (prev.abs() + eps)
+
+            # per (node, feature) mean/std of the percentage changes
+            pct_mean = pct_diff.mean(dim=0)  # [num_nodes, num_features]
+            pct_std = pct_diff.std(dim=0)  # [num_nodes, num_features]
+            denom = pct_std + eps
+
+            item_normalized = item.clone()
+            item_normalized.x_orig = pct_diff.clone()
+            item_normalized.x = pct_diff.clone()
+            item_normalized.y = item.y[:, 1:]
+
+            norm_ds.append(item_normalized)
+        return norm_ds
+
+    return func(train_ds), func(val_ds), func(test_ds)
+
+
 def normalize_dataset_per_fault_minmax(
     train_ds,
     val_ds,
@@ -140,23 +196,39 @@ def normalize_dataset_per_dataset_zscore(
     val_ds,
     test_ds,
     margin=50,
+    baseline_window=150,
 ):
     """
-    Normalize each item using robust statistics calculated from
-    its normal training portion.
+    Normalize each item using a single global scale learned from the
+    training set, after first correcting for each run's own baseline.
 
     The first occurrence of y == 1 is treated as the fault onset.
-    The `margin` steps immediately before the fault are excluded
-    from the normalization statistics.
+    The `margin` steps immediately before the fault are excluded from
+    the normalization statistics.
+
+    Different experiment runs (train and val/test are disjoint chaos
+    runs) can sit at different absolute baseline levels, and fluctuate
+    with different spreads, even when nothing is wrong yet, since each
+    run has its own idiosyncratic background load. Applying one global
+    mean/std verbatim to every run makes a val run's own normal period
+    look shifted and/or over-/under-dispersed relative to what the
+    model saw as "normal" during training. To correct for this, each
+    item is first re-centered on its own early-window median and
+    rescaled by its own early-window IQR (the first `baseline_window`
+    observations of that same run) before the shared global scale is
+    applied.
 
     Normalization:
-        x_norm = (x - median) / IQR
+        x_norm = ((x - run_baseline) / run_spread - mean) / std
 
     Args:
         train_ds: Training dataset.
         val_ds: Validation dataset.
         test_ds: Test dataset.
-        margin: Number of steps before the fault to exclude.
+        margin: Number of steps before the fault to exclude when
+            pooling training statistics.
+        baseline_window: Number of leading timesteps of each run used
+            to compute that run's own baseline and spread.
 
     Returns:
         normalized_train_ds,
@@ -164,14 +236,32 @@ def normalize_dataset_per_dataset_zscore(
         normalized_test_ds
     """
 
+    def get_run_baseline(item):
+        """Per-node/feature median and IQR of this run's own early window."""
+
+        # [T, N, F]
+        x = item.x
+
+        window_end = min(baseline_window, x.shape[0])
+        early_x = x[:window_end]
+
+        # [N, F]
+        median = early_x.median(dim=0).values
+        q1 = torch.quantile(early_x, 0.25, dim=0)
+        q3 = torch.quantile(early_x, 0.75, dim=0)
+        spread = (q3 - q1).clamp_min(1e-5)
+
+        return median, spread
+
     def get_normal_statistics(ds, margin=50):
         """
-        Calculate robust normalization statistics from all normal
-        training observations in the dataset.
+        Calculate global normalization statistics from all normal
+        training observations, after removing each run's own baseline
+        and spread.
 
         Returns:
-            median: [N, F]
-            iqr:    [N, F]
+            mean: [N, F]
+            std:  [N, F]
         """
 
         normal_parts = []
@@ -202,13 +292,14 @@ def normalize_dataset_per_dataset_zscore(
             if normal_x.shape[0] == 0:
                 raise ValueError("No normal data available after applying the margin.")
 
-            normal_parts.append(normal_x)
+            baseline, spread = get_run_baseline(item)
+            normal_parts.append((normal_x - baseline) / spread)
 
-        # Pool all normal observations
+        # Pool all baseline-and-spread-corrected normal observations
         # [total_normal_timesteps, N, F]
         normal_x = torch.cat(normal_parts, dim=0)
 
-        # Robust statistics per node/feature
+        # Global statistics per node/feature
         # [N, F]
         mean = normal_x.mean(dim=0)
 
@@ -226,7 +317,9 @@ def normalize_dataset_per_dataset_zscore(
 
             x = item.x
 
-            normalized_x = (x - mean) / (std + 1e-6)
+            baseline, spread = get_run_baseline(item)
+
+            normalized_x = ((x - baseline) / spread - mean) / (std + 1e-6)
             normalized_x = normalized_x.clamp(-5, 5)
 
             item = item.clone()
