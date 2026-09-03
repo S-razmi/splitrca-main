@@ -35,6 +35,7 @@ from preprocess.data_normalization import (
     normalize_dataset_per_fault_zscore,
     normalize_dataset_per_fault_minmax,
     normalize_dataset_per_fault_roll_zscore,
+    normalize_dataset_per_fault_diff,
     normalize_dataset_per_dataset_zscore,
     normalize_dataset_first_n_zscore,
 )
@@ -55,6 +56,7 @@ def prepare_datasets(
     input_freq="1min",
     exclude_features=None,
     normalization="window",
+    baseline_window=150,
 ):
     """
     Load, split, and normalise a single dataset directory.
@@ -103,6 +105,10 @@ def prepare_datasets(
             use_metrics,
             window_size=normalization_window_size,
         )
+    elif normalization == "diff":
+        train_ds, val_ds, test_ds = normalize_dataset_per_fault_diff(
+            train_ds, val_ds, test_ds
+        )
     elif normalization == "per_dataset_robust":
         train_ds, val_ds, test_ds = normalize_dataset_per_dataset_robust(
             train_ds,
@@ -114,6 +120,7 @@ def prepare_datasets(
             train_ds,
             val_ds,
             test_ds,
+            baseline_window=baseline_window,
         )
     elif normalization == "per_dataset_first_n_score":
         train_ds, val_ds, test_ds = normalize_dataset_first_n_zscore(
