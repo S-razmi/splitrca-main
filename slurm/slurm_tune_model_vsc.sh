@@ -1,7 +1,7 @@
 #!/bin/bash -l
 #SBATCH --job-name=tune
 #SBATCH --partition=zen2_0256_a40x2
-#SBATCH --array=0-4
+#SBATCH --array=0-3
 #SBATCH --qos=zen2_0256_a40x2
 #SBATCH --time=0-72:00:00
 #SBATCH --mem=256
