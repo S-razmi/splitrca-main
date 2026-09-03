@@ -183,20 +183,23 @@ def run_config(args: SimpleNamespace) -> float:
     rec_losses: list[float] = []
 
     for dataset_dir in dirs:
-        splited_data = prepare_datasets(
-            dataset=dataset_dir,
-            batch_size=args.batch_size,
-            seed=args.seed,
-            train_ratio=args.split_ratio,
-            use_logs=args.use_logs,
-            use_traces=args.use_traces,
-            use_metrics=args.use_metrics,
-            from_cache=args.from_cache,
-            input_freq=args.input_freq,
-            exclude_features=exclude_features,
-            normalization_window_size=args.normalization_window_size,
-            normalization=args.normalization,
-        )
+        try:
+            splited_data = prepare_datasets(
+                dataset=dataset_dir,
+                batch_size=args.batch_size,
+                seed=args.seed,
+                train_ratio=args.split_ratio,
+                use_logs=args.use_logs,
+                use_traces=args.use_traces,
+                use_metrics=args.use_metrics,
+                from_cache=args.from_cache,
+                input_freq=args.input_freq,
+                exclude_features=exclude_features,
+                normalization_window_size=args.normalization_window_size,
+                normalization=args.normalization,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Data loading failed for {dataset_dir}: {exc}") from exc
         if not splited_data:
             continue
 
@@ -300,6 +303,7 @@ def parse_args() -> argparse.Namespace:
             "rolling",
             "minmax",
             "zscore",
+            "diff",
             "per_dataset_robust",
             "per_dataset_zscore",
             "per_dataset_first_n_score",

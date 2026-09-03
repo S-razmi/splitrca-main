@@ -3,6 +3,7 @@ import argparse
 import random
 import numpy as np
 import torch
+import yaml
 from pathlib import Path
 from datetime import datetime
 
@@ -75,6 +76,7 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
             exclude_features=exclude_features,
             normalization_window_size=args.normalization_window_size,
             normalization=args.normalization,
+            baseline_window=args.baseline_window,
         )
         if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -144,278 +146,61 @@ def repeat_splitrca(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--model",
-        choices=[
-            "dummy",
-            "splitrca",
-            "tcn",
-            "gru",
-            "lstm",
-            "problstm",
-            "transformer",
-        ],
-        default="lstm",
-        help="Which model to use",
+    # First pass: pull out just --config so its values can seed the defaults
+    # of the real parser below. Any flag also passed on the command line
+    # still overrides the config file value.
+    config_parser = argparse.ArgumentParser(add_help=False)
+    config_parser.add_argument(
+        "--config",
+        type=str,
+        default="configs/default.yaml",
+        help="Path to a YAML file of default argument values.",
     )
-    parser.add_argument("--device", type=str, default="gpu", help="CPU / GPU device.")
-    parser.add_argument(
-        "--enable_fl",
-        type=bool,
-        default=False,
-        help="enable federated learning;",
-    )
+    config_args, _ = config_parser.parse_known_args()
 
-    parser.add_argument(
-        "--num_rounds", type=int, default=3, help="number of rounds to simulate;"
-    )
-    parser.add_argument(
-        "--local_epoch", type=int, default=5, help="number of local epochs;"
-    )
-    parser.add_argument(
-        "--lr",
-        type=float,
-        default=0.005,
-        help="learning rate for inner solver; 0.1 was tuned for problstm's "
-        "variance-clamped NLL loss and destabilizes plain MSE/Huber "
-        "regression (e.g. --model lstm), causing training to collapse to a "
-        "near-constant prediction.",
-    )
-    parser.add_argument(
-        "--hidden", type=int, default=64, help="Number of hidden units."
-    )
-    parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
+    with open(config_args.config) as f:
+        config_defaults = yaml.safe_load(f)
 
-    parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
-    parser.add_argument(
-        "--num_repeats",
-        help="Number of times to repeat the experiment with different seeds (seed, seed+1, …).",
-        type=int,
-        default=1,
-    )
+    parser = argparse.ArgumentParser(parents=[config_parser])
 
-    parser.add_argument(
-        "--datapath",
-        type=Path,
-        default="data",
-        help="The input path of data.",
-    )
-    parser.add_argument(
-        "--outbase", type=str, default="outputs", help="The base path for outputting."
-    )
-    parser.add_argument(
-        "--processed_dir",
-        type=str,
-        default="processed_data",
-        help="The base path for saving preprocessed data.",
-    )
-    parser.add_argument("--repeat", help="index of repeating;", type=int, default=None)
-    parser.add_argument(
-        "--data_group",
-        nargs="+",
-        help="specify the group of datasets",
-        type=str,
-        default=["RE2-TT"],
-    )
-    parser.add_argument(
-        "--window_size", help="Window size for historical graphs", type=int, default=200
-    )
-    parser.add_argument(
-        "--horizon",
-        help="Prediction horizon: number of future steps each model predicts "
-        "from a single input window, instead of only the next step.",
-        type=int,
-        default=50,
-    )
-    parser.add_argument(
-        "--normalization_window_size",
-        help="Window size for historical graphs",
-        type=int,
-        default=100,
-    )
-    parser.add_argument(
-        "--normalization",
-        choices=[
-            "rolling_zscore",
-            "minmax",
-            "zscore",
-            "per_dataset_robust",
-            "per_dataset_zscore",
-            "per_dataset_first_n_score",
-        ],
-        default="minmax",
-        help=(
-            "Normalization strategy: 'rolling' = sliding-window z-score; "
-            "'minmax' = per-experiment global min-max scaling to [0, 1]."
-            "'zscore' = per-experiment global zscore scaling to [0, 1]. based on pre fault statistics"
-        ),
-    )
-    parser.add_argument(
-        "--input_freq",
-        help="Input frequency for preprocessing",
-        type=str,
-        default="1s",
-    )
-    parser.add_argument(
-        "--split_ratio", help="Split ratio for train dataset", type=float, default=0.4
-    )
-    parser.add_argument(
-        "--use_logs", help="include logs in input", type=bool, default=False
-    )
-    parser.add_argument(
-        "--use_metrics", help="include metrics in input", type=bool, default=True
-    )
-    parser.add_argument(
-        "--use_traces", help="include traces in input", type=bool, default=False
-    )
+    # Flags invoked as a bare switch (no value) by existing slurm scripts.
+    STORE_TRUE_FLAGS = {"save_weights", "eval_train", "save_pickles", "test"}
 
-    parser.add_argument("--from_cache", help="use cached data", type=bool, default=True)
-    parser.add_argument(
-        "--ad_window",
-        help="Rolling history window for signal anomaly detection",
-        type=int,
-        default=10,
-    )
-    parser.add_argument(
-        "--rca_lookback",
-        help="Number of steps before the first detected anomaly"
-        "to include in RCA loss accumulation (0 = start exactly at detection)",
-        type=int,
-        default=0,
-    )
-    parser.add_argument(
-        "--ablation_config",
-        type=str,
-        default=None,
-        help="Path to a JSON file containing ablation switches.",
-    )
-    parser.add_argument("--experiment_name", type=str, default=None)
-    parser.add_argument("--use_floor_removal", type=str2bool, default=None)
-    parser.add_argument("--use_confidence_weighting", type=str2bool, default=None)
-    parser.add_argument("--use_pagerank", type=str2bool, default=None)
-    parser.add_argument("--num_probe_channels", type=int, choices=[1, 4], default=None)
-    parser.add_argument(
-        "--disabled_signals",
-        nargs="*",
-        choices=SIGNAL_KEYS,
-        default=None,
-        help="Golden signals to exclude from AD and RCA.",
-    )
-    parser.add_argument(
-        "--save_weights",
-        action="store_true",
-        help="Save the best weights based on validation F1.",
-        default=False,
-    )
-    parser.add_argument(
-        "--eval_train",
-        action="store_true",
-        default=True,
-        help="Run full RCA evaluation on the training split each round. "
-        "When disabled (default), only the training reconstruction loss is reported.",
-    )
-    parser.add_argument(
-        "--save_pickles",
-        action="store_true",
-        default=True,
-        help="Save optional diagnostic pickle artifacts such as node loss maps.",
-    )
-    parser.add_argument(
-        "--test",
-        action="store_true",
-        default=False,
-        help="After training, load best weights and evaluate on the test split.",
-    )
-    parser.add_argument(
-        "--load_weights",
-        type=str,
-        default=None,
-        help="Path to weights file to load. If provided, skips training.",
-    )
-    # ---- TCN-specific hyper-parameters (only used when --model tcn) ----------
-    parser.add_argument(
-        "--tcn_levels",
-        type=int,
-        default=3,
-        help="Number of TCN residual blocks (dilation doubles each level).",
-    )
-    parser.add_argument(
-        "--tcn_kernel",
-        type=int,
-        default=3,
-        help="Kernel size for causal convolutions in TCN blocks.",
-    )
-    parser.add_argument(
-        "--tcn_dropout",
-        type=float,
-        default=0.1,
-        help="Dropout probability inside TCN causal conv layers.",
-    )
-    parser.add_argument(
-        "--gru_layers",
-        type=int,
-        default=1,
-        help="Number of layers in GRU.",
-    )
-    parser.add_argument(
-        "--gru_dropout",
-        type=float,
-        default=0.1,
-        help="Dropout probability for GRU (only applied if gru_layers > 1).",
-    )
-    parser.add_argument(
-        "--lstm_layers",
-        type=int,
-        default=1,
-        help="Number of layers in the LSTM (used by both --model lstm and --model problstm).",
-    )
-    parser.add_argument(
-        "--lstm_dropout",
-        type=float,
-        default=0.1,
-        help="Dropout probability for the LSTM (used by both --model lstm and --model problstm).",
-    )
-    parser.add_argument(
-        "--weight_decay",
-        type=float,
-        default=1e-3,
-        help="L2 weight decay (Adam) applied to every per-node optimizer.",
-    )
-    parser.add_argument(
-        "--lr_factor",
-        type=float,
-        default=0.5,
-        help="Factor by which each per-node LR is reduced on plateau (ReduceLROnPlateau).",
-    )
-    parser.add_argument(
-        "--lr_patience",
-        type=int,
-        default=8,
-        help="Number of local epochs with no train-loss improvement before reducing a node's LR.",
-    )
-    parser.add_argument(
-        "--transformer_layers",
-        type=int,
-        default=1,
-        help="Number of layers in Transformer.",
-    )
-    parser.add_argument(
-        "--transformer_nhead",
-        type=int,
-        default=4,
-        help="Number of attention heads in Transformer.",
-    )
-    parser.add_argument(
-        "--transformer_dropout",
-        type=float,
-        default=0.1,
-        help="Dropout for Transformer.",
-    )
+    for key, value in config_defaults.items():
+        if key in STORE_TRUE_FLAGS:
+            parser.add_argument(f"--{key}", action="store_true", default=None)
+        elif isinstance(value, list):
+            parser.add_argument(f"--{key}", nargs="+", type=str)
+        elif value is None:
+            parser.add_argument(f"--{key}", type=str)
+        else:
+            parser.add_argument(f"--{key}", type=type(value))
+
+    parser.set_defaults(**config_defaults)
+
     try:
         args = parser.parse_args()
     except IOError as msg:
         parser.error(str(msg))
+
+    args.datapath = Path(args.datapath)
+
+    nullable_keys = {key for key, value in config_defaults.items() if value is None}
+    missing = [
+        key
+        for key in config_defaults
+        if getattr(args, key) is None and key not in nullable_keys
+    ]
+    if missing:
+        raise ValueError(
+            f"Missing value(s) for {missing}: not set in {config_args.config} "
+            "and not passed on the command line."
+        )
+
+    print(f"=== Config ({config_args.config}, CLI overrides applied) ===")
+    for key, value in sorted(vars(args).items()):
+        print(f"  {key}: {value}")
+    print("=" * 50)
 
     if args.seed is not None:
         random.seed(args.seed)
