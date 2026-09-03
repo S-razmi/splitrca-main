@@ -308,9 +308,12 @@ def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
         n = len(shuffled)
 
         if n >= 3:
-            n_train = max(1, round(n * train_ratio))
-            n_test = max(1, (n - n_train) // 2)
-            n_val = n - n_train - n_test
+            # Reserve at least 1 run for val and 1 for test before handing
+            # the rest to train, so train_ratio can never starve either split.
+            n_train = max(1, min(round(n * train_ratio), n - 2))
+            n_remaining = n - n_train
+            n_test = n_remaining // 2
+            n_val = n_remaining - n_test
 
             train_idx.extend(shuffled[:n_train])
             test_idx.extend(shuffled[n_train : n_train + n_test])
