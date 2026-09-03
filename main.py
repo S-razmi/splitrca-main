@@ -77,6 +77,7 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
             normalization_window_size=args.normalization_window_size,
             normalization=args.normalization,
             baseline_window=args.baseline_window,
+            spread_floor_frac=args.spread_floor_frac,
         )
         if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")

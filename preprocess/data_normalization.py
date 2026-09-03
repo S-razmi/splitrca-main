@@ -195,6 +195,7 @@ def normalize_dataset_per_dataset_zscore(
     train_ds,
     val_ds,
     test_ds,
+    spread_floor_frac,
     margin=50,
     baseline_window=150,
 ):
@@ -219,9 +220,20 @@ def normalize_dataset_per_dataset_zscore(
     applied.
 
     Normalization:
-        x_norm = ((x - run_baseline) / run_spread - mean) / std
+        x_norm = asinh(((x - run_baseline) / run_spread - mean) / std)
+
+    The run spread (early-window IQR) is floored at `spread_floor_frac`
+    times the feature's pooled raw standard deviation over all normal
+    training observations: a feature that happens to be flat during a
+    run's early window would otherwise turn any later movement into
+    thousands of "sigmas". The final asinh replaces a hard clamp — it is
+    the identity near zero and logarithmic for large values, so the
+    ordering and dynamics of large excursions survive instead of being
+    flattened to a constant.
 
     Args:
+        spread_floor_frac: Fraction of the pooled raw std used as the
+            lower bound of each run's own spread.
         train_ds: Training dataset.
         val_ds: Validation dataset.
         test_ds: Test dataset.
@@ -236,8 +248,32 @@ def normalize_dataset_per_dataset_zscore(
         normalized_test_ds
     """
 
+    if spread_floor_frac <= 0:
+        raise ValueError(f"spread_floor_frac must be > 0, got {spread_floor_frac}")
+
+    def normal_end_of(item):
+        y = item.y[0]
+        anomaly_indices = torch.where(y == 1)[0]
+        if len(anomaly_indices) == 0:
+            return item.x.shape[0]
+        return max(0, anomaly_indices[0].item() - margin)
+
+    def get_pooled_raw_scale(ds):
+        """[N, F] std of the RAW values over all normal training observations
+        of every run. Used only as a floor for the per-run spread."""
+        parts = []
+        for item in ds:
+            normal_x = item.x[: normal_end_of(item)]
+            if normal_x.shape[0] == 0:
+                raise ValueError("No normal data available after applying the margin.")
+            parts.append(normal_x)
+        return torch.cat(parts, dim=0).std(dim=0)
+
+    spread_floor = spread_floor_frac * get_pooled_raw_scale(train_ds)
+
     def get_run_baseline(item):
-        """Per-node/feature median and IQR of this run's own early window."""
+        """Per-node/feature median and IQR of this run's own early window,
+        the IQR floored at a fraction of the pooled raw scale."""
 
         # [T, N, F]
         x = item.x
@@ -249,7 +285,7 @@ def normalize_dataset_per_dataset_zscore(
         median = early_x.median(dim=0).values
         q1 = torch.quantile(early_x, 0.25, dim=0)
         q3 = torch.quantile(early_x, 0.75, dim=0)
-        spread = (q3 - q1).clamp_min(1e-5)
+        spread = torch.maximum(q3 - q1, spread_floor).clamp_min(1e-5)
 
         return median, spread
 
@@ -320,7 +356,8 @@ def normalize_dataset_per_dataset_zscore(
             baseline, spread = get_run_baseline(item)
 
             normalized_x = ((x - baseline) / spread - mean) / (std + 1e-6)
-            normalized_x = normalized_x.clamp(-5, 5)
+            # Smooth compression instead of a hard clamp (see docstring).
+            normalized_x = torch.asinh(normalized_x)
 
             item = item.clone()
 

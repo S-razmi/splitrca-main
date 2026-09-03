@@ -57,6 +57,7 @@ def prepare_datasets(
     exclude_features=None,
     normalization="window",
     baseline_window=150,
+    spread_floor_frac=None,
 ):
     """
     Load, split, and normalise a single dataset directory.
@@ -116,10 +117,15 @@ def prepare_datasets(
             test_ds,
         )
     elif normalization == "per_dataset_zscore":
+        if spread_floor_frac is None:
+            raise ValueError(
+                "spread_floor_frac is required for normalization='per_dataset_zscore'"
+            )
         train_ds, val_ds, test_ds = normalize_dataset_per_dataset_zscore(
             train_ds,
             val_ds,
             test_ds,
+            spread_floor_frac=spread_floor_frac,
             baseline_window=baseline_window,
         )
     elif normalization == "per_dataset_first_n_score":

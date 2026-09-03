@@ -15,8 +15,8 @@ enable_fl: false
 hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
-num_rounds: 5
-local_epoch: 10
+num_rounds: 1
+local_epoch: 1
 lr: 0.005
 batch_size: 1
 seed: 123
@@ -44,8 +44,31 @@ input_freq: 1s
 normalization_window_size: 100
 baseline_window: 150
 normalization: per_dataset_zscore
+# per_dataset_zscore: each run's early-window IQR is floored at this fraction
+# of the feature's pooled raw std over normal training data, and the final
+# values are asinh-compressed instead of clamped.
+spread_floor_frac: 0.05
 
 # ── Anomaly detection / RCA ──────────────────────────────────────────────
+# Per-run self-calibration: the first `warmup_steps` evaluable steps of every
+# run are assumed fault-free and give each node its own error mean/std.
+warmup_steps: 200
+# Every run must keep at least this many pre-fault steps AFTER the input
+# window and the warm-up for detection to be evaluated on
+# (t_fault - window_size - warmup_steps >= min_normal_eval_steps).
+# evaluate() raises otherwise; the tuner derives its search ranges from it.
+min_normal_eval_steps: 300
+z_std_floor: 0.001
+# Detection: max over nodes of the log-error z-score, alarm when at least
+# persist_k of the last persist_w steps exceed z_thresh.
+z_thresh: 4.0
+persist_k: 3
+persist_w: 5
+# RCA: mean raw-error z-score over `rca_window` steps starting at the onset.
+# Oracle onset = ground-truth injection; triggered onset = first alarm minus
+# `rca_pre_trigger_sec` (converted to steps with input_freq).
+rca_window: 300
+rca_pre_trigger_sec: 60
 ad_window: 10
 rca_lookback: 0
 
@@ -59,6 +82,11 @@ num_probe_channels: null
 disabled_signals: null
 
 # ── Output / evaluation ──────────────────────────────────────────────────
+# full  : every round runs detection + RCA on val (and train if eval_train)
+# recon : per-round evaluation only computes the reconstruction loss
+#         (model inference, no detection/RCA) — use for model tuning.
+#         The final best-weights evaluation and --test still run the full pipeline.
+eval_mode: full
 save_weights: false
 eval_train: true
 save_pickles: true

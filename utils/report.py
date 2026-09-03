@@ -12,6 +12,10 @@ _TEST_COLS = [
     "test_ad_prec",
     "test_ad_rec",
     "test_macro_avg5",
+    "test_trig_avg5",
+    "test_det_rate",
+    "test_fa_rate",
+    "test_avg_delay",
     "runtime_sec",
     "memory_mb",
     "communication_cost_bytes",
@@ -61,6 +65,8 @@ _TRAIN_LINE_RE = re.compile(
     r"TrainAD_F1=(?P<train_ad_f1>[0-9.eE+\-]+)\s+"
     r"ValRecLoss=(?P<val_rec_loss>[0-9.eE+\-]+)\s+"
     r"ValAD_F1=(?P<val_ad_f1>[0-9.eE+\-]+)"
+    r"(?:\s+ValDet=(?P<val_det_rate>[0-9.eE+\-]+)\s+ValFA=(?P<val_fa_rate>[0-9.eE+\-]+)"
+    r"\s+ValAvg5=(?P<val_avg5>[0-9.eE+\-]+)\s+ValTrigAvg5=(?P<val_trig_avg5>[0-9.eE+\-]+))?"
 )
 _TEST_HEADER_RE = re.compile(r"(?:\[(?P<dataset>[^\]]+)\]\s+)?TEST RESULTS")
 _TEST_VALUES_RE = re.compile(
@@ -68,8 +74,10 @@ _TEST_VALUES_RE = re.compile(
     r"AD_F1=(?P<ad_f1>[0-9.eE+\-]+)\s+"
     r"AD_Prec=(?P<ad_prec>[0-9.eE+\-]+)\s+"
     r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
+    r"(?:Det=(?P<det_rate>[0-9.eE+\-]+)\s+FA=(?P<fa_rate>[0-9.eE+\-]+)\s+)?"
     r"(?:Avg_Delay=(?P<avg_delay>[0-9.eE+\-]+)steps\s+\([^)]*\)\s+)?"
-    r"RCA_Avg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s+"
+    r"RCA_Avg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s*"
+    r"(?:Trig_Avg5=(?P<trig_avg5>[0-9.eE+\-]+))?"
 )
 
 
@@ -82,16 +90,18 @@ def _parse_training_log_txt(log_path):
             m = _TRAIN_LINE_RE.search(line)
             if m:
                 g = m.groupdict()
-                train_rows.append(
-                    {
-                        "dataset": g.get("dataset") or "",
-                        "round": int(g["round"]),
-                        "train_loss": float(g["train_loss"]),
-                        "train_ad_f1": float(g["train_ad_f1"]),
-                        "val_rec_loss": float(g["val_rec_loss"]),
-                        "val_ad_f1": float(g["val_ad_f1"]),
-                    }
-                )
+                row = {
+                    "dataset": g.get("dataset") or "",
+                    "round": int(g["round"]),
+                    "train_loss": float(g["train_loss"]),
+                    "train_ad_f1": float(g["train_ad_f1"]),
+                    "val_rec_loss": float(g["val_rec_loss"]),
+                    "val_ad_f1": float(g["val_ad_f1"]),
+                }
+                for key in ("val_det_rate", "val_fa_rate", "val_avg5", "val_trig_avg5"):
+                    if g.get(key) is not None:
+                        row[key] = float(g[key])
+                train_rows.append(row)
                 continue
 
             m = _TEST_HEADER_RE.search(line)
@@ -111,8 +121,9 @@ def _parse_training_log_txt(log_path):
                         "ad_rec": float(g["ad_rec"]),
                         "rca_macro_avg5": float(g["rca_macro_avg5"]),
                     }
-                    if g.get("avg_delay") is not None:
-                        row_dict["avg_delay"] = float(g["avg_delay"])
+                    for key in ("avg_delay", "det_rate", "fa_rate", "trig_avg5"):
+                        if g.get(key) is not None:
+                            row_dict[key] = float(g[key])
                     test_rows.append(row_dict)
                     pending_dataset = None
 
@@ -131,13 +142,18 @@ _EVAL_DETAIL_NUMERIC = [
     "F1",
     "Prec",
     "Rec",
+    "Det Rate",
+    "FA Rate",
     "Avg Delay",
     "Recon Loss",
     "AC@1",
     "AC@3",
     "AC@5",
     "Avg@5",
-    "RCA Entropy",
+    "AC@1 trig",
+    "AC@3 trig",
+    "AC@5 trig",
+    "Avg@5 trig",
 ]
 
 
@@ -240,14 +256,21 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "train_ad_f1",
         "val_rec_loss",
         "val_ad_f1",
+        "val_det_rate",
+        "val_fa_rate",
+        "val_avg5",
+        "val_trig_avg5",
     ]
     _TEST_NUMERIC = [
         "rec_loss",
         "ad_f1",
         "ad_prec",
         "ad_rec",
+        "det_rate",
+        "fa_rate",
         "avg_delay",
         "rca_macro_avg5",
+        "trig_avg5",
     ]
 
     all_train, all_test = [], []
@@ -282,16 +305,26 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
             for ds in datasets:
                 tag = f"[{ds}] " if ds else ""
                 sub = train_df[train_df["dataset"] == ds]
-                avg = sub.groupby("round")[_TRAIN_NUMERIC].mean()
+                cols = [c for c in _TRAIN_NUMERIC if c in sub.columns]
+                avg = sub.groupby("round")[cols].mean()
                 f.write(f"--- {tag}Training Rounds (avg over {n} repeat(s)) ---\n\n")
                 for rnd, row in avg.iterrows():
-                    f.write(
+                    line = (
                         f"{tag}Round {rnd}: "
                         f"TrainLoss={row['train_loss']:.4f} "
                         f"TrainAD_F1={row['train_ad_f1']:.4f} "
                         f"ValRecLoss={row['val_rec_loss']:.4f} "
-                        f"ValAD_F1={row['val_ad_f1']:.4f}\n"
+                        f"ValAD_F1={row['val_ad_f1']:.4f}"
                     )
+                    for key, label in (
+                        ("val_det_rate", "ValDet"),
+                        ("val_fa_rate", "ValFA"),
+                        ("val_avg5", "ValAvg5"),
+                        ("val_trig_avg5", "ValTrigAvg5"),
+                    ):
+                        if key in row and pd.notna(row[key]):
+                            line += f" {label}={row[key]:.4f}"
+                    f.write(line + "\n")
                 f.write("\n")
 
         # ---- Per-fault-type test results (averaged across repeats) ----
@@ -302,52 +335,26 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
             for client in sorted(avg_eval_df["Client"].unique()):
                 sub = avg_eval_df[avg_eval_df["Client"] == client].copy()
                 f.write(f"\n[{client}]\n")
-                t = PrettyTable()
-                t.field_names = [
-                    "Fault Type",
-                    "Samples",
-                    "TP",
-                    "FN",
-                    "FP",
-                    "TN",
-                    "MCC",
-                    "F1",
-                    "Prec",
-                    "Rec",
-                    "Avg Delay",
-                    "Recon Loss",
-                    "AC@1",
-                    "AC@3",
-                    "AC@5",
-                    "Avg@5",
-                    "RCA Entropy",
+                cols = [
+                    c
+                    for c in _EVAL_DETAIL_NUMERIC
+                    if c in sub.columns and c not in ("Train #", "Train Loss")
                 ]
+                t = PrettyTable()
+                t.field_names = ["Fault Type"] + cols
                 for _, row in sub.iterrows():
-                    t.add_row(
-                        [
-                            row["Fault Type"],
-                            f"{row['Samples']:.1f}",
-                            f"{row['TP']:.3f}",
-                            f"{row['FN']:.3f}",
-                            f"{row['FP']:.3f}",
-                            f"{row['TN']:.3f}",
-                            f"{row['MCC']:.3f}",
-                            f"{row['F1']:.3f}",
-                            f"{row['Prec']:.3f}",
-                            f"{row['Rec']:.3f}",
-                            f"{row['Avg Delay']:.2f}",
-                            f"{row['Recon Loss']:.4f}",
-                            f"{row['AC@1']:.2f}",
-                            f"{row['AC@3']:.2f}",
-                            f"{row['AC@5']:.2f}",
-                            f"{row['Avg@5']:.2f}",
-                            (
-                                f"{row['RCA Entropy']:.4f}"
-                                if "RCA Entropy" in row and pd.notna(row["RCA Entropy"])
-                                else "—"
-                            ),
-                        ]
-                    )
+                    cells = [row["Fault Type"]]
+                    for c in cols:
+                        v = row[c]
+                        if pd.isna(v):
+                            cells.append("—")
+                        elif c == "Samples":
+                            cells.append(f"{v:.1f}")
+                        elif c in ("TP", "FN", "FP", "TN"):
+                            cells.append(f"{v:.1f}")
+                        else:
+                            cells.append(f"{v:.3f}")
+                    t.add_row(cells)
                 f.write(str(t) + "\n")
             f.write("\n")
 
@@ -368,14 +375,24 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     if "avg_delay" in avail
                     else ""
                 )
+                det_str = (
+                    f"  Det={avg['det_rate']:.4f}  FA={avg['fa_rate']:.4f}"
+                    if "det_rate" in avail and "fa_rate" in avail
+                    else ""
+                )
+                trig_str = (
+                    f"  Trig_Avg5={avg['trig_avg5']:.4f}" if "trig_avg5" in avail else ""
+                )
                 return (
                     f"\n{tag}TEST RESULTS\n"
                     f"  RecLoss={avg['rec_loss']:.4f}  "
                     f"AD_F1={avg['ad_f1']:.4f}  "
                     f"AD_Prec={avg['ad_prec']:.4f}  "
                     f"AD_Rec={avg['ad_rec']:.4f}"
+                    f"{det_str}"
                     f"{delay_str}  "
-                    f"RCA_Avg5={avg['rca_macro_avg5']:.4f}  "
+                    f"RCA_Avg5={avg['rca_macro_avg5']:.4f}"
+                    f"{trig_str}  "
                 )
 
             for ds in datasets:

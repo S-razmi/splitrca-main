@@ -8,16 +8,8 @@ import torch
 from pathlib import Path
 
 from model.ablation import AblationConfig
+from utils.utils import freq_to_seconds
 
-
-def _freq_to_seconds(freq_str: str) -> int:
-    """Parse '15s', '1m', '5m' → integer seconds."""
-    s = str(freq_str).strip()
-    if s.endswith("m"):
-        return int(s[:-1]) * 60
-    if s.endswith("s"):
-        return int(s[:-1])
-    return int(s)
 
 
 def _estimate_communication_cost(clients, rounds: int, args) -> int:
@@ -32,6 +24,30 @@ def _estimate_communication_cost(clients, rounds: int, args) -> int:
             )
     # One upload and one download per round.
     return int(total_param_bytes * max(1, rounds) * 2)
+
+
+_SCORE_KEYS = (
+    "ad_f1_score",
+    "ad_prec_score",
+    "ad_rec_score",
+    "avg_delay_steps",
+    "det_rate",
+    "fa_rate",
+    "rca_macro_avg5",
+    "trig_macro_avg5",
+)
+
+
+def _with_nan_scores(recon_results: dict) -> dict:
+    """Pad a reconstruction_loss() result with NaN for every detection/RCA
+    metric so the per-round bookkeeping below stays uniform. NaN (not 0)
+    so the logs/CSVs cannot be mistaken for real scores."""
+    out = dict(recon_results)
+    for key in _SCORE_KEYS:
+        out[key] = float("nan")
+    out["rca_acc"] = [float("nan")] * 4
+    out["trig_acc"] = [float("nan")] * 4
+    return out
 
 
 def run_env(
@@ -57,6 +73,14 @@ def run_env(
     # 1. Setup Logging
     run_start = time.perf_counter()
     ablation_config = AblationConfig.from_args(args)
+    if args.eval_mode not in ("full", "recon"):
+        raise ValueError(
+            f"eval_mode must be 'full' or 'recon', got {args.eval_mode!r}"
+        )
+    # 'recon': per-round evaluation computes only the reconstruction loss
+    # (inference without detection/RCA); the final best-weights evaluation
+    # and the test evaluation still run the full pipeline once.
+    recon_only = args.eval_mode == "recon"
     if out_dir is None:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_dir = f"outputs/{args.data_group_name}/{timestamp}_seed{args.seed}"
@@ -169,8 +193,6 @@ def run_env(
             for client in selected_clients:
                 # Train
                 client.train(local_epoch)
-                # Calibrate
-                client.calibrate()
 
         # -------------------------------
         # 3. Server Aggregation
@@ -204,11 +226,15 @@ def run_env(
                 "val_ad_rec_score": [],
                 "val_avg_delay": [],
                 "val_macro_avg_5": [],
+        "val_trig_avg_5": [],
+        "val_det_rate": [],
+        "val_fa_rate": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
                 "train_ad_rec_score": [],
                 "train_avg_delay": [],
                 "train_macro_avg_5": [],
+        "train_trig_avg_5": [],
             }
 
             all_round_fingerprints = (
@@ -225,29 +251,35 @@ def run_env(
                 else:
                     train_loss = 0.0
 
-                eval_results = client.evaluate(
-                    loader_name="val",
-                    ad_window=args.ad_window,
-                    rca_lookback=args.rca_lookback,
-                    ablation_config=ablation_config,
-                    log_file=log_file,
-                    csv_file=eval_csv,
-                    save_dir=out_dir,
-                )
+                if recon_only:
+                    # Model-selection mode: run the node models once, keep the
+                    # pre-fault reconstruction error, skip detection and RCA.
+                    eval_results = _with_nan_scores(
+                        client.reconstruction_loss(loader_name="val")
+                    )
+                else:
+                    eval_results = client.evaluate(
+                        loader_name="val",
+                        log_file=log_file,
+                        csv_file=eval_csv,
+                        save_dir=out_dir,
+                    )
                 _round_node_recon[client.name] = eval_results.get(
                     "per_node_val_loss", {}
                 )
 
                 if getattr(args, "eval_train", False):
-                    train_eval_results = client.evaluate(
-                        loader_name="train_eval",
-                        ad_window=args.ad_window,
-                        rca_lookback=args.rca_lookback,
-                        ablation_config=ablation_config,
-                        log_file=log_file,
-                        csv_file=eval_csv,
-                        save_dir=out_dir,
-                    )
+                    if recon_only:
+                        train_eval_results = _with_nan_scores(
+                            client.reconstruction_loss(loader_name="train_eval")
+                        )
+                    else:
+                        train_eval_results = client.evaluate(
+                            loader_name="train_eval",
+                            log_file=log_file,
+                            csv_file=eval_csv,
+                            save_dir=out_dir,
+                        )
                 else:
                     train_eval_results = None
 
@@ -266,6 +298,9 @@ def run_env(
                 metrics["val_ad_rec_score"].append(eval_results["ad_rec_score"])
                 metrics["val_avg_delay"].append(eval_results["avg_delay_steps"])
                 metrics["val_macro_avg_5"].append(eval_results["rca_macro_avg5"])
+                metrics["val_trig_avg_5"].append(eval_results["trig_macro_avg5"])
+                metrics["val_det_rate"].append(eval_results["det_rate"])
+                metrics["val_fa_rate"].append(eval_results["fa_rate"])
 
                 metrics["train_ad_f1_score"].append(
                     train_eval_results["ad_f1_score"] if train_eval_results else 0.0
@@ -282,18 +317,35 @@ def run_env(
                 metrics["train_macro_avg_5"].append(
                     train_eval_results["rca_macro_avg5"] if train_eval_results else 0.0
                 )
+                metrics["train_trig_avg_5"].append(
+                    train_eval_results["trig_macro_avg5"] if train_eval_results else 0.0
+                )
 
-                _freq_s = _freq_to_seconds(args.input_freq)
-                _val_delay_s = eval_results["avg_delay_steps"] * _freq_s
+                _freq_s = freq_to_seconds(args.input_freq)
+                if recon_only:
+                    _client_log = (
+                        f"  Client {client.id} ({client.name}): Size {client.train_size} "
+                        f"Train Loss: {train_loss:.4f} | Val Recon: {eval_results['val_rec_loss']:.4f}"
+                        + (
+                            f" | Train Recon: {train_eval_results['val_rec_loss']:.4f}"
+                            if train_eval_results is not None
+                            else ""
+                        )
+                    )
+                    print(_client_log)
+                    _val_delay_s = float("nan")
+                else:
+                    _val_delay_s = eval_results["avg_delay_steps"] * _freq_s
                 _client_log = (
                     f"  Client {client.id} ({client.name}): Size {client.train_size} "
                     f"Train Loss: {train_loss:.4f}\n"
-                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | Delay: {eval_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | RCA AC@1 {eval_results['rca_acc'][0]:.2f} Avg@5 {eval_results['rca_macro_avg5']:.2f}"
+                    f"    Val   | Recon: {eval_results['val_rec_loss']:.4f} | AD F1: {eval_results['ad_f1_score']:.4f} (Prec: {eval_results['ad_prec_score']:.4f}, Rec: {eval_results['ad_rec_score']:.4f}) | Delay: {eval_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | RCA AC@1 {eval_results['rca_acc'][0]:.2f} Avg@5 {eval_results['rca_macro_avg5']:.2f} | Trig Avg@5 {eval_results['trig_macro_avg5']:.2f} | Det {eval_results['det_rate']:.2f} FA {eval_results['fa_rate']:.3f}"
                 )
-                if train_eval_results is not None:
+                if train_eval_results is not None and not recon_only:
                     _trn_delay_s = train_eval_results["avg_delay_steps"] * _freq_s
-                    _client_log += f"\n    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_macro_avg5']:.2f}"
-                print(_client_log)
+                    _client_log += f"\n    Train | Recon: {train_eval_results['val_rec_loss']:.4f} | AD F1: {train_eval_results['ad_f1_score']:.4f} (Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_macro_avg5']:.2f} | Trig Avg@5 {train_eval_results['trig_macro_avg5']:.2f} | Det {train_eval_results['det_rate']:.2f} FA {train_eval_results['fa_rate']:.3f}"
+                if not recon_only:
+                    print(_client_log)
 
             total_samples = sum(metrics["sizes"])
 
@@ -305,7 +357,7 @@ def run_env(
                     / total_samples
                 )
 
-            _freq_s = _freq_to_seconds(args.input_freq)
+            _freq_s = freq_to_seconds(args.input_freq)
             w_train_loss = weighted_avg("train_loss")
             w_val_rec_loss = weighted_avg("val_rec_loss")
             w_val_ad_f1 = weighted_avg("val_ad_f1_score")
@@ -313,12 +365,16 @@ def run_env(
             w_val_ad_rec = weighted_avg("val_ad_rec_score")
             w_val_avg_delay = weighted_avg("val_avg_delay")
             w_val_macro_avg_5 = weighted_avg("val_macro_avg_5")
+            w_val_trig_avg_5 = weighted_avg("val_trig_avg_5")
+            w_val_det_rate = weighted_avg("val_det_rate")
+            w_val_fa_rate = weighted_avg("val_fa_rate")
 
             w_train_ad_f1 = weighted_avg("train_ad_f1_score")
             w_train_ad_prec = weighted_avg("train_ad_prec_score")
             w_train_ad_rec = weighted_avg("train_ad_rec_score")
             w_train_avg_delay = weighted_avg("train_avg_delay")
             w_train_macro_avg_5 = weighted_avg("train_macro_avg_5")
+            w_train_trig_avg_5 = weighted_avg("train_trig_avg_5")
 
             _eval_train_enabled = getattr(args, "eval_train", False)
             print("-" * 75)
@@ -326,16 +382,22 @@ def run_env(
             print(
                 f"Reconstruction Loss: Train = {w_train_loss:.4f} | Val = {w_val_rec_loss:.4f}"
             )
-            print(
-                f"Anomaly Detection Val  : F1={w_val_ad_f1:.4f} (Prec={w_val_ad_prec:.4f}, Rec={w_val_ad_rec:.4f}) | Avg Delay={w_val_avg_delay:.1f} steps ({w_val_avg_delay * _freq_s:.0f}s)"
-            )
-            if _eval_train_enabled:
+            if recon_only:
+                print("Evaluation mode: recon — detection/RCA skipped this round")
+            else:
                 print(
-                    f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f}) | Avg Delay={w_train_avg_delay:.1f} steps ({w_train_avg_delay * _freq_s:.0f}s)"
+                    f"Anomaly Detection Val  : F1={w_val_ad_f1:.4f} (Prec={w_val_ad_prec:.4f}, Rec={w_val_ad_rec:.4f}) | Avg Delay={w_val_avg_delay:.1f} steps ({w_val_avg_delay * _freq_s:.0f}s)"
                 )
-            print(f"RCA Val  : Avg@5={w_val_macro_avg_5:.4f}")
-            if _eval_train_enabled:
-                print(f"RCA Train: Avg@5={w_train_macro_avg_5:.4f}")
+                if _eval_train_enabled:
+                    print(
+                        f"Anomaly Detection Train: F1={w_train_ad_f1:.4f} (Prec={w_train_ad_prec:.4f}, Rec={w_train_ad_rec:.4f}) | Avg Delay={w_train_avg_delay:.1f} steps ({w_train_avg_delay * _freq_s:.0f}s)"
+                    )
+                print(
+                    f"Anomaly Detection Val  : Det Rate={w_val_det_rate:.3f} | Pre-fault FA Rate={w_val_fa_rate:.3f}"
+                )
+                print(f"RCA Val  : Avg@5={w_val_macro_avg_5:.4f} | Triggered Avg@5={w_val_trig_avg_5:.4f}")
+                if _eval_train_enabled:
+                    print(f"RCA Train: Avg@5={w_train_macro_avg_5:.4f} | Triggered Avg@5={w_train_trig_avg_5:.4f}")
             print("-" * 75)
 
             # ----------------------------------------------------
@@ -346,7 +408,11 @@ def run_env(
                 f"TrainLoss={w_train_loss:.4f} "
                 f"TrainAD_F1={w_train_ad_f1:.4f} "
                 f"ValRecLoss={w_val_rec_loss:.4f} "
-                f"ValAD_F1={w_val_ad_f1:.4f}\n"
+                f"ValAD_F1={w_val_ad_f1:.4f} "
+                f"ValDet={w_val_det_rate:.4f} "
+                f"ValFA={w_val_fa_rate:.4f} "
+                f"ValAvg5={w_val_macro_avg_5:.4f} "
+                f"ValTrigAvg5={w_val_trig_avg_5:.4f}\n"
             )
 
             with open(log_file, "a") as f:
@@ -358,6 +424,10 @@ def run_env(
                 "train_loss": [w_train_loss],
                 "val_rec_loss": [w_val_rec_loss],
                 "val_ad_f1": [w_val_ad_f1],
+                "val_det_rate": [w_val_det_rate],
+                "val_fa_rate": [w_val_fa_rate],
+                "val_avg5": [w_val_macro_avg_5],
+                "val_trig_avg5": [w_val_trig_avg_5],
             }
             if _eval_train_enabled:
                 summary_data["train_ad_f1"] = [w_train_ad_f1]
@@ -484,19 +554,20 @@ def run_env(
         "val_ad_rec_score": [],
         "val_avg_delay": [],
         "val_macro_avg_5": [],
+        "val_trig_avg_5": [],
+        "val_det_rate": [],
+        "val_fa_rate": [],
         "train_ad_f1_score": [],
         "train_ad_prec_score": [],
         "train_ad_rec_score": [],
         "train_avg_delay": [],
         "train_macro_avg_5": [],
+        "train_trig_avg_5": [],
     }
 
     for client in clients:
         val_results = client.evaluate(
             loader_name="val",
-            ad_window=args.ad_window,
-            rca_lookback=args.rca_lookback,
-            ablation_config=ablation_config,
             log_file=log_file,
             csv_file=eval_csv,
             save_dir=out_dir,
@@ -509,13 +580,13 @@ def run_env(
         final_metrics["val_ad_rec_score"].append(val_results["ad_rec_score"])
         final_metrics["val_avg_delay"].append(val_results["avg_delay_steps"])
         final_metrics["val_macro_avg_5"].append(val_results["rca_macro_avg5"])
+        final_metrics["val_trig_avg_5"].append(val_results["trig_macro_avg5"])
+        final_metrics["val_det_rate"].append(val_results["det_rate"])
+        final_metrics["val_fa_rate"].append(val_results["fa_rate"])
 
         if _eval_train_enabled:
             train_eval_results = client.evaluate(
                 loader_name="train_eval",
-                ad_window=args.ad_window,
-                rca_lookback=args.rca_lookback,
-                ablation_config=ablation_config,
                 log_file=log_file,
                 csv_file=eval_csv,
                 save_dir=out_dir,
@@ -538,8 +609,11 @@ def run_env(
         final_metrics["train_macro_avg_5"].append(
             train_eval_results["rca_macro_avg5"] if train_eval_results else 0.0
         )
+        final_metrics["train_trig_avg_5"].append(
+            train_eval_results["trig_macro_avg5"] if train_eval_results else 0.0
+        )
 
-        _freq_s = _freq_to_seconds(args.input_freq)
+        _freq_s = freq_to_seconds(args.input_freq)
         _val_delay_s = val_results["avg_delay_steps"] * _freq_s
         _client_log = (
             f"  Client {client.id} ({client.name}):\n"
@@ -547,7 +621,7 @@ def run_env(
             f"AD F1: {val_results['ad_f1_score']:.4f} "
             f"(Prec: {val_results['ad_prec_score']:.4f}, Rec: {val_results['ad_rec_score']:.4f}) | "
             f"Delay: {val_results['avg_delay_steps']:.1f} steps ({_val_delay_s:.0f}s) | "
-            f"RCA AC@1 {val_results['rca_acc'][0]:.2f} Avg@5 {val_results['rca_macro_avg5']:.2f}"
+            f"RCA AC@1 {val_results['rca_acc'][0]:.2f} Avg@5 {val_results['rca_macro_avg5']:.2f} | Trig Avg@5 {val_results['trig_macro_avg5']:.2f} | Det {val_results['det_rate']:.2f} FA {val_results['fa_rate']:.3f}"
         )
         if train_eval_results is not None:
             _trn_delay_s = train_eval_results["avg_delay_steps"] * _freq_s
@@ -556,7 +630,7 @@ def run_env(
                 f"AD F1: {train_eval_results['ad_f1_score']:.4f} "
                 f"(Prec: {train_eval_results['ad_prec_score']:.4f}, Rec: {train_eval_results['ad_rec_score']:.4f}) | "
                 f"Delay: {train_eval_results['avg_delay_steps']:.1f} steps ({_trn_delay_s:.0f}s) | "
-                f"RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_macro_avg5']:.2f}"
+                f"RCA AC@1 {train_eval_results['rca_acc'][0]:.2f} Avg@5 {train_eval_results['rca_macro_avg5']:.2f} | Trig Avg@5 {train_eval_results['trig_macro_avg5']:.2f} | Det {train_eval_results['det_rate']:.2f} FA {train_eval_results['fa_rate']:.3f}"
             )
         print(_client_log)
 
@@ -574,12 +648,15 @@ def run_env(
     print(
         f"Final (best weights) | Val Recon={weighted_avg_final('val_rec_loss'):.4f} | "
         f"Val AD F1={weighted_avg_final('val_ad_f1_score'):.4f} | "
-        f"Val RCA Avg@5={weighted_avg_final('val_macro_avg_5'):.4f}"
+        f"Val RCA Avg@5={weighted_avg_final('val_macro_avg_5'):.4f} | "
+        f"Val Triggered Avg@5={weighted_avg_final('val_trig_avg_5'):.4f} | "
+        f"Val Det={weighted_avg_final('val_det_rate'):.3f} FA={weighted_avg_final('val_fa_rate'):.3f}"
     )
     if _eval_train_enabled:
         print(
             f"Final (best weights) | Train AD F1={weighted_avg_final('train_ad_f1_score'):.4f} | "
-            f"Train RCA Avg@5={weighted_avg_final('train_macro_avg_5'):.4f}"
+            f"Train RCA Avg@5={weighted_avg_final('train_macro_avg_5'):.4f} | "
+            f"Train Triggered Avg@5={weighted_avg_final('train_trig_avg_5'):.4f}"
         )
     print("-" * 75)
 
@@ -602,14 +679,14 @@ def run_env(
         "test_ad_rec": [],
         "test_avg_delay": [],
         "test_macro_avg_5": [],
+        "test_trig_avg_5": [],
+        "test_det_rate": [],
+        "test_fa_rate": [],
     }
 
     for client in clients:
         test_results = client.evaluate(
             loader_name="test",
-            ad_window=args.ad_window,
-            rca_lookback=args.rca_lookback,
-            ablation_config=ablation_config,
             log_file=log_file,
             csv_file=eval_csv,
             save_dir=out_dir,
@@ -622,8 +699,11 @@ def run_env(
         test_metrics["test_ad_rec"].append(test_results["ad_rec_score"])
         test_metrics["test_avg_delay"].append(test_results["avg_delay_steps"])
         test_metrics["test_macro_avg_5"].append(test_results["rca_macro_avg5"])
+        test_metrics["test_trig_avg_5"].append(test_results["trig_macro_avg5"])
+        test_metrics["test_det_rate"].append(test_results["det_rate"])
+        test_metrics["test_fa_rate"].append(test_results["fa_rate"])
 
-        _freq_s = _freq_to_seconds(args.input_freq)
+        _freq_s = freq_to_seconds(args.input_freq)
         _tst_delay_s = test_results["avg_delay_steps"] * _freq_s
         print(
             f"  Client {client.id} ({client.name}):\n"
@@ -631,7 +711,7 @@ def run_env(
             f"AD F1: {test_results['ad_f1_score']:.4f} "
             f"(Prec: {test_results['ad_prec_score']:.4f}, Rec: {test_results['ad_rec_score']:.4f}) | "
             f"Delay: {test_results['avg_delay_steps']:.1f} steps ({_tst_delay_s:.0f}s) | "
-            f"RCA AC@1 {test_results['rca_acc'][0]:.2f}, Avg@5 {test_results['rca_macro_avg5']:.2f}"
+            f"RCA AC@1 {test_results['rca_acc'][0]:.2f}, Avg@5 {test_results['rca_macro_avg5']:.2f} | Trig Avg@5 {test_results['trig_macro_avg5']:.2f} | Det {test_results['det_rate']:.2f} FA {test_results['fa_rate']:.3f}"
         )
 
     total_test_samples = sum(test_metrics["sizes"])
@@ -644,13 +724,16 @@ def run_env(
             / total_test_samples
         )
 
-    _freq_s = _freq_to_seconds(args.input_freq)
+    _freq_s = freq_to_seconds(args.input_freq)
     w_test_rec_loss = weighted_avg_test("test_rec_loss")
     w_test_ad_f1 = weighted_avg_test("test_ad_f1")
     w_test_ad_prec = weighted_avg_test("test_ad_prec")
     w_test_ad_rec = weighted_avg_test("test_ad_rec")
     w_test_avg_delay = weighted_avg_test("test_avg_delay")
     w_test_macro_avg_5 = weighted_avg_test("test_macro_avg_5")
+    w_test_trig_avg_5 = weighted_avg_test("test_trig_avg_5")
+    w_test_det_rate = weighted_avg_test("test_det_rate")
+    w_test_fa_rate = weighted_avg_test("test_fa_rate")
 
     print("-" * 75)
     print(f"TEST Summary | Total Samples: {total_test_samples}")
@@ -658,7 +741,8 @@ def run_env(
     print(
         f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f}) | Avg Delay={w_test_avg_delay:.1f} steps ({w_test_avg_delay * _freq_s:.0f}s)"
     )
-    print(f"RCA Avg@5           : {w_test_macro_avg_5:.4f}")
+    print(f"Detection           : Det Rate={w_test_det_rate:.3f} | Pre-fault FA Rate={w_test_fa_rate:.3f}")
+    print(f"RCA Avg@5           : {w_test_macro_avg_5:.4f} | Triggered Avg@5={w_test_trig_avg_5:.4f}")
     print("-" * 75)
 
     test_log_msg = (
@@ -668,8 +752,11 @@ def run_env(
         f"AD_F1={w_test_ad_f1:.4f}  "
         f"AD_Prec={w_test_ad_prec:.4f}  "
         f"AD_Rec={w_test_ad_rec:.4f}  "
+        f"Det={w_test_det_rate:.4f}  "
+        f"FA={w_test_fa_rate:.4f}  "
         f"Avg_Delay={w_test_avg_delay:.2f}steps ({w_test_avg_delay * _freq_s:.0f}s)  "
-        f"RCA_Avg5={w_test_macro_avg_5:.4f}\n"
+        f"RCA_Avg5={w_test_macro_avg_5:.4f}  "
+        f"Trig_Avg5={w_test_trig_avg_5:.4f}\n"
         f"{'='*70}\n"
     )
     with open(log_file, "a") as f:
@@ -684,6 +771,10 @@ def run_env(
             "test_ad_prec": [w_test_ad_prec],
             "test_ad_rec": [w_test_ad_rec],
             "test_macro_avg5": [w_test_macro_avg_5],
+            "test_trig_avg5": [w_test_trig_avg_5],
+            "test_det_rate": [w_test_det_rate],
+            "test_fa_rate": [w_test_fa_rate],
+            "test_avg_delay": [w_test_avg_delay],
             "runtime_sec": [time.perf_counter() - run_start],
             "memory_mb": [resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0],
             "communication_cost_bytes": [
