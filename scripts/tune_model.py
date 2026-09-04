@@ -49,6 +49,7 @@ python scripts/tune_model.py --model transformer --n_trials 100 --data_group RE2
 """
 
 import argparse
+import datetime
 import json
 import os
 import random
@@ -347,8 +348,29 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--n_trials", type=int, default=100)
     parser.add_argument("--n_jobs", type=int, default=1)
     parser.add_argument("--study_name", type=str, default=None)
-    parser.add_argument("--storage", type=str, default=None)
+    parser.add_argument(
+        "--storage",
+        type=str,
+        default=None,
+        help="Optuna storage URI for THIS run's new study (e.g. to share one "
+        "SQLite file across --n_jobs parallel workers of the same launch). "
+        "Not for continuing a previous study — use --resume/--resume_path.",
+    )
     parser.add_argument("--timeout", type=float, default=None)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=False,
+        help="Continue a previous study instead of starting a new one. "
+        "Requires --resume_path.",
+    )
+    parser.add_argument(
+        "--resume_path",
+        type=str,
+        default=None,
+        help="Optuna storage URI (or sqlite file path) of the previous study "
+        "to continue. Requires --resume.",
+    )
 
     # ── Every config key becomes a flag, exactly as in main.py ────────────
     for key, value in config_defaults.items():
@@ -380,6 +402,16 @@ def parse_args() -> argparse.Namespace:
         raise ValueError(
             f"Missing value(s) for {missing}: not set in {args.config} "
             "and not passed on the command line."
+        )
+
+    if args.resume and not args.resume_path:
+        raise ValueError("--resume requires --resume_path to be set.")
+    if args.resume_path and not args.resume:
+        raise ValueError("--resume_path was given but --resume was not set.")
+    if args.resume and args.storage:
+        raise ValueError(
+            "--storage and --resume are mutually exclusive: the study being "
+            "resumed already determines its storage — pass it via --resume_path."
         )
 
     if args.study_name is None:
@@ -428,34 +460,52 @@ if __name__ == "__main__":
     # ── Optuna storage ────────────────────────────────────────────────────
     opt_dir = os.path.join(cli_args.outbase, cli_args.study_name)
     os.makedirs(opt_dir, exist_ok=True)
-    if cli_args.storage is None:
-        cli_args.storage = (
-            f"sqlite:///{os.path.join(opt_dir, cli_args.study_name + '.db')}"
-        )
 
     sampler = RandomSampler(seed=cli_args.seed)
 
-    try:
+    if cli_args.resume:
+        # Continue a specific, explicitly named previous study. No silent
+        # fallback: if it doesn't exist (or has a mismatched objective
+        # count), fail loudly rather than quietly starting a fresh one.
+        cli_args.storage = (
+            cli_args.resume_path
+            if "://" in cli_args.resume_path
+            else f"sqlite:///{cli_args.resume_path}"
+        )
         existing = optuna.load_study(
             study_name=cli_args.study_name, storage=cli_args.storage
         )
         if len(existing.directions) != 1:
-            print(
-                f"Dropping existing study '{cli_args.study_name}' (wrong # objectives)."
+            raise ValueError(
+                f"Study '{cli_args.study_name}' at {cli_args.resume_path} has "
+                f"{len(existing.directions)} objective(s), expected 1 (minimize). "
+                "Cannot resume it with tune_model.py."
             )
-            optuna.delete_study(
-                study_name=cli_args.study_name, storage=cli_args.storage
+        study = optuna.create_study(
+            study_name=cli_args.study_name,
+            direction="minimize",
+            sampler=sampler,
+            storage=cli_args.storage,
+            load_if_exists=True,
+        )
+    else:
+        # Fresh run: always mint a brand-new DB file, never resume/overwrite
+        # a prior one implicitly. --storage (if given) only lets --n_jobs
+        # workers of THIS run share one file; it must not already contain a
+        # study named `study_name`.
+        if cli_args.storage is None:
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            db_path = os.path.join(
+                opt_dir, f"{cli_args.study_name}_{timestamp}.db"
             )
-    except Exception:
-        pass
-
-    study = optuna.create_study(
-        study_name=cli_args.study_name,
-        direction="minimize",
-        sampler=sampler,
-        storage=cli_args.storage,
-        load_if_exists=True,
-    )
+            cli_args.storage = f"sqlite:///{db_path}"
+        study = optuna.create_study(
+            study_name=cli_args.study_name,
+            direction="minimize",
+            sampler=sampler,
+            storage=cli_args.storage,
+            load_if_exists=False,
+        )
 
     study.optimize(
         lambda trial: objective(trial, cli_args, bounds),
