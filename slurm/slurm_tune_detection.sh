@@ -4,7 +4,6 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-2
 #SBATCH --output=slurm_logs/tune_detection.%A_%a.out
 #SBATCH --error=slurm_logs/tune_detection.%A_%a.err
 #SBATCH --time=0-72:00:00
