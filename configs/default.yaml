@@ -16,7 +16,7 @@ hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
 num_rounds: 1
-local_epoch: 1
+local_epoch: 10
 lr: 0.005
 batch_size: 1
 seed: 123
@@ -71,6 +71,33 @@ rca_window: 300
 rca_pre_trigger_sec: 60
 ad_window: 10
 rca_lookback: 0
+
+# ── Trace-blame RCA (model/trace_blame.py) ───────────────────────────────
+# Distributed ranking: each node scores only the calls it made itself, then
+# blame is propagated caller -> callee. Needs raw traces under
+# <datapath>/<dataset>/<root_cause>_<fault_type>/<run>/traces.csv; the derived
+# edge tables are cached under `trace_edge_cache` after the first run.
+use_trace_blame: true
+trace_edge_cache: cache/trace_edges
+# Bucket width for the trace edge statistics. The number of buckets aggregated
+# from the onset is derived from rca_window (rca_window / tb_bucket_sec).
+tb_bucket_sec: 60
+tb_c_min: 5
+tb_sigma_floor: 0.1
+# Blame-transfer softness, in log-latency z units.
+tb_kappa: 3.0
+# Callee-corroboration softness, in node-score z units. A callee only takes blame
+# in proportion to z_callee / (z_callee + z_caller + tb_gamma).
+tb_gamma: 4.0
+tb_e_max: 10.0
+tb_alpha: 0.85
+tb_rounds: 4
+# Share of the PRE-FAULT buckets used to fit each edge's latency baseline.
+# Capped at 0.5 so a calibration window never covers more than half the normal
+# period; TraceBlameConfig raises if a larger value is passed.
+tb_baseline_frac: 0.5
+tb_common_mode_q: 0.5
+tb_min_edges_common_mode: 3
 
 # ── Ablation ─────────────────────────────────────────────────────────────
 ablation_config: null

@@ -16,3 +16,4 @@ processed_data/*
 processed_data
 outputs
 weights
+cache/

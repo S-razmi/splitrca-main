@@ -165,7 +165,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(parents=[config_parser])
 
     # Flags invoked as a bare switch (no value) by existing slurm scripts.
-    STORE_TRUE_FLAGS = {"save_weights", "eval_train", "save_pickles", "test"}
+    STORE_TRUE_FLAGS = {
+        "save_weights",
+        "eval_train",
+        "save_pickles",
+        "test",
+        "use_trace_blame",
+    }
 
     for key, value in config_defaults.items():
         if key in STORE_TRUE_FLAGS:

@@ -442,6 +442,73 @@ class RCAClient:
     # ------------------------------------------------------------------
     # Full evaluation: inference + detection + RCA + reporting
     # ------------------------------------------------------------------
+    def _trace_blame_config(self):
+        """TraceBlameConfig from args; agg_buckets follows rca_window so the RCA
+        scoring window is the same one the baseline ranker uses."""
+        from model.trace_blame import TraceBlameConfig
+
+        bucket_sec = int(self.args.tb_bucket_sec)
+        rca_window = int(self.args.rca_window)
+        agg_buckets = max(1, round(rca_window / bucket_sec))
+        return TraceBlameConfig(
+            bucket_sec=bucket_sec,
+            c_min=int(self.args.tb_c_min),
+            sigma_floor=float(self.args.tb_sigma_floor),
+            kappa=float(self.args.tb_kappa),
+            gamma=float(self.args.tb_gamma),
+            e_max=float(self.args.tb_e_max),
+            common_mode_q=float(self.args.tb_common_mode_q),
+            min_edges_common_mode=int(self.args.tb_min_edges_common_mode),
+            alpha=float(self.args.tb_alpha),
+            rounds=int(self.args.tb_rounds),
+            baseline_frac=float(self.args.tb_baseline_frac),
+            agg_buckets=agg_buckets,
+        )
+
+    def _rank_nodes_trace_blame(self, z_raw, onset, present, sample, t_fault):
+        """Drop-in replacement for scoring.rank_nodes using model.trace_blame.
+
+        Returns the same (order, probs, scores) triple, so every caller and every
+        downstream metric stays unchanged.
+        """
+        from pathlib import Path
+
+        from model.trace_blame import rank_by_trace_blame
+        from preprocess.trace_edges import load_or_build_edge_table
+
+        cfg = self._trace_blame_config()
+        case = f"{sample.root_cause}_{sample.fault_type}"
+        edges = load_or_build_edge_table(
+            Path(self.args.datapath),
+            Path(self.args.trace_edge_cache),
+            self.name,
+            case,
+            str(sample.run),
+            cfg.bucket_sec,
+            set(self.node_registry),
+        )
+        window_size = int(self.args.window_size)
+        horizon = int(self.args.horizon)
+        step_offset = window_size + horizon - 1
+        out = rank_by_trace_blame(
+            node_names=list(self.node_registry),
+            z=z_raw.detach().cpu().numpy(),
+            present=present.detach().cpu().numpy(),
+            edge_table=edges,
+            step_offset=step_offset,
+            t_fault=int(t_fault),
+            onset_step=int(onset) + step_offset,
+            warmup_steps=int(self.args.warmup_steps),
+            cfg=cfg,
+        )
+        idx_of = {n: i for i, n in enumerate(self.node_registry)}
+        order = torch.tensor([idx_of[n] for n in out["ranked_nodes"]], dtype=torch.long)
+        probs = torch.tensor(out["probabilities"], dtype=torch.float32)
+        scores = torch.tensor(
+            [out["scores"][n] for n in self.node_registry], dtype=torch.float32
+        )
+        return order, probs, scores
+
     def evaluate(
         self,
         loader_name="val",
@@ -548,7 +615,13 @@ class RCAClient:
 
             # --- RCA (oracle onset) ---
             root_cause = sample.root_cause
-            order, probs, scores = rank_nodes(z_raw, onset_gt, rca_window, present)
+            use_blame = bool(getattr(self.args, "use_trace_blame", False))
+            if use_blame:
+                order, probs, scores = self._rank_nodes_trace_blame(
+                    z_raw, onset_gt, present, sample, t_fault
+                )
+            else:
+                order, probs, scores = rank_nodes(z_raw, onset_gt, rca_window, present)
             ranked_names = [self.node_registry[i] for i in order.tolist()]
             _rca_ac1 = 1.0 if root_cause in ranked_names[:1] else 0.0
             _rca_ac3 = 1.0 if root_cause in ranked_names[:3] else 0.0
@@ -560,7 +633,12 @@ class RCAClient:
             _trig_ac1 = _trig_ac3 = _trig_ac5 = 0.0
             if first_alarm is not None:
                 trig_onset = max(warmup, first_alarm - pre_trigger_steps)
-                t_order, _, _ = rank_nodes(z_raw, trig_onset, rca_window, present)
+                if use_blame:
+                    t_order, _, _ = self._rank_nodes_trace_blame(
+                        z_raw, trig_onset, present, sample, t_fault
+                    )
+                else:
+                    t_order, _, _ = rank_nodes(z_raw, trig_onset, rca_window, present)
                 trig_ranked_names = [self.node_registry[i] for i in t_order.tolist()]
                 _trig_ac1 = 1.0 if root_cause in trig_ranked_names[:1] else 0.0
                 _trig_ac3 = 1.0 if root_cause in trig_ranked_names[:3] else 0.0

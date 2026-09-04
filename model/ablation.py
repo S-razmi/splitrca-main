@@ -24,6 +24,7 @@ class AblationConfig:
     use_confidence_weighting: bool = True
     use_pagerank: bool = False
     pagerank_alpha: float = 0.85
+    use_trace_blame: bool = False
     num_probe_channels: int = 4
     use_gs_rca: bool = True
     enabled_signals: dict[str, bool] = field(
@@ -135,6 +136,8 @@ class AblationConfig:
             parts.append("no_confidence")
         if self.use_pagerank:
             parts.append(f"pagerank_alpha_{str(self.pagerank_alpha).replace('.', '')}")
+        if self.use_trace_blame:
+            parts.append("trace_blame")
         if self.num_probe_channels == 1:
             parts.append("one_scalar")
         disabled = [sig for sig, enabled in self.enabled_signals.items() if not enabled]
