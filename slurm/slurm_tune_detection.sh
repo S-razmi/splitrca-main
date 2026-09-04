@@ -47,7 +47,7 @@ mkdir -p slurm_logs
 # trial can win by training longer. (The config has enable_fl: false, so rounds
 # are just repeated epochs here; with FL enabled, split the 5 epochs across
 # rounds instead.)
-DATA_GROUPS=("RE2-TT" "RE2-SS" "RE2-OB")
+DATA_GROUPS=("RE2-TT")
 
 CONFIG="configs/default.yaml"
 MODEL_PARAMS=""            # e.g. outputs/splitrca_tune_model_lstm/best_model_params.json
