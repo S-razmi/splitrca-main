@@ -14,7 +14,12 @@ The windowing ranges are derived from the data so that every trial leaves at
 least `min_normal_eval_steps` pre-fault steps for anomaly detection
 (window_size + warmup_steps + min_normal_eval_steps <= earliest injection),
 the same rule RCAClient.evaluate() enforces — so later detection results are
-comparable across tuned configurations.
+comparable across tuned configurations. The normalisation window is further
+capped at window_size + warmup_steps, the burn-in the trial already claims.
+
+local_epoch is deliberately NOT tuned: more epochs per round only buys
+training time, and the reconstruction objective would always favour it. It
+stays a config/CLI setting (--local_epoch) so every trial trains equally long.
 
 Every other setting (data group, window size, normalisation, split ratio,
 LR scheduler, ...) comes from the same YAML config that main.py uses
@@ -81,7 +86,6 @@ TUNED_NORM_WINDOW = {
 WINDOW_SIZE_MIN = 20
 WARMUP_STEPS_MIN = 50
 NORM_WINDOW_MIN = 30
-NORMALIZATION_MARGIN = 50  # steps before the fault excluded by per_dataset_zscore
 TUNED_BY_MODEL = {
     "tcn": {"tcn_levels", "tcn_kernel", "tcn_dropout"},
     "gru": {"gru_layers", "gru_dropout"},
@@ -149,15 +153,13 @@ def windowing_bounds(
             f"normalization={normalization!r} has no tunable window; "
             f"supported: {sorted(TUNED_NORM_WINDOW)}"
         )
-    norm_hi = t_fault_min - NORMALIZATION_MARGIN
-    if norm_hi < NORM_WINDOW_MIN:
-        raise ValueError("fault too early for any normalisation window")
     return {
         "t_fault_min": t_fault_min,
         "budget": budget,
         "window_size_max": budget - WARMUP_STEPS_MIN,
         "norm_window_key": TUNED_NORM_WINDOW[normalization],
-        "norm_window_max": norm_hi,
+        # per-trial upper bound is window_size + warmup_steps (<= budget)
+        "norm_window_max": budget,
     }
 
 
@@ -166,19 +168,22 @@ def suggest_model_hyperparams(trial: optuna.Trial, model: str, bounds: dict) -> 
     window_size = trial.suggest_int(
         "window_size", WINDOW_SIZE_MIN, bounds["window_size_max"]
     )
+    # the warm-up gets whatever the window left of the budget
+    warmup_steps = trial.suggest_int(
+        "warmup_steps", WARMUP_STEPS_MIN, bounds["budget"] - window_size
+    )
     hp = dict(
         window_size=window_size,
-        # the warm-up gets whatever the window left of the budget
-        warmup_steps=trial.suggest_int(
-            "warmup_steps", WARMUP_STEPS_MIN, bounds["budget"] - window_size
-        ),
+        warmup_steps=warmup_steps,
         hidden=trial.suggest_categorical("hidden", [8, 16, 32, 64, 128]),
         lr=trial.suggest_float("lr", 1e-4, 1e-1, log=True),
         weight_decay=trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True),
-        local_epoch=trial.suggest_int("local_epoch", 1, 10),
     )
+    # The normalisation window may not exceed the burn-in this trial already
+    # claims (window + warm-up): every step the detector is later evaluated
+    # on must lie outside every window the pipeline learns statistics from.
     hp[bounds["norm_window_key"]] = trial.suggest_int(
-        bounds["norm_window_key"], NORM_WINDOW_MIN, bounds["norm_window_max"]
+        bounds["norm_window_key"], NORM_WINDOW_MIN, window_size + warmup_steps
     )
 
     if model == "tcn":
@@ -416,7 +421,8 @@ if __name__ == "__main__":
         f"window_size + warmup_steps <= {bounds['budget']} "
         f"(window_size in [{WINDOW_SIZE_MIN}, {bounds['window_size_max']}], "
         f"warmup_steps >= {WARMUP_STEPS_MIN}), "
-        f"{bounds['norm_window_key']} in [{NORM_WINDOW_MIN}, {bounds['norm_window_max']}]"
+        f"{bounds['norm_window_key']} in [{NORM_WINDOW_MIN}, window_size + warmup_steps]; "
+        f"local_epoch fixed at {cli_args.local_epoch}"
     )
 
     # ── Optuna storage ────────────────────────────────────────────────────
