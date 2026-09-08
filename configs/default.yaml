@@ -15,8 +15,8 @@ enable_fl: false
 hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
-num_rounds: 1
-local_epoch: 10
+num_rounds:  1
+local_epoch: 1
 lr: 0.005
 batch_size: 1
 seed: 123
@@ -39,10 +39,33 @@ use_metrics: true
 use_traces: false
 from_cache: true
 input_freq: 1s
+exclude_features:
+  - trace-in-edge-cv
+  - trace-out-edge-reqcount
+  - trace-in-edge-reqcount
+  - trace-in-edge-p95
+  - trace-cp-ratio
+  - trace-out-edge-cv
+  - trace-cp-contribution
+  - trace-out-edge-p95
+  # Constant across all RE2-TT runs and fault samples.
+  - container-memory-max-usage-bytes
+  - container-memory-swap
+  - container-network-receive-errors-total
+  - container-network-receive-packets-dropped-total
+  - container-network-transmit-errors-total
+  - container-network-transmit-packets-dropped-total
+  - node-network-receive-drop-total
+  - node-network-receive-errs-total
+  - node-network-transmit-drop-total
+  - node-network-transmit-errs-total
+  # Constant over time within every individual node/run series.
+  - container-spec-cpu-quota
+  - container-spec-memory-limit-bytes
 
 # ── Normalization ────────────────────────────────────────────────────────
 normalization_window_size: 100
-baseline_window: 150
+baseline_window: 371
 normalization: per_dataset_zscore
 # per_dataset_zscore: each run's early-window IQR is floored at this fraction
 # of the feature's pooled raw std over normal training data, and the final
@@ -52,18 +75,20 @@ spread_floor_frac: 0.05
 # ── Anomaly detection / RCA ──────────────────────────────────────────────
 # Per-run self-calibration: the first `warmup_steps` evaluable steps of every
 # run are assumed fault-free and give each node its own error mean/std.
-warmup_steps: 200
+warmup_steps: 182
 # Every run must keep at least this many pre-fault steps AFTER the input
 # window and the warm-up for detection to be evaluated on
 # (t_fault - window_size - warmup_steps >= min_normal_eval_steps).
 # evaluate() raises otherwise; the tuner derives its search ranges from it.
 min_normal_eval_steps: 300
 z_std_floor: 0.001
-# Detection: max over nodes of the log-error z-score, alarm when at least
-# persist_k of the last persist_w steps exceed z_thresh.
-z_thresh: 4.0
-persist_k: 3
-persist_w: 5
+# Detection runs independently on each service node. A service broadcasts an
+# alarm after its own log-error z-score exceeds z_thresh for persist_k
+# consecutive steps. RCA starts after node_alarm_count distinct services have
+# broadcast. Database and other non-service nodes do not perform detection.
+z_thresh: 3.93
+persist_k: 7
+node_alarm_count: 3
 # RCA: mean raw-error z-score over `rca_window` steps starting at the onset.
 # Oracle onset = ground-truth injection; triggered onset = first alarm minus
 # `rca_pre_trigger_sec` (converted to steps with input_freq).
@@ -117,7 +142,7 @@ eval_mode: full
 save_weights: false
 eval_train: true
 save_pickles: true
-test: false
+test: true
 load_weights: null
 
 # ── TCN ──────────────────────────────────────────────────────────────────

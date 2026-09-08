@@ -45,23 +45,7 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
         print(f"{'='*60}")
 
         # 1. Load + split + normalise this one dataset
-        exclude_features = [
-            # 'trace-lat-p95',
-            "trace-in-edge-cv",
-            #  'trace-lat-p99',
-            "trace-out-edge-reqcount",
-            "trace-in-edge-reqcount",
-            #  'trace-lat-mean',
-            "trace-in-edge-p95",
-            "trace-cp-ratio",
-            #  'trace-reqcount',
-            "trace-out-edge-cv",
-            "trace-cp-contribution",
-            #  'trace-lat-cv',
-            "trace-out-edge-p95",
-        ]
-        if exclude_features:
-            print(f"  🚫 Excluding features: {exclude_features}")
+        print(f"  🚫 Excluding features: {args.exclude_features}")
 
         dataset = prepare_datasets(
             dataset=dataset_dir,
@@ -73,7 +57,7 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
             use_metrics=args.use_metrics,
             from_cache=args.from_cache,
             input_freq=args.input_freq,
-            exclude_features=exclude_features,
+            exclude_features=args.exclude_features,
             normalization_window_size=args.normalization_window_size,
             normalization=args.normalization,
             baseline_window=args.baseline_window,
