@@ -1,0 +1,16 @@
+#!/bin/bash -l
+#SBATCH --job-name=splitrca_sensitivity
+#SBATCH --partition=zen2_0256_a40x2
+#SBATCH --qos=zen2_0256_a40x2
+#SBATCH --array=0-65
+#SBATCH --time=0-72:00:00
+#SBATCH --mem=64G
+#SBATCH --gres=gpu:1
+#SBATCH --mail-type=BEGIN,END,FAIL
+#SBATCH --mail-user=siavash.razmi@uibk.ac.at
+#SBATCH --output=slurm_logs/sensitivity_vsc.%A_%a.out
+#SBATCH --error=slurm_logs/sensitivity_vsc.%A_%a.err
+
+set -eo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec bash "$SCRIPT_DIR/slurm_sensitivity.sh"
