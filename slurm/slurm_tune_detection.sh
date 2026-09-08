@@ -36,7 +36,8 @@ mkdir -p slurm_logs
 # Only the anomaly-detection behaviour is searched:
 #   warmup_steps + baseline_window  (the two calibration windows)
 #   z_thresh                        (anomaly threshold)
-#   persist_k / persist_w           (the k-of-w persistence rule)
+#   persist_k                       (consecutive hot steps per service)
+#   node_alarm_count                (distinct service alarms needed for RCA)
 # Model family, hidden size, lr, window_size, ... stay fixed at whatever
 # CONFIG says — point MODEL_PARAMS at a tune_model.py result to pin a tuned
 # architecture instead (leave empty to use the config's model settings).

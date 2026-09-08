@@ -52,31 +52,50 @@ def detect(
     warmup: int,
     thresh: float,
     persist_k: int,
-    persist_w: int,
     present: torch.Tensor,
+    service: torch.Tensor,
+    node_alarm_count: int,
 ):
-    """Persistence detector on the max-over-nodes log-z statistic.
+    """Detect independently at services, then aggregate their alarm broadcasts.
 
-    A step is an alarm when at least `persist_k` of the last `persist_w`
-    steps (inclusive) have stat > thresh. Steps inside the warm-up are never
-    alarms. Returns (alarm [T] bool, stat [T] float).
+    Each present service alarms after its own z-score has exceeded ``thresh``
+    for ``persist_k`` consecutive steps.  A service's broadcast is latched for
+    the remainder of the run.  The system alarm (and therefore triggered RCA)
+    starts once ``node_alarm_count`` distinct services have broadcast.
+
+    Non-service and absent nodes never participate in anomaly detection.
+    Returns (system_alarm [T] bool, max_service_z [T] float).
     """
-    persist_k, persist_w = int(persist_k), int(persist_w)
-    if not 1 <= persist_k <= persist_w:
-        raise ValueError(
-            f"need 1 <= persist_k <= persist_w, got k={persist_k} w={persist_w}"
-        )
+    if z_log.dim() != 2:
+        raise ValueError(f"z_log must be [T, N], got {tuple(z_log.shape)}")
+    if present.shape != (z_log.shape[1],) or service.shape != present.shape:
+        raise ValueError("present and service must both be [N]")
+    persist_k = int(persist_k)
+    node_alarm_count = int(node_alarm_count)
+    if persist_k < 1:
+        raise ValueError(f"persist_k must be >= 1, got {persist_k}")
+    if node_alarm_count < 1:
+        raise ValueError(f"node_alarm_count must be >= 1, got {node_alarm_count}")
+
     T = z_log.shape[0]
-    if present.any():
-        stat = z_log[:, present].max(dim=1).values
+    if not 0 <= warmup <= T:
+        raise ValueError(f"warmup must be in [0, T={T}], got {warmup}")
+    monitored = present.bool() & service.bool()
+    if monitored.any():
+        stat = z_log[:, monitored].max(dim=1).values
     else:
-        stat = torch.zeros(T, dtype=z_log.dtype)
-    hot = (stat > thresh).long()
-    csum = torch.cumsum(hot, dim=0)
-    lagged = torch.cat([torch.zeros(persist_w, dtype=csum.dtype), csum[:-persist_w]])
-    count = csum - lagged  # hot steps among the last persist_w (inclusive)
-    alarm = count >= persist_k
-    alarm[:warmup] = False
+        stat = torch.zeros(T, dtype=z_log.dtype, device=z_log.device)
+
+    hot = (z_log > thresh) & monitored.unsqueeze(0)
+    hot[:warmup] = False
+    hot_i = hot.long()
+    csum = torch.cumsum(hot_i, dim=0)
+    lagged = torch.zeros_like(csum)
+    if persist_k < T:
+        lagged[persist_k:] = csum[:-persist_k]
+    node_alarm = (csum - lagged) >= persist_k
+    node_broadcast = torch.cummax(node_alarm.long(), dim=0).values.bool()
+    alarm = node_broadcast.sum(dim=1) >= node_alarm_count
     return alarm, stat
 
 

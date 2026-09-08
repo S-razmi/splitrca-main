@@ -360,7 +360,9 @@ class RCAClient:
 
                 mu_h = torch.zeros((usable_len, num_registry, seq.shape[2])).to(device)
                 extra_h = {
-                    key: torch.zeros((usable_len, num_registry, seq.shape[2])).to(device)
+                    key: torch.zeros((usable_len, num_registry, seq.shape[2])).to(
+                        device
+                    )
                     for key in self.recon_method.extra_field_names
                 }
                 per_step_nll = torch.zeros((usable_len, num_registry)).to(device)
@@ -429,7 +431,9 @@ class RCAClient:
                 if present[reg_idx]:
                     node_parts[name].append(p[:, reg_idx])
         if not normal_parts:
-            raise RuntimeError(f"reconstruction_loss(): no samples in loader '{loader_name}'")
+            raise RuntimeError(
+                f"reconstruction_loss(): no samples in loader '{loader_name}'"
+            )
         flat = torch.cat(normal_parts)
         return {
             "val_rec_loss": float(flat.mean()) if flat.numel() else 0.0,
@@ -521,8 +525,9 @@ class RCAClient:
 
         The per-step forecast error [T, N] is standardised per node against
         the run's own first `warmup_steps` steps (model/scoring.py).
-          * Detection: max over nodes of the log-error z, persistence
-            persist_k-of-persist_w above z_thresh.
+          * Detection: each service independently alarms after persist_k
+            consecutive log-error z-scores above z_thresh. Triggered RCA starts
+            after node_alarm_count distinct service alarms.
           * RCA (oracle): mean raw-error z over rca_window steps after the
             ground-truth injection step.
           * RCA (triggered): same score, but the window starts
@@ -536,11 +541,13 @@ class RCAClient:
         min_normal = int(self.args.min_normal_eval_steps)
         z_thresh = float(self.args.z_thresh)
         persist_k = int(self.args.persist_k)
-        persist_w = int(self.args.persist_w)
+        node_alarm_count = int(self.args.node_alarm_count)
         std_floor = float(self.args.z_std_floor)
         rca_window = int(self.args.rca_window)
         freq_s = freq_to_seconds(self.args.input_freq)
-        pre_trigger_steps = int(math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s))
+        pre_trigger_steps = int(
+            math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s)
+        )
 
         per_fault_stats = {}
         y_det_true = []  # per-timestep ground truth (1 = fault period)
@@ -600,11 +607,31 @@ class RCAClient:
                     node_nll_norm[_nn].append(per_step_nll[:onset_gt, reg_idx])
 
             # --- Per-run self-calibrated scores ---
-            z_log = zscore_hist(per_step_nll, warmup, present, log=True, std_floor=std_floor)
-            z_raw = zscore_hist(per_step_nll, warmup, present, log=False, std_floor=std_floor)
+            z_log = zscore_hist(
+                per_step_nll, warmup, present, log=True, std_floor=std_floor
+            )
+            z_raw = zscore_hist(
+                per_step_nll, warmup, present, log=False, std_floor=std_floor
+            )
 
             # --- Detection ---
-            alarm, stat = detect(z_log, warmup, z_thresh, persist_k, persist_w, present)
+            service = torch.tensor(
+                [
+                    bool(node_info[name][1]) if name in node_info else False
+                    for name in self.node_registry
+                ],
+                dtype=torch.bool,
+                device=z_log.device,
+            )
+            alarm, stat = detect(
+                z_log,
+                warmup,
+                z_thresh,
+                persist_k,
+                present.to(z_log.device),
+                service,
+                node_alarm_count,
+            )
             first_alarm = first_true(alarm)
             post_alarm = first_true(alarm, onset_gt)
             detected = post_alarm is not None
@@ -615,7 +642,7 @@ class RCAClient:
 
             # --- RCA (oracle onset) ---
             root_cause = sample.root_cause
-            use_blame = bool(getattr(self.args, "use_trace_blame", False))
+            use_blame = self.args.use_trace_blame
             if use_blame:
                 order, probs, scores = self._rank_nodes_trace_blame(
                     z_raw, onset_gt, present, sample, t_fault
@@ -663,7 +690,9 @@ class RCAClient:
 
             # Per-timestep labels/predictions over the evaluable axis.
             processed_labels = (
-                (seq_labels[window_size : window_size + usable_len] == 1).long().tolist()
+                (seq_labels[window_size : window_size + usable_len] == 1)
+                .long()
+                .tolist()
             )
             # Latched prediction: once the first alarm fires the run is
             # considered anomalous for the rest of the sequence (an alarm
@@ -696,8 +725,12 @@ class RCAClient:
                     "fault_type": fault_type,
                     "t_fault": t_fault,
                     "detection_time": (post_alarm + window_size) if detected else None,
-                    "first_alarm": (first_alarm + window_size) if first_alarm is not None else None,
-                    "trig_onset": (trig_onset + window_size) if trig_onset is not None else None,
+                    "first_alarm": (
+                        (first_alarm + window_size) if first_alarm is not None else None
+                    ),
+                    "trig_onset": (
+                        (trig_onset + window_size) if trig_onset is not None else None
+                    ),
                     "node_names": list(self.node_registry),
                     "feature_names": feature_names,
                     "input_data": seq.detach().cpu().numpy(),
@@ -762,10 +795,14 @@ class RCAClient:
             normal_nll_flat, y_det_true, y_det_pred, per_fault_stats
         )
 
-        train_stats = getattr(self, "latest_train_metrics", {"counts": {}, "losses": {}})
+        train_stats = getattr(
+            self, "latest_train_metrics", {"counts": {}, "losses": {}}
+        )
         normal_rows, fault_rows = generate_report_table(per_fault_stats, train_stats)
         if log_file:
-            write_log(self.name, log_file, loader_name, detailed_rows, fault_rows, normal_rows)
+            write_log(
+                self.name, log_file, loader_name, detailed_rows, fault_rows, normal_rows
+            )
         if csv_file:
             write_csv_file(self.name, csv_file, loader_name, fault_rows, normal_rows)
         if sample_diag_data:
@@ -796,9 +833,19 @@ class RCAClient:
             "avg_delay_steps": glob["avg_delay_steps"],
             "det_rate": glob["det_rate"],
             "fa_rate": glob["fa_rate"],
-            "rca_acc": [glob["rca_glob_1"], glob["rca_glob_3"], glob["rca_glob_5"], glob["rca_avg"]],
+            "rca_acc": [
+                glob["rca_glob_1"],
+                glob["rca_glob_3"],
+                glob["rca_glob_5"],
+                glob["rca_avg"],
+            ],
             "rca_macro_avg5": glob["rca_macro_avg"],
-            "trig_acc": [glob["trig_glob_1"], glob["trig_glob_3"], glob["trig_glob_5"], glob["trig_avg"]],
+            "trig_acc": [
+                glob["trig_glob_1"],
+                glob["trig_glob_3"],
+                glob["trig_glob_5"],
+                glob["trig_avg"],
+            ],
             "trig_macro_avg5": glob["trig_macro_avg"],
             "per_node_val_loss": per_node_val_loss,
         }
@@ -1217,7 +1264,9 @@ def generate_global_statistics(
         for f_type, stats in per_fault_stats.items():
             if f_type != "Normal" and stats[k1]:
                 per_type.append(
-                    np.mean([np.mean(stats[k1]), np.mean(stats[k3]), np.mean(stats[k5])])
+                    np.mean(
+                        [np.mean(stats[k1]), np.mean(stats[k3]), np.mean(stats[k5])]
+                    )
                 )
         return float(np.mean(per_type)) if per_type else 0.0
 

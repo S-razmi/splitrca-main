@@ -11,8 +11,9 @@ Only the parameters that shape when an alarm is raised are searched:
     warmup_steps      the per-run self-calibration window that gives each node
                       its own error mean/std
     z_thresh          the z-score an alarm candidate has to exceed
-    persist_k         how many of the last persist_w steps must exceed it
-    persist_w         the persistence window
+    persist_k         consecutive above-threshold steps required for a service
+                      to broadcast an alarm
+    node_alarm_count  distinct service alarms required to trigger RCA
 
 Everything else — model family, hidden size, lr, window_size, split ratio,
 data group, ... — is FIXED and comes from the same YAML config main.py uses
@@ -82,9 +83,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from model.setup import prepare_datasets, setup_devices  # noqa: E402
 from utils.utils import discover_dataset_dir  # noqa: E402
 from tune_model import (  # noqa: E402
-    EXCLUDE_FEATURES,
     NORM_WINDOW_MIN,
-    STORE_TRUE_FLAGS,
     TUNED_NORM_WINDOW,
     WARMUP_STEPS_MIN,
     min_injection_step,
@@ -94,11 +93,21 @@ warnings.filterwarnings("ignore")
 
 # Detection parameters owned by Optuna — a CLI/config value for these is
 # reported as ignored when the search starts.
-TUNED_DETECTION = {"warmup_steps", "z_thresh", "persist_k", "persist_w"}
+TUNED_DETECTION = {"warmup_steps", "z_thresh", "persist_k", "node_alarm_count"}
 
 # Search bounds for the detection rule itself.
 Z_THRESH_MIN, Z_THRESH_MAX = 1.5, 10.0
-PERSIST_W_MIN, PERSIST_W_MAX = 1, 20
+PERSIST_K_MIN, PERSIST_K_MAX = 1, 20
+NODE_ALARM_COUNT_MIN, NODE_ALARM_COUNT_MAX = 1, 10
+
+# Flags that are represented as bare switches by the project CLI.
+STORE_TRUE_FLAGS = {
+    "save_weights",
+    "eval_train",
+    "save_pickles",
+    "test",
+    "use_trace_blame",
+}
 
 OBJECTIVES = ("f1", "det_fa")
 
@@ -113,6 +122,7 @@ def detection_bounds(
     window_size: int,
     min_normal_eval_steps: int,
     normalization: str,
+    min_service_count: int,
 ) -> dict:
     """Bounds for warmup_steps and the normalisation window, given a FIXED
     window_size, so that every trial keeps `min_normal_eval_steps` pre-fault
@@ -130,12 +140,34 @@ def detection_bounds(
             f"normalization={normalization!r} has no tunable calibration window; "
             f"supported: {sorted(TUNED_NORM_WINDOW)}"
         )
+    if min_service_count < NODE_ALARM_COUNT_MIN:
+        raise ValueError(
+            "Detection tuning requires at least one service in every sample; "
+            f"minimum found was {min_service_count}."
+        )
     return {
         "t_fault_min": t_fault_min,
         "window_size": window_size,
         "warmup_max": warmup_max,
         "norm_window_key": TUNED_NORM_WINDOW[normalization],
+        "node_alarm_count_max": min(NODE_ALARM_COUNT_MAX, min_service_count),
     }
+
+
+def minimum_service_count(dirs: list[Path]) -> int:
+    """Return the smallest number of service nodes in any cached sample."""
+    import h5py
+
+    minimum = None
+    for dataset_dir in dirs:
+        for seq_path in sorted(Path(dataset_dir).glob("*/*/sequence.h5")):
+            with h5py.File(seq_path, "r") as f:
+                node_info = json.loads(f.attrs["node_info"])
+            count = sum(bool(info[1]) for info in node_info.values())
+            minimum = count if minimum is None else min(minimum, count)
+    if minimum is None:
+        raise ValueError(f"No cached sequence.h5 found under {[str(d) for d in dirs]}")
+    return minimum
 
 
 def suggest_detection_hyperparams(trial: optuna.Trial, bounds: dict) -> dict:
@@ -143,13 +175,15 @@ def suggest_detection_hyperparams(trial: optuna.Trial, bounds: dict) -> dict:
     warmup_steps = trial.suggest_int(
         "warmup_steps", WARMUP_STEPS_MIN, bounds["warmup_max"]
     )
-    persist_w = trial.suggest_int("persist_w", PERSIST_W_MIN, PERSIST_W_MAX)
     hp = dict(
         warmup_steps=warmup_steps,
         z_thresh=trial.suggest_float("z_thresh", Z_THRESH_MIN, Z_THRESH_MAX),
-        persist_w=persist_w,
-        # k-of-w: k can never exceed the window it is counted over.
-        persist_k=trial.suggest_int("persist_k", 1, persist_w),
+        persist_k=trial.suggest_int("persist_k", PERSIST_K_MIN, PERSIST_K_MAX),
+        node_alarm_count=trial.suggest_int(
+            "node_alarm_count",
+            NODE_ALARM_COUNT_MIN,
+            bounds["node_alarm_count_max"],
+        ),
     )
     hp[bounds["norm_window_key"]] = trial.suggest_int(
         bounds["norm_window_key"],
@@ -228,7 +262,7 @@ def objective(trial: optuna.Trial, base_args: argparse.Namespace, bounds: dict) 
             use_metrics=args.use_metrics,
             from_cache=args.from_cache,
             input_freq=args.input_freq,
-            exclude_features=EXCLUDE_FEATURES,
+            exclude_features=args.exclude_features,
             normalization_window_size=args.normalization_window_size,
             normalization=args.normalization,
             baseline_window=args.baseline_window,
@@ -288,7 +322,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         parents=[config_parser],
         description="Optuna tuning of the splitrca detection behaviour "
-        "(calibration windows, z_thresh, persist_k/persist_w only).",
+        "(calibration windows, z_thresh, persist_k and node_alarm_count).",
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
@@ -441,6 +475,7 @@ if __name__ == "__main__":
         cli_args.window_size,
         cli_args.min_normal_eval_steps,
         cli_args.normalization,
+        minimum_service_count(data_dirs),
     )
     print(
         f"Detection search space: earliest injection at step {bounds['t_fault_min']}, "
@@ -449,7 +484,9 @@ if __name__ == "__main__":
         f"warmup_steps in [{WARMUP_STEPS_MIN}, {bounds['warmup_max']}], "
         f"{bounds['norm_window_key']} in [{NORM_WINDOW_MIN}, window_size + warmup_steps], "
         f"z_thresh in [{Z_THRESH_MIN}, {Z_THRESH_MAX}], "
-        f"persist_w in [{PERSIST_W_MIN}, {PERSIST_W_MAX}], persist_k in [1, persist_w]; "
+        f"persist_k in [{PERSIST_K_MIN}, {PERSIST_K_MAX}], "
+        f"node_alarm_count in [{NODE_ALARM_COUNT_MIN}, "
+        f"{bounds['node_alarm_count_max']}]; "
         f"training fixed at {cli_args.num_rounds} round(s) x {cli_args.local_epoch} "
         "local epoch(s) per trial"
     )
