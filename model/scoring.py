@@ -25,6 +25,7 @@ def zscore_hist(
     present: torch.Tensor,
     log: bool,
     std_floor: float,
+    standardize_scale: bool = True,
 ) -> torch.Tensor:
     """Standardize `err` [T, N] per node against its own first `warmup` steps.
 
@@ -42,7 +43,7 @@ def zscore_hist(
     ref = x[:warmup]
     mu = ref.mean(dim=0)
     sd = ref.std(dim=0).clamp_min(std_floor)
-    z = (x - mu) / sd
+    z = (x - mu) / sd if standardize_scale else x - mu
     z[:, ~present] = 0.0
     return z
 
@@ -55,6 +56,10 @@ def detect(
     present: torch.Tensor,
     service: torch.Tensor,
     node_alarm_count: int,
+    service_only: bool = True,
+    use_persistence: bool = True,
+    use_quorum: bool = True,
+    latch_broadcasts: bool = True,
 ):
     """Detect independently at services, then aggregate their alarm broadcasts.
 
@@ -80,7 +85,7 @@ def detect(
     T = z_log.shape[0]
     if not 0 <= warmup <= T:
         raise ValueError(f"warmup must be in [0, T={T}], got {warmup}")
-    monitored = present.bool() & service.bool()
+    monitored = present.bool() & service.bool() if service_only else present.bool()
     if monitored.any():
         stat = z_log[:, monitored].max(dim=1).values
     else:
@@ -93,9 +98,13 @@ def detect(
     lagged = torch.zeros_like(csum)
     if persist_k < T:
         lagged[persist_k:] = csum[:-persist_k]
-    node_alarm = (csum - lagged) >= persist_k
-    node_broadcast = torch.cummax(node_alarm.long(), dim=0).values.bool()
-    alarm = node_broadcast.sum(dim=1) >= node_alarm_count
+    node_alarm = (csum - lagged) >= (persist_k if use_persistence else 1)
+    node_broadcast = (
+        torch.cummax(node_alarm.long(), dim=0).values.bool()
+        if latch_broadcasts
+        else node_alarm
+    )
+    alarm = node_broadcast.sum(dim=1) >= (node_alarm_count if use_quorum else 1)
     return alarm, stat
 
 

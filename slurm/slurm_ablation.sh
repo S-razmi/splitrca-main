@@ -4,12 +4,14 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-50
+#SBATCH --array=0-59
 #SBATCH --output=slurm_logs/ablation.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%A_%a.err
 #SBATCH --time=0-6:00:00
 #SBATCH --gres=gpu:1
 #SBATCH --mem=64G
+
+set -eo pipefail
 
 echo "=== SLURM ablation job started on $(hostname) at $(date) ==="
 mkdir -p slurm_logs ablation_job_configs
@@ -22,65 +24,53 @@ conda activate ml
 
 echo "Using Python: $(which python)"
 
-if [[ -f main.py && -f ablation_experiments.py ]]; then
-    REPO_DIR="$PWD"
-elif [[ -d "$HOME/splitrca" ]]; then
-    REPO_DIR="$HOME/splitrca"
-else
-    REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [[ ! -f "$REPO_DIR/main.py" || ! -f "$REPO_DIR/scripts/ablation_experiments.py" ]]; then
+    echo "Repository files not found under $REPO_DIR" >&2
+    exit 1
 fi
 cd "$REPO_DIR"
+export PYTHONPATH="$REPO_DIR"
 mkdir -p slurm_logs ablation_job_configs
 
-source slurm_dataset_config.sh
-
 DATASETS=("RE2-OB" "RE2-SS" "RE2-TT")
-N_EXPERIMENTS=$(python ablation_experiments.py --print_count)
+N_EXPERIMENTS=$(python scripts/ablation_experiments.py --print_count)
 
 DATASET_IDX=$(( SLURM_ARRAY_TASK_ID / N_EXPERIMENTS ))
 EXP_IDX=$(( SLURM_ARRAY_TASK_ID % N_EXPERIMENTS ))
 
 DATASET="${DATASETS[$DATASET_IDX]}"
-WS="${WINDOW_SIZE[$DATASET]}"
-NWS="${NORM_WINDOW_SIZE[$DATASET]}"
-ADW="${AD_WINDOW[$DATASET]}"
-EDT="${ENTROPY_DROP_THRESH[$DATASET]}"
-MET="${MEAN_ELEV_THRESH[$DATASET]}"
-SET="${STD_ELEV_THRESH[$DATASET]}"
-RCA_LKB="${RCA_LOOKBACK[$DATASET]}"
 CONFIG_PATH="ablation_job_configs/ablation_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.json"
 
-python ablation_experiments.py --index "$EXP_IDX" --write_config "$CONFIG_PATH"
+python scripts/ablation_experiments.py --index "$EXP_IDX" --write_config "$CONFIG_PATH"
 EXP_NAME=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['experiment_name'])")
+SUBSYSTEM=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['subsystem'])")
 
 echo "=========================================="
 echo " Array task                 : $SLURM_ARRAY_TASK_ID"
 echo " Dataset                    : $DATASET"
 echo " Experiment index           : $EXP_IDX / $N_EXPERIMENTS"
 echo " Experiment name            : $EXP_NAME"
+echo " Subsystem                  : $SUBSYSTEM"
 echo " Config                     : $CONFIG_PATH"
-echo " window_size                : $WS"
-echo " normalization_window_size  : $NWS"
-echo " ad_window                  : $ADW"
-echo " entropy_drop_thresh        : $EDT"
-echo " mean_elev_thresh           : $MET"
-echo " std_elev_thresh            : $SET"
-echo " rca_lookback               : $RCA_LKB"
 echo "=========================================="
 
+mapfile -d '' -t OVERRIDE_ARGS < <(python -c '
+import json, sys
+p = json.load(open(sys.argv[1]))["overrides"]
+for key, value in p.items():
+    print("--" + key, end="\0")
+    print(str(value).lower() if isinstance(value, bool) else value, end="\0")
+' "$CONFIG_PATH")
+
 python main.py \
+    --config configs/default.yaml \
     --data_group "$DATASET" \
-    --ablation_config "$CONFIG_PATH" \
-    --outbase "outputs/ablation_study" \
-    --device gpu \
+    --experiment_name "$EXP_NAME" \
+    --outbase "outputs/ablation_study/$SUBSYSTEM" \
     --num_repeats 5 \
-    --num_rounds 7 \
-    --window_size "$WS" \
-    --normalization_window_size "$NWS" \
-    --ad_window "$ADW" \
-    --entropy_drop_thresh "$EDT" \
-    --mean_elev_thresh "$MET" \
-    --std_elev_thresh "$SET" \
-    --rca_lookback "$RCA_LKB"
+    --num_rounds 1 \
+    "${OVERRIDE_ARGS[@]}"
 
 echo "=== Job completed successfully at $(date) ==="

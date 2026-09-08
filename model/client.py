@@ -467,6 +467,12 @@ class RCAClient:
             rounds=int(self.args.tb_rounds),
             baseline_frac=float(self.args.tb_baseline_frac),
             agg_buckets=agg_buckets,
+            use_edge_latency=self.args.tb_use_edge_latency,
+            use_common_mode=self.args.tb_use_common_mode,
+            use_callee_corroboration=self.args.tb_use_callee_corroboration,
+            use_edge_cap=self.args.tb_use_edge_cap,
+            use_retention=self.args.tb_use_retention,
+            use_damping=self.args.tb_use_damping,
         )
 
     def _rank_nodes_trace_blame(self, z_raw, onset, present, sample, t_fault):
@@ -608,7 +614,12 @@ class RCAClient:
 
             # --- Per-run self-calibrated scores ---
             z_log = zscore_hist(
-                per_step_nll, warmup, present, log=True, std_floor=std_floor
+                per_step_nll,
+                warmup,
+                present,
+                log=self.args.ad_use_log_error,
+                std_floor=std_floor,
+                standardize_scale=self.args.ad_use_std_scale,
             )
             z_raw = zscore_hist(
                 per_step_nll, warmup, present, log=False, std_floor=std_floor
@@ -631,6 +642,10 @@ class RCAClient:
                 present.to(z_log.device),
                 service,
                 node_alarm_count,
+                service_only=self.args.ad_service_only,
+                use_persistence=self.args.ad_use_persistence,
+                use_quorum=self.args.ad_use_quorum,
+                latch_broadcasts=self.args.ad_latch_broadcasts,
             )
             first_alarm = first_true(alarm)
             post_alarm = first_true(alarm, onset_gt)

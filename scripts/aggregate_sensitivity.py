@@ -4,13 +4,13 @@ aggregate_sensitivity.py
 
 Reads completed sensitivity runs and produces two split tables:
 
-  Localization table  (metric: mean Avg@5 across datasets)
-    Rows: rca_lookback, ad_window, hidden
-    Cols: 0.5x, 1x, 2x, spread
+  Localization/model table  (metric: mean triggered Avg@5)
+    Rows: rca_window, rca_pre_trigger_sec, hidden
+    Cols: low, base, high, spread
 
   Detection table  (metric: mean detection delay across datasets)
-    Rows: normalization_window_size, theta_multiplier, signal_vote_window
-    Cols: 0.5x, 1x, 2x, spread
+    Rows: spread_floor_frac, z_thresh, persist_k, node_alarm_count
+    Cols: low, base, high, spread
 
 The rhetorical target is small spread: a large spread flags knife-edge tuning.
 
@@ -30,19 +30,21 @@ import pandas as pd
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
-LOCALIZATION_PARAMS = ["rca_lookback", "ad_window", "hidden"]
-DETECTION_PARAMS = ["normalization_window_size", "theta_multiplier", "signal_vote_window"]
+MODEL_PARAMS = [
+    "window_size", "normalization_window_size", "baseline_window", "warmup_steps",
+    "spread_floor_frac", "z_std_floor", "z_thresh", "persist_k",
+    "node_alarm_count", "rca_window", "rca_pre_trigger_sec",
+]
+TRACE_BLAME_PARAMS = [
+    "tb_bucket_sec", "tb_c_min", "tb_sigma_floor", "tb_kappa", "tb_gamma",
+    "tb_e_max", "tb_alpha", "tb_rounds", "tb_baseline_frac",
+    "tb_common_mode_q", "tb_min_edges_common_mode",
+]
+ALL_PARAMS = MODEL_PARAMS + TRACE_BLAME_PARAMS
 
-PARAM_LABELS = {
-    "rca_lookback": "l  (RCA lookback)",
-    "ad_window": "D  (probe history)",
-    "hidden": "d_h  (xLSTM capacity)",
-    "normalization_window_size": "W_b  (baseline window)",
-    "theta_multiplier": "θ  (deviation thresholds)",
-    "signal_vote_window": "W_V  (vote window)",
-}
+PARAM_LABELS = {param: param for param in ALL_PARAMS}
 
-SCALES = ["0.5x", "1x", "2x"]
+SCALES = ["low", "mid", "base", "high"]
 _SEP = "=" * 72
 _THIN = "-" * 72
 
@@ -135,8 +137,14 @@ def collect_rows(root: Path) -> list[dict]:
                 cfg = _read_sens_config(run_dir)
                 # Fall back to parsing the experiment name for metadata
                 exp_name = cfg.get("experiment_name", variant_dir.name)
-                param = cfg.get("param", "unknown")
-                scale_label = cfg.get("scale_label", "?")
+                param = cfg.get("param")
+                scale_label = cfg.get("scale_label")
+                if param is None or scale_label is None:
+                    matches = [p for p in ALL_PARAMS if f"_{p}_" in exp_name]
+                    if len(matches) != 1:
+                        raise ValueError(f"Cannot derive sensitivity parameter from {exp_name!r}")
+                    param = matches[0]
+                    scale_label = exp_name.rsplit("_", 1)[1]
                 row = {
                     "subsystem": cfg.get("subsystem", subsystem),
                     "dataset": cfg.get("dataset", dataset),
@@ -203,8 +211,8 @@ def _fmt_pivot(pivot: pd.DataFrame, title: str) -> list[str]:
 
 
 def print_report(df: pd.DataFrame) -> None:
-    loc_avg5 = _build_pivot(df, LOCALIZATION_PARAMS, "avg5")
-    det_delay = _build_pivot(df, DETECTION_PARAMS, "delay")
+    loc_avg5 = _build_pivot(df, ALL_PARAMS, "avg5")
+    det_delay = _build_pivot(df, ALL_PARAMS, "delay")
 
     lines = [_SEP, "  SENSITIVITY ANALYSIS — Summary", _SEP, ""]
     lines += _fmt_pivot(loc_avg5, "LOCALIZATION  — mean Avg@5  (higher is better)")
@@ -225,8 +233,8 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
     print(f"Raw results  : {raw_path}  ({len(df)} rows)")
 
     # Pivot tables
-    loc_avg5 = _build_pivot(df, LOCALIZATION_PARAMS, "avg5")
-    det_delay = _build_pivot(df, DETECTION_PARAMS, "delay")
+    loc_avg5 = _build_pivot(df, ALL_PARAMS, "avg5")
+    det_delay = _build_pivot(df, ALL_PARAMS, "delay")
 
     pivot_loc_path = out_dir / "sensitivity_localization_avg5.csv"
     pivot_det_path = out_dir / "sensitivity_detection_delay.csv"
@@ -245,7 +253,7 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
         f"  Runs found : {len(df)}",
         _SEP,
         "",
-        "Design: one-factor-at-a-time (OFAT) at 0.5×, 1×, 2× of the tuned",
+        "Design: one-factor-at-a-time (OFAT) at low, base, and high values",
         "operating point.  Small spread = the fixed config is not knife-edge tuned.",
         "",
     ]
@@ -262,8 +270,10 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
     # Per-dataset breakdown
     lines += ["", _SEP, "  PER-DATASET BREAKDOWN", _SEP]
     for subsystem, params, metric, metric_label in [
-        ("localization", LOCALIZATION_PARAMS, "avg5", "Avg@5"),
-        ("detection", DETECTION_PARAMS, "delay", "Avg Delay"),
+        ("model", MODEL_PARAMS, "avg5", "Avg@5"),
+        ("model", MODEL_PARAMS, "delay", "Avg Delay"),
+        ("trace_blame", TRACE_BLAME_PARAMS, "avg5", "Avg@5"),
+        ("trace_blame", TRACE_BLAME_PARAMS, "delay", "Avg Delay"),
     ]:
         sub = df[df["subsystem"] == subsystem]
         for dataset in sorted(sub["dataset"].unique()):

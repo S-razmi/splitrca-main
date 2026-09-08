@@ -62,6 +62,9 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
             normalization=args.normalization,
             baseline_window=args.baseline_window,
             spread_floor_frac=args.spread_floor_frac,
+            normalization_use_run_correction=args.normalization_use_run_correction,
+            normalization_use_train_global=args.normalization_use_train_global,
+            normalization_use_asinh=args.normalization_use_asinh,
         )
         if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -154,7 +157,6 @@ if __name__ == "__main__":
         "eval_train",
         "save_pickles",
         "test",
-        "use_trace_blame",
     }
 
     for key, value in config_defaults.items():
@@ -164,6 +166,8 @@ if __name__ == "__main__":
             parser.add_argument(f"--{key}", nargs="+", type=str)
         elif value is None:
             parser.add_argument(f"--{key}", type=str)
+        elif isinstance(value, bool):
+            parser.add_argument(f"--{key}", type=str2bool)
         else:
             parser.add_argument(f"--{key}", type=type(value))
 

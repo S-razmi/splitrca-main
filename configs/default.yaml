@@ -71,6 +71,9 @@ normalization: per_dataset_zscore
 # of the feature's pooled raw std over normal training data, and the final
 # values are asinh-compressed instead of clamped.
 spread_floor_frac: 0.05
+normalization_use_run_correction: true
+normalization_use_train_global: true
+normalization_use_asinh: true
 
 # ── Anomaly detection / RCA ──────────────────────────────────────────────
 # Per-run self-calibration: the first `warmup_steps` evaluable steps of every
@@ -89,6 +92,12 @@ z_std_floor: 0.001
 z_thresh: 3.93
 persist_k: 7
 node_alarm_count: 3
+ad_use_log_error: true
+ad_use_std_scale: true
+ad_service_only: true
+ad_use_persistence: true
+ad_use_quorum: true
+ad_latch_broadcasts: true
 # RCA: mean raw-error z-score over `rca_window` steps starting at the onset.
 # Oracle onset = ground-truth injection; triggered onset = first alarm minus
 # `rca_pre_trigger_sec` (converted to steps with input_freq).
@@ -123,6 +132,12 @@ tb_rounds: 4
 tb_baseline_frac: 0.5
 tb_common_mode_q: 0.5
 tb_min_edges_common_mode: 3
+tb_use_edge_latency: true
+tb_use_common_mode: true
+tb_use_callee_corroboration: true
+tb_use_edge_cap: true
+tb_use_retention: true
+tb_use_damping: true
 
 # ── Ablation ─────────────────────────────────────────────────────────────
 ablation_config: null

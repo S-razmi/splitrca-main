@@ -58,6 +58,9 @@ def prepare_datasets(
     normalization="window",
     baseline_window=150,
     spread_floor_frac=None,
+    normalization_use_run_correction=True,
+    normalization_use_train_global=True,
+    normalization_use_asinh=True,
 ):
     """
     Load, split, and normalise a single dataset directory.
@@ -127,6 +130,9 @@ def prepare_datasets(
             test_ds,
             spread_floor_frac=spread_floor_frac,
             baseline_window=baseline_window,
+            use_run_correction=normalization_use_run_correction,
+            use_train_global=normalization_use_train_global,
+            use_asinh=normalization_use_asinh,
         )
     elif normalization == "per_dataset_first_n_score":
         train_ds, val_ds, test_ds = normalize_dataset_first_n_zscore(

@@ -89,6 +89,12 @@ class TraceBlameConfig:
     baseline_frac: float = 0.5    # share of the PRE-FAULT buckets used for the baseline
     min_baseline_buckets: int = 3
     agg_buckets: int = 5          # R buckets aggregated from the onset
+    use_edge_latency: bool = True
+    use_common_mode: bool = True
+    use_callee_corroboration: bool = True
+    use_edge_cap: bool = True
+    use_retention: bool = True
+    use_damping: bool = True
 
     def __post_init__(self):
         # Validate settings as soon as the config is constructed.
@@ -218,6 +224,8 @@ class LocalNode:
     # ---- per-bucket local step -------------------------------------------
     def edge_anomaly(self, bucket: int) -> dict[str, float]:
         """e_ij(m) for every calibrated out-edge with enough calls in this bucket."""
+        if not self.cfg.use_edge_latency:
+            return {}
         out = {}
         for callee, series in self._edge.items():
             if callee not in self.mu or bucket not in series:
@@ -263,27 +271,38 @@ class LocalNode:
         """Phase 3: turn the raw edge anomalies into transfer weights."""
         # Example: positive edge anomalies [5, 6, 10] have median 6.
         # Subtracting it leaves [0, 0, 4] as evidence against individual callees.
-        shared = self._common_mode(self._raw_e)
+        shared = self._common_mode(self._raw_e) if self.cfg.use_common_mode else 0.0
         attributed = {}
         for callee, e in self._raw_e.items():
             # Remove shared slowness, discard negative results, and cap extremes.
-            d = min(max(e - shared, 0.0), self.cfg.e_max)
+            d = max(e - shared, 0.0)
+            if self.cfg.use_edge_cap:
+                d = min(d, self.cfg.e_max)
             if d <= 0.0:
                 continue
             z_j = max(callee_evidence.get(callee, 0.0), 0.0)
             # A healthy-looking callee (z_j=0) gets no blame. Any positive score
             # can allow transfer; it need not exceed the caller's score.
             # Existing behavior treats missing callee evidence as zero.
-            gate = z_j / (z_j + self.z_plus + self.cfg.gamma)
+            gate = (
+                z_j / (z_j + self.z_plus + self.cfg.gamma)
+                if self.cfg.use_callee_corroboration
+                else 1.0
+            )
             a = d * gate
             if a > 0.0:
                 attributed[callee] = a
         # Split one unit between "keep it here" (kappa) and candidate callees.
         # For kappa=3 and attributed values [2, 1], retain=3/6 and send 2/6, 1/6.
         # No attributed evidence means retain=1 and no outgoing transfers.
-        denom = self.cfg.kappa + sum(attributed.values())
-        self.weights = {c: v / denom for c, v in attributed.items()}
-        self.retain = self.cfg.kappa / denom
+        retention = self.cfg.kappa if self.cfg.use_retention else 0.0
+        denom = retention + sum(attributed.values())
+        if denom > 0.0:
+            self.weights = {c: v / denom for c, v in attributed.items()}
+            self.retain = retention / denom
+        else:
+            self.weights = {}
+            self.retain = 1.0
         self.attributed = attributed
 
     # ---- message passing --------------------------------------------------
@@ -296,7 +315,7 @@ class LocalNode:
         self._inbox += amount
 
     def commit(self) -> None:
-        a = self.cfg.alpha
+        a = self.cfg.alpha if self.cfg.use_damping else 1.0
         self.received = self._inbox
         # New points = a contribution from original own evidence
         #            + alpha * (points kept from last round + incoming points).

@@ -198,6 +198,9 @@ def normalize_dataset_per_dataset_zscore(
     spread_floor_frac,
     margin=50,
     baseline_window=150,
+    use_run_correction=True,
+    use_train_global=True,
+    use_asinh=True,
 ):
     """
     Normalize each item using a single global scale learned from the
@@ -328,8 +331,10 @@ def normalize_dataset_per_dataset_zscore(
             if normal_x.shape[0] == 0:
                 raise ValueError("No normal data available after applying the margin.")
 
-            baseline, spread = get_run_baseline(item)
-            normal_parts.append((normal_x - baseline) / spread)
+            if use_run_correction:
+                baseline, spread = get_run_baseline(item)
+                normal_x = (normal_x - baseline) / spread
+            normal_parts.append(normal_x)
 
         # Pool all baseline-and-spread-corrected normal observations
         # [total_normal_timesteps, N, F]
@@ -343,8 +348,9 @@ def normalize_dataset_per_dataset_zscore(
 
         return mean, std
 
-    # Calculate statistics ONLY from training data
-    mean, std = get_normal_statistics(train_ds, margin)
+    # Calculate shared statistics only when that normalization stage is active.
+    if use_train_global:
+        mean, std = get_normal_statistics(train_ds, margin)
 
     def normalize(ds):
         norm_ds = []
@@ -353,11 +359,15 @@ def normalize_dataset_per_dataset_zscore(
 
             x = item.x
 
-            baseline, spread = get_run_baseline(item)
-
-            normalized_x = ((x - baseline) / spread - mean) / (std + 1e-6)
+            normalized_x = x
+            if use_run_correction:
+                baseline, spread = get_run_baseline(item)
+                normalized_x = (normalized_x - baseline) / spread
+            if use_train_global:
+                normalized_x = (normalized_x - mean) / (std + 1e-6)
             # Smooth compression instead of a hard clamp (see docstring).
-            normalized_x = torch.asinh(normalized_x)
+            if use_asinh:
+                normalized_x = torch.asinh(normalized_x)
 
             item = item.clone()
 
