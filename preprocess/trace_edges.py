@@ -31,10 +31,21 @@ TRACE_COLS = [
 ]
 
 # mongo/mysql driver spans: "<verb> <db>.<collection>"
-DB_OP_RE = re.compile(r"^(find|update|insert|delete|count|aggregate|getMore|remove|save)\s")
+DB_OP_RE = re.compile(
+    r"^(find|update|insert|delete|count|aggregate|getMore|remove|save)\s"
+)
 DB_SUFFIXES = ("-mongo", "-mysql")
 
-EDGE_COLUMNS = ["bucket", "caller", "callee", "kind", "calls", "lat_mean", "lat_p95", "errors"]
+EDGE_COLUMNS = [
+    "bucket",
+    "caller",
+    "callee",
+    "kind",
+    "calls",
+    "lat_mean",
+    "lat_p95",
+    "errors",
+]
 
 
 def read_inject_time(case_dir: Path) -> int:
@@ -96,11 +107,15 @@ def build_run_edge_table(
     cross["lat"] = cross["parentSpanID"].map(span_duration)
     if cross["lat"].isna().any():
         missing = int(cross["lat"].isna().sum())
-        raise ValueError(f"{trace_csv}: {missing} cross-service spans have an unresolved parent span")
+        raise ValueError(
+            f"{trace_csv}: {missing} cross-service spans have an unresolved parent span"
+        )
     cross["callee"] = cross["serviceName"]
     cross["kind"] = "call"
     # the client span's start is the caller's view of when the call happened
-    cross["t"] = cross["parentSpanID"].map(df.set_index("spanID")["startTimeMillis"]) // 1000
+    cross["t"] = (
+        cross["parentSpanID"].map(df.set_index("spanID")["startTimeMillis"]) // 1000
+    )
 
     # ---- service -> datastore, timed on the service's own driver span ----------
     db = df[df["operationName"].str.match(DB_OP_RE, na=False)].copy()
@@ -129,10 +144,14 @@ def build_run_edge_table(
         lat_p95=("lat", lambda s: float(np.percentile(s, 95))),
         errors=("is_err", "sum"),
     ).reset_index()
-    return out[EDGE_COLUMNS].sort_values(["bucket", "caller", "callee"], ignore_index=True)
+    return out[EDGE_COLUMNS].sort_values(
+        ["bucket", "caller", "callee"], ignore_index=True
+    )
 
 
-def edge_table_path(cache_dir: Path, dataset: str, case: str, run: str, bucket_sec: int) -> Path:
+def edge_table_path(
+    cache_dir: Path, dataset: str, case: str, run: str, bucket_sec: int
+) -> Path:
     return cache_dir / dataset / f"{case}_{run}_b{bucket_sec}.csv"
 
 
@@ -144,7 +163,7 @@ def load_or_build_edge_table(
     run: str,
     bucket_sec: int,
     known_nodes: set[str],
-    rebuild: bool = False,
+    rebuild: bool = True,
 ) -> pd.DataFrame:
     """Cached wrapper around build_run_edge_table."""
     path = edge_table_path(cache_dir, dataset, case, run, bucket_sec)

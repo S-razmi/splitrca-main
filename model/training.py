@@ -11,7 +11,6 @@ from model.ablation import AblationConfig
 from utils.utils import freq_to_seconds
 
 
-
 def _estimate_communication_cost(clients, rounds: int, args) -> int:
     """Approximate FL bytes exchanged for model sync/aggregation."""
     if not getattr(args, "enable_fl", False):
@@ -74,9 +73,7 @@ def run_env(
     run_start = time.perf_counter()
     ablation_config = AblationConfig.from_args(args)
     if args.eval_mode not in ("full", "recon"):
-        raise ValueError(
-            f"eval_mode must be 'full' or 'recon', got {args.eval_mode!r}"
-        )
+        raise ValueError(f"eval_mode must be 'full' or 'recon', got {args.eval_mode!r}")
     # 'recon': per-round evaluation computes only the reconstruction loss
     # (inference without detection/RCA); the final best-weights evaluation
     # and the test evaluation still run the full pipeline once.
@@ -226,15 +223,15 @@ def run_env(
                 "val_ad_rec_score": [],
                 "val_avg_delay": [],
                 "val_macro_avg_5": [],
-        "val_trig_avg_5": [],
-        "val_det_rate": [],
-        "val_fa_rate": [],
+                "val_trig_avg_5": [],
+                "val_det_rate": [],
+                "val_fa_rate": [],
                 "train_ad_f1_score": [],
                 "train_ad_prec_score": [],
                 "train_ad_rec_score": [],
                 "train_avg_delay": [],
                 "train_macro_avg_5": [],
-        "train_trig_avg_5": [],
+                "train_trig_avg_5": [],
             }
 
             all_round_fingerprints = (
@@ -395,9 +392,13 @@ def run_env(
                 print(
                     f"Anomaly Detection Val  : Det Rate={w_val_det_rate:.3f} | Pre-fault FA Rate={w_val_fa_rate:.3f}"
                 )
-                print(f"RCA Val  : Avg@5={w_val_macro_avg_5:.4f} | Triggered Avg@5={w_val_trig_avg_5:.4f}")
+                print(
+                    f"RCA Val  : Avg@5={w_val_macro_avg_5:.4f} | Triggered Avg@5={w_val_trig_avg_5:.4f}"
+                )
                 if _eval_train_enabled:
-                    print(f"RCA Train: Avg@5={w_train_macro_avg_5:.4f} | Triggered Avg@5={w_train_trig_avg_5:.4f}")
+                    print(
+                        f"RCA Train: Avg@5={w_train_macro_avg_5:.4f} | Triggered Avg@5={w_train_trig_avg_5:.4f}"
+                    )
             print("-" * 75)
 
             # ----------------------------------------------------
@@ -741,8 +742,12 @@ def run_env(
     print(
         f"Anomaly Detection   : F1={w_test_ad_f1:.4f} (Prec={w_test_ad_prec:.4f}, Rec={w_test_ad_rec:.4f}) | Avg Delay={w_test_avg_delay:.1f} steps ({w_test_avg_delay * _freq_s:.0f}s)"
     )
-    print(f"Detection           : Det Rate={w_test_det_rate:.3f} | Pre-fault FA Rate={w_test_fa_rate:.3f}")
-    print(f"RCA Avg@5           : {w_test_macro_avg_5:.4f} | Triggered Avg@5={w_test_trig_avg_5:.4f}")
+    print(
+        f"Detection           : Det Rate={w_test_det_rate:.3f} | Pre-fault FA Rate={w_test_fa_rate:.3f}"
+    )
+    print(
+        f"RCA Avg@5           : {w_test_macro_avg_5:.4f} | Triggered Avg@5={w_test_trig_avg_5:.4f}"
+    )
     print("-" * 75)
 
     test_log_msg = (
