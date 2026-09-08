@@ -12,5 +12,11 @@
 #SBATCH --error=slurm_logs/sensitivity_vsc.%A_%a.err
 
 set -eo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec bash "$SCRIPT_DIR/slurm_sensitivity.sh"
+: "${HOME:?HOME must be set to the VSC user home directory}"
+REPO_DIR="$HOME/fedrca"
+TARGET="$REPO_DIR/slurm/slurm_sensitivity.sh"
+if [[ ! -f "$TARGET" ]]; then
+    echo "Sensitivity launcher not found at $TARGET" >&2
+    exit 1
+fi
+exec bash "$TARGET"

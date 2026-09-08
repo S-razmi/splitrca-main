@@ -7,7 +7,7 @@
 #SBATCH --array=0-59
 #SBATCH --output=slurm_logs/ablation.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%A_%a.err
-#SBATCH --time=0-6:00:00
+#SBATCH --time=0-72:00:00
 #SBATCH --gres=gpu:1
 #SBATCH --mem=64G
 
@@ -71,6 +71,7 @@ python main.py \
     --outbase "outputs/ablation_study/$SUBSYSTEM" \
     --num_repeats 5 \
     --num_rounds 1 \
+    --local_epoch 10 \
     "${OVERRIDE_ARGS[@]}"
 
 echo "=== Job completed successfully at $(date) ==="

@@ -8,11 +8,12 @@
 
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 sensitivity|ablation" >&2
+if [[ $# -ne 2 ]]; then
+    echo "Usage: $0 sensitivity|ablation REPOSITORY_DIRECTORY" >&2
     exit 2
 fi
 EXPERIMENT="$1"
+REPO_DIR="$2"
 if [[ "$EXPERIMENT" != "sensitivity" && "$EXPERIMENT" != "ablation" ]]; then
     echo "Unknown experiment type: $EXPERIMENT" >&2
     exit 2
@@ -21,10 +22,8 @@ fi
 source ~/miniconda3/etc/profile.d/conda.sh
 conda activate ml
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-if [[ ! -d "$REPO_DIR/outputs" ]]; then
-    echo "Output directory not found under $REPO_DIR" >&2
+if [[ ! -f "$REPO_DIR/main.py" || ! -d "$REPO_DIR/outputs" ]]; then
+    echo "Repository or output directory not found under $REPO_DIR" >&2
     exit 1
 fi
 cd "$REPO_DIR"

@@ -13,9 +13,11 @@ mkdir -p slurm_logs
 if [[ "$PLATFORM" == "ifigi" ]]; then
     ARRAY_SCRIPT="slurm/slurm_ablation.sh"
     AGG_RESOURCES=(--partition=IFIgpu --account=DPS)
+    REMOTE_REPO="$HOME/splitrca"
 elif [[ "$PLATFORM" == "vsc" ]]; then
     ARRAY_SCRIPT="slurm/slurm_ablation_vsc.sh"
     AGG_RESOURCES=(--partition=zen3_0512 --qos=zen3_0512)
+    REMOTE_REPO="$HOME/fedrca"
 else
     echo "Usage: $0 ifigi|vsc" >&2
     exit 2
@@ -25,6 +27,6 @@ ARRAY_JOB_ID=$(sbatch --parsable "$ARRAY_SCRIPT")
 AGG_JOB_ID=$(sbatch --parsable "${AGG_RESOURCES[@]}" \
     --job-name=splitrca_ablation_agg \
     --dependency=afterok:"$ARRAY_JOB_ID" \
-    slurm/slurm_experiment_aggregate.sh ablation)
+    slurm/slurm_experiment_aggregate.sh ablation "$REMOTE_REPO")
 echo "Ablation array: $ARRAY_JOB_ID"
 echo "Dependent report: $AGG_JOB_ID"

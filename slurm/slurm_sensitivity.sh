@@ -7,7 +7,7 @@
 #SBATCH --array=0-65
 #SBATCH --output=slurm_logs/sensitivity.%A_%a.out
 #SBATCH --error=slurm_logs/sensitivity.%A_%a.err
-#SBATCH --time=0-6:00:00
+#SBATCH --time=0-72:00:00
 #SBATCH --gres=gpu:1
 #SBATCH --mem=64G
 
@@ -71,7 +71,8 @@ python main.py \
     --experiment_name "$EXP_NAME" \
     --outbase "outputs/sensitivity_study/$SUBSYSTEM" \
     --num_repeats 3 \
-    --num_rounds 7 \
+    --num_rounds 1 \
+    --local_epoch 10 \
     "${OVERRIDE_ARGS[@]}"
 
 echo "=== Job completed successfully at $(date) ==="

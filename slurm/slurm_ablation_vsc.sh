@@ -12,5 +12,11 @@
 #SBATCH --error=slurm_logs/ablation_vsc.%A_%a.err
 
 set -eo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec bash "$SCRIPT_DIR/slurm_ablation.sh"
+: "${HOME:?HOME must be set to the VSC user home directory}"
+REPO_DIR="$HOME/fedrca"
+TARGET="$REPO_DIR/slurm/slurm_ablation.sh"
+if [[ ! -f "$TARGET" ]]; then
+    echo "Ablation launcher not found at $TARGET" >&2
+    exit 1
+fi
+exec bash "$TARGET"
