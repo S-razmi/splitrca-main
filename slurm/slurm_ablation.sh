@@ -34,7 +34,7 @@ cd "$REPO_DIR"
 export PYTHONPATH="$REPO_DIR"
 mkdir -p slurm_logs ablation_job_configs
 
-DATASETS=("RE2-OB" "RE2-SS" "RE2-TT")
+DATASETS=("RE2-TT")
 N_EXPERIMENTS=$(python scripts/ablation_experiments.py --print_count)
 
 DATASET_IDX=$(( SLURM_ARRAY_TASK_ID / N_EXPERIMENTS ))
