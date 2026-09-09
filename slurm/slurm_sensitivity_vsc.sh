@@ -12,8 +12,8 @@
 #SBATCH --error=slurm_logs/sensitivity_vsc.%A_%a.err
 
 set -eo pipefail
-: "${HOME:?HOME must be set to the VSC user home directory}"
-REPO_DIR="$HOME/fedrca"
+: "${SPLITRCA_REPO_DIR:?SPLITRCA_REPO_DIR must be exported by launch_sensitivity.sh}"
+REPO_DIR="$(cd "$SPLITRCA_REPO_DIR" && pwd)"
 TARGET="$REPO_DIR/slurm/slurm_sensitivity.sh"
 if [[ ! -f "$TARGET" ]]; then
     echo "Sensitivity launcher not found at $TARGET" >&2

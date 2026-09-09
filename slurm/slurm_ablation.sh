@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-59
+#SBATCH --array=0-19
 #SBATCH --output=slurm_logs/ablation.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -36,6 +36,15 @@ mkdir -p slurm_logs ablation_job_configs
 
 DATASETS=("RE2-TT")
 N_EXPERIMENTS=$(python scripts/ablation_experiments.py --print_count)
+if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid ablation experiment count: $N_EXPERIMENTS" >&2
+    exit 1
+fi
+TOTAL_TASKS=$(( ${#DATASETS[@]} * N_EXPERIMENTS ))
+if (( SLURM_ARRAY_TASK_ID < 0 || SLURM_ARRAY_TASK_ID >= TOTAL_TASKS )); then
+    echo "Array task $SLURM_ARRAY_TASK_ID is outside the valid range 0-$((TOTAL_TASKS - 1))" >&2
+    exit 1
+fi
 
 DATASET_IDX=$(( SLURM_ARRAY_TASK_ID / N_EXPERIMENTS ))
 EXP_IDX=$(( SLURM_ARRAY_TASK_ID % N_EXPERIMENTS ))

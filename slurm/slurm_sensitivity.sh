@@ -14,7 +14,6 @@
 set -eo pipefail
 
 echo "=== SLURM sensitivity job started on $(hostname) at $(date) ==="
-mkdir -p slurm_logs sensitivity_job_configs
 
 export PATH=/usr/local/cuda-12.1/bin:$PATH
 export LD_LIBRARY_PATH=/usr/local/cuda-12.1/lib64:$LD_LIBRARY_PATH
@@ -24,15 +23,26 @@ conda activate ml
 
 echo "Using Python: $(which python)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+: "${SPLITRCA_REPO_DIR:?SPLITRCA_REPO_DIR must be exported by launch_sensitivity.sh}"
+REPO_DIR="$(cd "$SPLITRCA_REPO_DIR" && pwd)"
 if [[ ! -f "$REPO_DIR/main.py" || ! -f "$REPO_DIR/scripts/sensitivity_experiments.py" ]]; then
     echo "Repository files not found under $REPO_DIR" >&2
     exit 1
 fi
 cd "$REPO_DIR"
 export PYTHONPATH="$REPO_DIR"
+echo "Using repository: $REPO_DIR"
 mkdir -p slurm_logs sensitivity_job_configs
+
+N_EXPERIMENTS=$(python scripts/sensitivity_experiments.py --print_count)
+if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid sensitivity experiment count: $N_EXPERIMENTS" >&2
+    exit 1
+fi
+if (( SLURM_ARRAY_TASK_ID < 0 || SLURM_ARRAY_TASK_ID >= N_EXPERIMENTS )); then
+    echo "Array task $SLURM_ARRAY_TASK_ID is outside the valid range 0-$((N_EXPERIMENTS - 1))" >&2
+    exit 1
+fi
 
 # ── Write per-job config ─────────────────────────────────────────────────────
 CONFIG_PATH="sensitivity_job_configs/sens_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.json"

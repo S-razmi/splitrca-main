@@ -10,6 +10,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 REPO_DIR="$PWD"
 mkdir -p slurm_logs
+PYTHON_BIN="$HOME/miniconda3/envs/ml/bin/python"
+if [[ ! -x "$PYTHON_BIN" ]]; then
+    echo "Python interpreter not found or not executable: $PYTHON_BIN" >&2
+    exit 1
+fi
+N_EXPERIMENTS=$("$PYTHON_BIN" scripts/ablation_experiments.py --print_count)
+if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid ablation experiment count: $N_EXPERIMENTS" >&2
+    exit 1
+fi
+DATASET_COUNT=1
+ARRAY_MAX=$((DATASET_COUNT * N_EXPERIMENTS - 1))
 
 if [[ "$PLATFORM" == "ifigi" ]]; then
     ARRAY_SCRIPT="slurm/slurm_ablation.sh"
@@ -24,6 +36,7 @@ fi
 
 ARRAY_JOB_ID=$(sbatch --parsable \
     --chdir="$REPO_DIR" \
+    --array="0-$ARRAY_MAX" \
     --export=ALL,SPLITRCA_REPO_DIR="$REPO_DIR" \
     "$ARRAY_SCRIPT")
 AGG_JOB_ID=$(sbatch --parsable "${AGG_RESOURCES[@]}" \
