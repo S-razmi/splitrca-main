@@ -14,6 +14,9 @@ is derived from spans recorded by `i`.
 """
 
 import re
+import os
+import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -69,6 +72,20 @@ def datastore_of(service: str, known_nodes: set[str]) -> str | None:
 def _load_spans(trace_csv: Path) -> pd.DataFrame:
     # engine="pyarrow": the default C parser segfaults on some RE2-TT trace files
     df = pd.read_csv(trace_csv, usecols=TRACE_COLS, engine="pyarrow")
+    text_columns = [
+        "traceID",
+        "spanID",
+        "serviceName",
+        "operationName",
+        "parentSpanID",
+    ]
+    for column in text_columns:
+        if df[column].map(lambda value: isinstance(value, bytes)).any():
+            df[column] = df[column].map(
+                lambda value: value.decode("utf-8", errors="strict")
+                if isinstance(value, bytes)
+                else value
+            )
     df = df.dropna(subset=["spanID", "serviceName"])
     if df["spanID"].duplicated().any():
         df = df.drop_duplicates(subset="spanID", keep="first")
@@ -99,11 +116,14 @@ def build_run_edge_table(
     n_children = cross.groupby("parentSpanID")["spanID"].transform("size")
     fanout = cross[n_children > 1]
     if len(fanout):
-        raise ValueError(
-            f"{trace_csv}: {len(fanout)} cross-service spans share a parent span, so the "
-            "parent's duration is not the latency of a single call; caller-side timing is "
-            "not well defined for them"
+        ambiguous_parent_ids = set(fanout["parentSpanID"])
+        warnings.warn(
+            f"{trace_csv}: dropping {len(fanout)} cross-service spans whose "
+            f"{len(ambiguous_parent_ids)} parent span(s) each contain multiple calls; "
+            "caller-side latency cannot be assigned to one callee",
+            RuntimeWarning,
         )
+        cross = cross[~cross["parentSpanID"].isin(ambiguous_parent_ids)].copy()
     cross["lat"] = cross["parentSpanID"].map(span_duration)
     if cross["lat"].isna().any():
         missing = int(cross["lat"].isna().sum())
@@ -167,12 +187,25 @@ def load_or_build_edge_table(
 ) -> pd.DataFrame:
     """Cached wrapper around build_run_edge_table."""
     path = edge_table_path(cache_dir, dataset, case, run, bucket_sec)
-    if path.exists() and not rebuild:
+    if not rebuild:
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Required trace-edge cache is missing: {path}. "
+                "Run scripts/precompute_trace_edges.py before launching experiments."
+            )
         return pd.read_csv(path)
     case_dir = datapath / dataset / case / run
     table = build_run_edge_table(
         case_dir / "traces.csv", read_inject_time(case_dir), bucket_sec, known_nodes
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    table.to_csv(path, index=False)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        table.to_csv(tmp_path, index=False)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
     return table

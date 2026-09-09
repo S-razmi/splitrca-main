@@ -496,6 +496,7 @@ class RCAClient:
             str(sample.run),
             cfg.bucket_sec,
             set(self.node_registry),
+            rebuild=False,
         )
         window_size = int(self.args.window_size)
         horizon = int(self.args.horizon)

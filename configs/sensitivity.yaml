@@ -43,6 +43,6 @@ parameters:
   tb_e_max: {subsystem: trace_blame, label: edge anomaly cap, values: {low: 5.0, base: 10.0, high: 20.0}}
   tb_alpha: {subsystem: trace_blame, label: propagation weight, values: {low: 0.5, base: 0.85, high: 0.95}}
   tb_rounds: {subsystem: trace_blame, label: propagation rounds, values: {low: 1, base: 4, high: 8}}
-  tb_baseline_frac: {subsystem: trace_blame, label: pre-fault edge baseline fraction, values: {low: 0.25, mid: 0.375, base: 0.5}}
+  tb_baseline_frac: {subsystem: trace_blame, label: pre-fault edge baseline fraction, values: {low: 0.34, mid: 0.42, base: 0.5}}
   tb_common_mode_q: {subsystem: trace_blame, label: common-mode quantile, values: {low: 0.25, base: 0.5, high: 0.75}}
   tb_min_edges_common_mode: {subsystem: trace_blame, label: minimum anomalous edges for common mode, values: {low: 2, base: 3, high: 4}}

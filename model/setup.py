@@ -104,9 +104,6 @@ def prepare_datasets(
             train_ds,
             val_ds,
             test_ds,
-            use_logs,
-            use_traces,
-            use_metrics,
             window_size=normalization_window_size,
         )
     elif normalization == "diff":

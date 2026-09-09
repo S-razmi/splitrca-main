@@ -33,10 +33,15 @@ else
     exit 2
 fi
 
+CACHE_JOB_ID=$(sbatch --parsable "${AGG_RESOURCES[@]}" \
+    --chdir="$REPO_DIR" \
+    --export=ALL,SPLITRCA_REPO_DIR="$REPO_DIR" \
+    slurm/slurm_trace_cache.sh)
 ARRAY_JOB_ID=$(sbatch --parsable \
     --chdir="$REPO_DIR" \
     --array="0-$ARRAY_MAX" \
     --export=ALL,SPLITRCA_REPO_DIR="$REPO_DIR" \
+    --dependency=afterok:"$CACHE_JOB_ID" \
     "$ARRAY_SCRIPT")
 AGG_JOB_ID=$(sbatch --parsable "${AGG_RESOURCES[@]}" \
     --chdir="$REPO_DIR" \
@@ -44,5 +49,6 @@ AGG_JOB_ID=$(sbatch --parsable "${AGG_RESOURCES[@]}" \
     --job-name=splitrca_sens_agg \
     --dependency=afterok:"$ARRAY_JOB_ID" \
     slurm/slurm_experiment_aggregate.sh sensitivity "$REPO_DIR")
+echo "Trace-cache preparation: $CACHE_JOB_ID"
 echo "Sensitivity array: $ARRAY_JOB_ID"
 echo "Dependent report: $AGG_JOB_ID"

@@ -82,6 +82,7 @@ python main.py \
     --num_rounds 1 \
     --local_epoch 10 \
     "${OVERRIDE_ARGS[@]}" \
+    --test \
     --no_save_pickles \
     --no_save_weights
 
