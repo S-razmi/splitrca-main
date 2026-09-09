@@ -7,7 +7,7 @@ evaluate() computes (model/scoring.py) for any set of scoring parameters.
 
 Usage:
     python scripts/rescore_node_loss_map.py <file.h5> [--config configs/default.yaml]
-        [--warmup_steps N] [--z_thresh X] [--persist_k K] [--persist_w W]
+        [--warmup_steps N] [--z_thresh X] [--persist_k K] [--node_alarm_count N]
         [--rca_window N] [--rca_pre_trigger_sec S] [--z_std_floor F]
         [--sweep]   # additionally sweep z_thresh and print a detection curve
 """
@@ -35,7 +35,7 @@ SCORING_KEYS = [
     "z_std_floor",
     "z_thresh",
     "persist_k",
-    "persist_w",
+    "node_alarm_count",
     "rca_window",
     "rca_pre_trigger_sec",
     "input_freq",
@@ -62,6 +62,7 @@ def load_samples(path):
                 "root_cause": str(g.attrs["root_cause"]),
                 "err": err,
                 "present": present,
+                "node_info": node_info,
                 "onset_gt": int(g.attrs["t_fault"]) - window,
                 "window": window,
                 "registry": registry,
@@ -76,7 +77,13 @@ def score_sample(s, p):
         )
     z_log = zscore_hist(s["err"], warmup, s["present"], log=True, std_floor=p["z_std_floor"])
     z_raw = zscore_hist(s["err"], warmup, s["present"], log=False, std_floor=p["z_std_floor"])
-    alarm, _ = detect(z_log, warmup, p["z_thresh"], p["persist_k"], p["persist_w"], s["present"])
+    service = torch.tensor(
+        [bool(s["node_info"][name][1]) if name in s["node_info"] else False for name in s["registry"]]
+    )
+    alarm, _ = detect(
+        z_log, warmup, p["z_thresh"], p["persist_k"], s["present"], service,
+        p["node_alarm_count"],
+    )
     first_alarm = first_true(alarm)
     post_alarm = first_true(alarm, s["onset_gt"])
     pre = alarm[warmup : s["onset_gt"]]
@@ -165,7 +172,7 @@ def main():
             v = cfg[k]
         if k == "input_freq":
             p[k] = v
-        elif k in ("warmup_steps", "persist_k", "persist_w", "rca_window"):
+        elif k in ("warmup_steps", "persist_k", "node_alarm_count", "rca_window"):
             p[k] = int(v)
         else:
             p[k] = float(v)
