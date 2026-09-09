@@ -15,8 +15,8 @@ enable_fl: false
 hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
-num_rounds:  1
-local_epoch: 1
+num_rounds:  5
+local_epoch: 10
 lr: 0.005
 batch_size: 1
 seed: 123
@@ -91,7 +91,7 @@ z_std_floor: 0.001
 # broadcast. Database and other non-service nodes do not perform detection.
 z_thresh: 3.93
 persist_k: 7
-node_alarm_count: 3
+node_alarm_count: 1
 ad_use_log_error: true
 ad_use_std_scale: true
 ad_service_only: true
@@ -157,7 +157,7 @@ eval_mode: full
 save_weights: false
 eval_train: true
 save_pickles: true
-test: true
+test: false
 load_weights: null
 
 # ── TCN ──────────────────────────────────────────────────────────────────
