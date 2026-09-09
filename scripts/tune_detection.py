@@ -2,18 +2,14 @@
 tune_detection.py – Tune the *anomaly-detection behaviour* of splitrca with
 Optuna (RandomSampler).
 
-Only the parameters that shape when an alarm is raised are searched:
+Only these two parameters are searched:
 
-    baseline_window   the normalisation calibration window (the key that is
-                      tuned follows --normalization: baseline_window for
-                      per_dataset_zscore, normalization_window_size for
-                      rolling)
-    warmup_steps      the per-run self-calibration window that gives each node
-                      its own error mean/std
     z_thresh          the z-score an alarm candidate has to exceed
     persist_k         consecutive above-threshold steps required for a service
                       to broadcast an alarm
-    node_alarm_count  distinct service alarms required to trigger RCA
+
+node_alarm_count is fixed at 1: any single service triggers the system alarm
+after its anomaly score stays above z_thresh for persist_k consecutive steps.
 
 Everything else — model family, hidden size, lr, window_size, split ratio,
 data group, ... — is FIXED and comes from the same YAML config main.py uses
@@ -25,18 +21,8 @@ training time, so it stays a config/CLI setting (--local_epoch, pinned to 5 in
 slurm/slurm_tune_detection.sh) and every trial trains equally long before it
 is evaluated.
 
-Why a full pipeline run per trial: baseline_window feeds preprocessing, so a
-trial that changes it changes the data the node models are trained on. Each
-trial therefore preprocesses, trains for --num_rounds rounds and evaluates,
-exactly like main.py.
-
-Windowing constraint, shared with RCAClient.evaluate() and tune_model.py:
-    window_size + warmup_steps + min_normal_eval_steps <= earliest injection
-so every trial leaves the same guaranteed stretch of normal steps for the
-detector to be scored on. window_size is fixed here, so the constraint only
-caps warmup_steps. The normalisation window is additionally capped at
-window_size + warmup_steps — no step the detector is scored on may lie inside
-a window the pipeline learned statistics from.
+All calibration, normalization, model, and RCA settings remain fixed at their
+config/CLI values, so every trial differs only in threshold and persistence.
 
 Objective (maximised):
     f1      the timestep-level AD F1 score
@@ -82,23 +68,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from model.setup import prepare_datasets, setup_devices  # noqa: E402
 from utils.utils import discover_dataset_dir  # noqa: E402
-from tune_model import (  # noqa: E402
-    NORM_WINDOW_MIN,
-    TUNED_NORM_WINDOW,
-    WARMUP_STEPS_MIN,
-    min_injection_step,
-)
-
 warnings.filterwarnings("ignore")
 
 # Detection parameters owned by Optuna — a CLI/config value for these is
 # reported as ignored when the search starts.
-TUNED_DETECTION = {"warmup_steps", "z_thresh", "persist_k", "node_alarm_count"}
+TUNED_DETECTION = {"z_thresh", "persist_k"}
+FIXED_NODE_ALARM_COUNT = 1
 
 # Search bounds for the detection rule itself.
 Z_THRESH_MIN, Z_THRESH_MAX = 1.5, 10.0
 PERSIST_K_MIN, PERSIST_K_MAX = 1, 20
-NODE_ALARM_COUNT_MIN, NODE_ALARM_COUNT_MAX = 1, 10
 
 # Flags that are represented as bare switches by the project CLI.
 STORE_TRUE_FLAGS = {
@@ -117,86 +96,21 @@ OBJECTIVES = ("f1", "det_fa")
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def detection_bounds(
-    t_fault_min: int,
-    window_size: int,
-    min_normal_eval_steps: int,
-    normalization: str,
-    min_service_count: int,
-) -> dict:
-    """Bounds for warmup_steps and the normalisation window, given a FIXED
-    window_size, so that every trial keeps `min_normal_eval_steps` pre-fault
-    steps to be evaluated on."""
-    warmup_max = t_fault_min - min_normal_eval_steps - window_size
-    if warmup_max < WARMUP_STEPS_MIN:
-        raise ValueError(
-            f"window_size={window_size} and min_normal_eval_steps="
-            f"{min_normal_eval_steps} leave no room for a warm-up: earliest "
-            f"injection at step {t_fault_min}, need at least {WARMUP_STEPS_MIN} "
-            "warm-up steps."
-        )
-    if normalization not in TUNED_NORM_WINDOW:
-        raise ValueError(
-            f"normalization={normalization!r} has no tunable calibration window; "
-            f"supported: {sorted(TUNED_NORM_WINDOW)}"
-        )
-    if min_service_count < NODE_ALARM_COUNT_MIN:
-        raise ValueError(
-            "Detection tuning requires at least one service in every sample; "
-            f"minimum found was {min_service_count}."
-        )
-    return {
-        "t_fault_min": t_fault_min,
-        "window_size": window_size,
-        "warmup_max": warmup_max,
-        "norm_window_key": TUNED_NORM_WINDOW[normalization],
-        "node_alarm_count_max": min(NODE_ALARM_COUNT_MAX, min_service_count),
-    }
-
-
-def minimum_service_count(dirs: list[Path]) -> int:
-    """Return the smallest number of service nodes in any cached sample."""
-    import h5py
-
-    minimum = None
-    for dataset_dir in dirs:
-        for seq_path in sorted(Path(dataset_dir).glob("*/*/sequence.h5")):
-            with h5py.File(seq_path, "r") as f:
-                node_info = json.loads(f.attrs["node_info"])
-            count = sum(bool(info[1]) for info in node_info.values())
-            minimum = count if minimum is None else min(minimum, count)
-    if minimum is None:
-        raise ValueError(f"No cached sequence.h5 found under {[str(d) for d in dirs]}")
-    return minimum
-
-
-def suggest_detection_hyperparams(trial: optuna.Trial, bounds: dict) -> dict:
-    """The calibration windows and the persistence rule."""
-    warmup_steps = trial.suggest_int(
-        "warmup_steps", WARMUP_STEPS_MIN, bounds["warmup_max"]
-    )
-    hp = dict(
-        warmup_steps=warmup_steps,
+def suggest_detection_hyperparams(trial: optuna.Trial) -> dict:
+    """Tune only the threshold and consecutive-step persistence."""
+    return dict(
         z_thresh=trial.suggest_float("z_thresh", Z_THRESH_MIN, Z_THRESH_MAX),
         persist_k=trial.suggest_int("persist_k", PERSIST_K_MIN, PERSIST_K_MAX),
-        node_alarm_count=trial.suggest_int(
-            "node_alarm_count",
-            NODE_ALARM_COUNT_MIN,
-            bounds["node_alarm_count_max"],
-        ),
     )
-    hp[bounds["norm_window_key"]] = trial.suggest_int(
-        bounds["norm_window_key"],
-        NORM_WINDOW_MIN,
-        bounds["window_size"] + warmup_steps,
-    )
-    return hp
 
 
 def build_args(detection_hp: dict, base_args: argparse.Namespace) -> SimpleNamespace:
     """Config + CLI settings with the trial's detection params applied on top."""
     merged = dict(vars(base_args))
     merged.update(detection_hp)
+    merged["node_alarm_count"] = FIXED_NODE_ALARM_COUNT
+    merged["ad_use_persistence"] = True
+    merged["ad_use_quorum"] = True
     merged["device"] = "cuda" if torch.cuda.is_available() else "cpu"
     merged["data_group_name"] = (
         "_".join(merged["data_group"])
@@ -231,8 +145,8 @@ def score(eval_res: dict, base_args: argparse.Namespace) -> float:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def objective(trial: optuna.Trial, base_args: argparse.Namespace, bounds: dict) -> float:
-    detection_hp = suggest_detection_hyperparams(trial, bounds)
+def objective(trial: optuna.Trial, base_args: argparse.Namespace) -> float:
+    detection_hp = suggest_detection_hyperparams(trial)
     args = build_args(detection_hp, base_args)
 
     random.seed(args.seed)
@@ -322,7 +236,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         parents=[config_parser],
         description="Optuna tuning of the splitrca detection behaviour "
-        "(calibration windows, z_thresh, persist_k and node_alarm_count).",
+        "(z_thresh and persist_k; node_alarm_count is fixed at 1).",
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
@@ -407,7 +321,7 @@ def parse_args() -> argparse.Namespace:
         with open(params_path) as f:
             model_params = json.load(f)
         for key, value in model_params.items():
-            if key in TUNED_DETECTION or key in TUNED_NORM_WINDOW.values():
+            if key in TUNED_DETECTION:
                 print(f"  [model_params_file] ignoring {key}={value} (tuned here)")
                 continue
             if not hasattr(args, key):
@@ -442,6 +356,9 @@ def parse_args() -> argparse.Namespace:
             "--storage and --resume are mutually exclusive: the study being "
             "resumed already determines its storage — pass it via --resume_path."
         )
+    args.node_alarm_count = FIXED_NODE_ALARM_COUNT
+    args.ad_use_persistence = True
+    args.ad_use_quorum = True
     return args
 
 
@@ -452,12 +369,7 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     cli_args = parse_args()
 
-    if cli_args.normalization not in TUNED_NORM_WINDOW:
-        raise ValueError(
-            f"normalization={cli_args.normalization!r} has no tunable calibration "
-            f"window; supported: {sorted(TUNED_NORM_WINDOW)}"
-        )
-    tuned = TUNED_DETECTION | {TUNED_NORM_WINDOW[cli_args.normalization]}
+    tuned = TUNED_DETECTION
     print(f"=== tune_detection ({cli_args.config}, CLI overrides applied) ===")
     for key, value in sorted(vars(cli_args).items()):
         tag = "  [tuned by Optuna — value below is ignored]" if key in tuned else ""
@@ -470,23 +382,10 @@ if __name__ == "__main__":
     )
     if not data_dirs:
         raise ValueError(f"No datasets found matching {cli_args.data_group}")
-    bounds = detection_bounds(
-        min_injection_step(data_dirs),
-        cli_args.window_size,
-        cli_args.min_normal_eval_steps,
-        cli_args.normalization,
-        minimum_service_count(data_dirs),
-    )
     print(
-        f"Detection search space: earliest injection at step {bounds['t_fault_min']}, "
-        f"window_size fixed at {bounds['window_size']}, "
-        f"min_normal_eval_steps={cli_args.min_normal_eval_steps} -> "
-        f"warmup_steps in [{WARMUP_STEPS_MIN}, {bounds['warmup_max']}], "
-        f"{bounds['norm_window_key']} in [{NORM_WINDOW_MIN}, window_size + warmup_steps], "
-        f"z_thresh in [{Z_THRESH_MIN}, {Z_THRESH_MAX}], "
+        f"Detection search space: z_thresh in [{Z_THRESH_MIN}, {Z_THRESH_MAX}], "
         f"persist_k in [{PERSIST_K_MIN}, {PERSIST_K_MAX}], "
-        f"node_alarm_count in [{NODE_ALARM_COUNT_MIN}, "
-        f"{bounds['node_alarm_count_max']}]; "
+        f"node_alarm_count fixed at {FIXED_NODE_ALARM_COUNT}; "
         f"training fixed at {cli_args.num_rounds} round(s) x {cli_args.local_epoch} "
         "local epoch(s) per trial"
     )
@@ -537,7 +436,7 @@ if __name__ == "__main__":
         )
 
     study.optimize(
-        lambda trial: objective(trial, cli_args, bounds),
+        lambda trial: objective(trial, cli_args),
         n_trials=cli_args.n_trials,
         n_jobs=cli_args.n_jobs,
         timeout=cli_args.timeout,
@@ -562,11 +461,7 @@ if __name__ == "__main__":
             f"Objective : maximize {cli_args.objective} "
             f"(delay_weight={cli_args.delay_weight})\n\n"
         )
-        f.write(
-            f"Windowing constraint: window_size({bounds['window_size']}) + "
-            f"warmup_steps + min_normal_eval_steps({cli_args.min_normal_eval_steps}) "
-            f"<= {bounds['t_fault_min']}\n"
-        )
+        f.write(f"node_alarm_count: {FIXED_NODE_ALARM_COUNT} (fixed)\n")
         f.write(
             f"Best trial: #{best_trial.number} | value={best_trial.value:.6f}\n"
         )
@@ -576,5 +471,7 @@ if __name__ == "__main__":
 
     json_path = os.path.join(opt_dir, "best_detection_params.json")
     with open(json_path, "w") as f:
-        json.dump(dict(best_trial.params), f, indent=2)
+        best_params = dict(best_trial.params)
+        best_params["node_alarm_count"] = FIXED_NODE_ALARM_COUNT
+        json.dump(best_params, f, indent=2)
     print(f"Best detection params (Trial #{best_trial.number}) saved to: {json_path}")
