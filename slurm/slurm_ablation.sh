@@ -14,7 +14,6 @@
 set -eo pipefail
 
 echo "=== SLURM ablation job started on $(hostname) at $(date) ==="
-mkdir -p slurm_logs ablation_job_configs
 
 export PATH=/usr/local/cuda-12.1/bin:$PATH
 export LD_LIBRARY_PATH=/usr/local/cuda-12.1/lib64:$LD_LIBRARY_PATH
@@ -24,14 +23,15 @@ conda activate ml
 
 echo "Using Python: $(which python)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+: "${SPLITRCA_REPO_DIR:?SPLITRCA_REPO_DIR must be exported by launch_ablation.sh}"
+REPO_DIR="$(cd "$SPLITRCA_REPO_DIR" && pwd)"
 if [[ ! -f "$REPO_DIR/main.py" || ! -f "$REPO_DIR/scripts/ablation_experiments.py" ]]; then
     echo "Repository files not found under $REPO_DIR" >&2
     exit 1
 fi
 cd "$REPO_DIR"
 export PYTHONPATH="$REPO_DIR"
+echo "Using repository: $REPO_DIR"
 mkdir -p slurm_logs ablation_job_configs
 
 DATASETS=("RE2-TT")
