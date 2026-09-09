@@ -73,6 +73,8 @@ python main.py \
     --num_repeats 3 \
     --num_rounds 1 \
     --local_epoch 10 \
-    "${OVERRIDE_ARGS[@]}"
+    "${OVERRIDE_ARGS[@]}" \
+    --no_save_pickles \
+    --no_save_weights
 
 echo "=== Job completed successfully at $(date) ==="

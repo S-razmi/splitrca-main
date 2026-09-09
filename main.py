@@ -162,6 +162,7 @@ if __name__ == "__main__":
     for key, value in config_defaults.items():
         if key in STORE_TRUE_FLAGS:
             parser.add_argument(f"--{key}", action="store_true", default=None)
+            parser.add_argument(f"--no_{key}", dest=key, action="store_false")
         elif isinstance(value, list):
             parser.add_argument(f"--{key}", nargs="+", type=str)
         elif value is None:

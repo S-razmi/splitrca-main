@@ -66,6 +66,7 @@ SUMMARY_METRICS = [
 
 # Display order for the final macro table
 DISPLAY_ORDER = [
+    "subsystem",
     "dataset",
     "variant",
     "test_macro_avg5",
@@ -208,12 +209,18 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     fault_rows: list[pd.DataFrame] = []
     macro_rows: list[dict] = []
 
-    datasets = sorted(d for d in root.iterdir() if d.is_dir())
+    datasets = sorted(
+        (subsystem_dir.name, dataset_dir)
+        for subsystem_dir in root.iterdir()
+        if subsystem_dir.is_dir() and subsystem_dir.name != "reports"
+        for dataset_dir in subsystem_dir.iterdir()
+        if dataset_dir.is_dir()
+    )
     if not datasets:
         print(f"[ERROR] No dataset directories found under {root}", file=sys.stderr)
         sys.exit(1)
 
-    for dataset_dir in datasets:
+    for subsystem, dataset_dir in datasets:
         dataset = dataset_dir.name
         variants = sorted(d for d in dataset_dir.iterdir() if d.is_dir())
 
@@ -232,6 +239,7 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
                 continue
 
             eval_df["dataset"] = dataset
+            eval_df["subsystem"] = subsystem
             eval_df["variant"] = variant
             eval_df["run_dir"] = run_dir.name
             fault_rows.append(eval_df)
@@ -241,6 +249,7 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
 
             # ── Build macro row ───────────────────────────────────────────
             row: dict = {
+                "subsystem": subsystem,
                 "dataset": dataset,
                 "variant": variant,
                 "run_dir": run_dir.name,
@@ -275,7 +284,7 @@ def aggregate(root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     per_fault_df = pd.concat(fault_rows, ignore_index=True)
 
     # Reorder columns: metadata first, then metrics
-    meta_cols = ["dataset", "variant", "run_dir", "fault_type"]
+    meta_cols = ["subsystem", "dataset", "variant", "run_dir", "fault_type"]
     other_cols = [c for c in per_fault_df.columns if c not in meta_cols]
     per_fault_df = per_fault_df[meta_cols + other_cols]
 
