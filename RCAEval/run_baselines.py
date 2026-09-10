@@ -42,14 +42,14 @@ _OB_SERVICE_BASE = {n.rsplit("-", 1)[0] for n in OB_BUSINESS_SERVICES}
 
 
 # ── Replicate the train/val/test split from the main training pipeline ─────────
-# Mirrors get_fault_type_splits() in utils/misc.py (without the torch dependency).
+# Mirrors sample_split() in preprocess/misc.py (without the torch dependency).
 # fault_id = basename two levels above the data file (e.g. "ts-auth-service_cpu").
-# All cases under the same fault_id are assigned to the same split bucket,
+# Repeated runs within every fault_id are distributed across train/val/test,
 # matching the behaviour of the main project.
 
 SPLIT_SEED = 123
-SPLIT_TRAIN_RATIO = 0.2
-SPLIT_MIN_TRAIN = 2
+SPLIT_TRAIN_RATIO = 0.4
+SPLIT_MIN_TRAIN = 5
 
 
 _PROJECT_ROOT = dirname(dirname(abspath(__file__)))
@@ -72,10 +72,6 @@ DATASET_MAP = {
 }
 
 
-def _fault_type(fault_id: str) -> str:
-    return fault_id.rsplit("_", 1)[-1]
-
-
 def _split_data_paths(
     data_paths,
     seed=SPLIT_SEED,
@@ -83,7 +79,7 @@ def _split_data_paths(
     min_train_size=SPLIT_MIN_TRAIN,
 ):
     """Return (train_paths, val_paths, test_paths) using the same algorithm as
-    get_fault_type_splits() in utils/misc.py."""
+    sample_split() in preprocess/misc.py."""
     rng = random.Random(seed)
 
     exp_to_paths = defaultdict(list)
@@ -91,54 +87,35 @@ def _split_data_paths(
         fid = basename(dirname(dirname(p)))
         exp_to_paths[fid].append(p)
 
-    all_experiments = list(exp_to_paths.keys())
-    total_exps = len(all_experiments)
-    val_ratio = (1 - train_ratio) / 2
-    target_train = round(total_exps * train_ratio)
-    target_val = round(total_exps * val_ratio)
-    target_test = total_exps - target_train - target_val
+    train_paths, val_paths, test_paths = [], [], []
 
-    remaining = defaultdict(list)
-    for exp in all_experiments:
-        remaining[_fault_type(exp)].append(exp)
+    for paths in exp_to_paths.values():
+        shuffled = paths[:]
+        rng.shuffle(shuffled)
+        n = len(shuffled)
 
-    train_exps, val_exps, test_exps = [], [], []
+        if n >= 3:
+            n_train = max(1, min(round(n * train_ratio), n - 2))
+            n_remaining = n - n_train
+            n_test = n_remaining // 2
+            n_val = n_remaining - n_test
 
-    for _ in range(min_train_size):
-        priority = [ft for ft, exps in remaining.items() if len(exps) > 2]
-        pool = priority if priority else [ft for ft, exps in remaining.items() if exps]
-        if not pool:
-            break
-        ft = rng.choice(pool)
-        exp = rng.choice(remaining[ft])
-        train_exps.append(exp)
-        remaining[ft].remove(exp)
+            train_paths.extend(shuffled[:n_train])
+            test_paths.extend(shuffled[n_train : n_train + n_test])
+            val_paths.extend(shuffled[n_train + n_test :])
+        elif n == 2:
+            train_paths.append(shuffled[0])
+            test_paths.append(shuffled[1])
+        elif n == 1:
+            train_paths.append(shuffled[0])
 
-    for ft, exps in remaining.items():
-        rng.shuffle(exps)
-        if len(exps) >= 2:
-            test_exps.append(exps.pop())
-            val_exps.append(exps.pop())
-        elif len(exps) == 1:
-            test_exps.append(exps.pop())
-
-    leftovers = [exp for exps in remaining.values() for exp in exps]
-    rng.shuffle(leftovers)
-    for exp in leftovers:
-        defns = [
-            ("train", target_train - len(train_exps)),
-            ("val", target_val - len(val_exps)),
-            ("test", target_test - len(test_exps)),
-        ]
-        defns.sort(key=lambda x: x[1], reverse=True)
-        {"train": train_exps, "val": val_exps, "test": test_exps}[defns[0][0]].append(
-            exp
+    if len(train_paths) < min_train_size:
+        print(
+            f"[WARNING] _split_data_paths: train set has only "
+            f"{len(train_paths)} samples, below min_train_size={min_train_size}"
         )
 
-    def _collect(exps):
-        return [p for exp in exps for p in exp_to_paths[exp]]
-
-    return _collect(train_exps), _collect(val_exps), _collect(test_exps)
+    return train_paths, val_paths, test_paths
 
 
 from rca_eval.io.time_series import drop_constant, drop_time, preprocess
