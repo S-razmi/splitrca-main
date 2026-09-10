@@ -1,13 +1,13 @@
 #!/bin/bash -l
-#SBATCH --job-name=baseline_agg
-#SBATCH --partition=zen3_0512
-#SBATCH --qos=zen3_0512
-#SBATCH --time=02:00:00
+#SBATCH --partition=IFIall
+#SBATCH --job-name=rca_baselines
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
-#SBATCH --mem=32G
-#SBATCH --output=slurm_logs/baselines/%x_%j.out
-#SBATCH --error=slurm_logs/baselines/%x_%j.err
+#SBATCH --account=DPS
+#SBATCH --output=slurm_logs/baselines.%A_%a.out
+#SBATCH --error=slurm_logs/baselines.%A_%a.err
+#SBATCH --time=0-72:00:00
+#SBATCH --mem=64G
 
 set -euo pipefail
 
