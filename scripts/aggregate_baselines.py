@@ -279,7 +279,10 @@ def aggregate_method(
 
 
 def write_master_report(
-    summary_rows: list[dict], out_dir: Path, method_dir_map: dict[str, Path]
+    summary_rows: list[dict],
+    out_dir: Path,
+    method_dir_map: dict[str, Path],
+    only_dataset: str | None,
 ) -> None:
     if not summary_rows:
         print("No results to aggregate into master report.", flush=True)
@@ -307,6 +310,8 @@ def write_master_report(
                 continue
             for ds_dir in sorted(m_dir.iterdir()):
                 if not ds_dir.is_dir():
+                    continue
+                if only_dataset is not None and ds_dir.name != only_dataset:
                     continue
                 ds_df, _ = _load_results(ds_dir)
                 if ds_df.empty:
@@ -379,6 +384,8 @@ def write_master_report(
                 dataset_dfs: dict[str, pd.DataFrame] = {}
                 for ds_dir in sorted(method_dir.iterdir()):
                     if not ds_dir.is_dir():
+                        continue
+                    if only_dataset is not None and ds_dir.name != only_dataset:
                         continue
                     ds_df, _ = _load_results(ds_dir)
                     if not ds_df.empty:
@@ -468,7 +475,7 @@ def main():
             summary_rows.append(row)
             method_dir_map[method] = method_dir
 
-    write_master_report(summary_rows, base_dir, method_dir_map)
+    write_master_report(summary_rows, base_dir, method_dir_map, args.dataset)
 
 
 if __name__ == "__main__":
