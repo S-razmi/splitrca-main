@@ -1,15 +1,14 @@
 #!/bin/bash -l
-#SBATCH --job-name=baseline
-#SBATCH --partition=zen3_0512
-#SBATCH --array=0-274          # 11 methods × 1 dataset × 5 seeds × 5 chunks = 275 tasks
-#SBATCH --qos=zen3_0512
-#SBATCH --time=72:00:00
+#SBATCH --partition=IFIall
+#SBATCH --job-name=rca_baselines
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
-#SBATCH --mem=512G
-#SBATCH --output=slurm_logs/baselines/%x_%A_%a.out
-#SBATCH --error=slurm_logs/baselines/%x_%A_%a.err
-
+#SBATCH --account=DPS
+#SBATCH --array=0-274          # 28 methods × 1 dataset = 28 tasks (0-indexed)
+#SBATCH --output=slurm_logs/baselines.%A_%a.out
+#SBATCH --error=slurm_logs/baselines.%A_%a.err
+#SBATCH --time=0-72:00:00
+#SBATCH --mem=64G
 set -euo pipefail
 
 echo "=== SLURM baselines_repeats started on $(hostname) at $(date) ==="
