@@ -9,14 +9,32 @@ import yaml
 def load_experiments(path: str) -> list[dict]:
     with open(path) as f:
         spec = yaml.safe_load(f)
-    missing = {"dataset", "base", "parameters"} - set(spec)
+    missing = {"main_config", "dataset", "base", "parameters"} - set(spec)
     if missing:
         raise ValueError(f"{path}: missing required keys: {sorted(missing)}")
+    with open(spec["main_config"]) as f:
+        api_keys = set(yaml.safe_load(f))
+    unknown_base = set(spec["base"]) - api_keys
+    if unknown_base:
+        raise ValueError(f"{path}: unknown base keys: {sorted(unknown_base)}")
     experiments = []
     for param, definition in spec["parameters"].items():
+        if param not in api_keys:
+            raise ValueError(f"{path}: unknown sensitivity parameter: {param}")
+        missing_definition = {"subsystem", "label", "values"} - set(definition)
+        if missing_definition:
+            raise ValueError(
+                f"{path}: {param} missing keys: {sorted(missing_definition)}"
+            )
+        fixed = definition.get("fixed", {})
+        unknown_fixed = set(fixed) - api_keys
+        if unknown_fixed:
+            raise ValueError(
+                f"{path}: {param} has unknown fixed keys: {sorted(unknown_fixed)}"
+            )
         for label, value in definition["values"].items():
             overrides = dict(spec["base"])
-            overrides.update(definition.get("fixed", {}))
+            overrides.update(fixed)
             overrides[param] = value
             experiments.append({
                 "experiment_name": f"sens_{definition['subsystem']}_{param}_{label}",

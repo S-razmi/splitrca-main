@@ -447,32 +447,13 @@ class RCAClient:
     # Full evaluation: inference + detection + RCA + reporting
     # ------------------------------------------------------------------
     def _trace_blame_config(self):
-        """TraceBlameConfig from args; agg_buckets follows rca_window so the RCA
-        scoring window is the same one the baseline ranker uses."""
-        from model.trace_blame import TraceBlameConfig
+        """Configuration for exact-window, one-pass trace propagation."""
+        from model.simple_trace_blame import SimpleTraceBlameConfig
 
-        bucket_sec = int(self.args.tb_bucket_sec)
-        rca_window = int(self.args.rca_window)
-        agg_buckets = max(1, round(rca_window / bucket_sec))
-        return TraceBlameConfig(
-            bucket_sec=bucket_sec,
-            c_min=int(self.args.tb_c_min),
-            sigma_floor=float(self.args.tb_sigma_floor),
-            kappa=float(self.args.tb_kappa),
-            gamma=float(self.args.tb_gamma),
-            e_max=float(self.args.tb_e_max),
-            common_mode_q=float(self.args.tb_common_mode_q),
-            min_edges_common_mode=int(self.args.tb_min_edges_common_mode),
-            alpha=float(self.args.tb_alpha),
-            rounds=int(self.args.tb_rounds),
-            baseline_frac=float(self.args.tb_baseline_frac),
-            agg_buckets=agg_buckets,
-            use_edge_latency=self.args.tb_use_edge_latency,
-            use_common_mode=self.args.tb_use_common_mode,
-            use_callee_corroboration=self.args.tb_use_callee_corroboration,
-            use_edge_cap=self.args.tb_use_edge_cap,
-            use_retention=self.args.tb_use_retention,
-            use_damping=self.args.tb_use_damping,
+        return SimpleTraceBlameConfig(
+            window_steps=int(self.args.rca_window),
+            propagation_share=float(self.args.tb_propagation_share),
+            common_mode_min_edges=int(self.args.tb_min_edges_common_mode),
         )
 
     def _rank_nodes_trace_blame(self, z_raw, onset, present, sample, t_fault):
@@ -483,33 +464,34 @@ class RCAClient:
         """
         from pathlib import Path
 
-        from model.trace_blame import rank_by_trace_blame
-        from preprocess.trace_edges import load_or_build_edge_table
+        from model.simple_trace_blame import rank_by_simple_trace_blame
+        from preprocess.trace_edges import load_or_build_window_edge_summary
 
         cfg = self._trace_blame_config()
         case = f"{sample.root_cause}_{sample.fault_type}"
-        edges = load_or_build_edge_table(
+        window_size = int(self.args.window_size)
+        horizon = int(self.args.horizon)
+        step_offset = window_size + horizon - 1
+        onset_step = int(onset) + step_offset
+        window_sec = int(self.args.rca_window) * freq_to_seconds(self.args.input_freq)
+        edges = load_or_build_window_edge_summary(
             Path(self.args.datapath),
             Path(self.args.trace_edge_cache),
             self.name,
             case,
             str(sample.run),
-            cfg.bucket_sec,
-            set(self.node_registry),
-            rebuild=False,
+            onset_offset_sec=onset_step - int(t_fault),
+            window_sec=window_sec,
+            known_nodes=set(self.node_registry),
+            build_if_missing=True,
         )
-        window_size = int(self.args.window_size)
-        horizon = int(self.args.horizon)
-        step_offset = window_size + horizon - 1
-        out = rank_by_trace_blame(
+        out = rank_by_simple_trace_blame(
             node_names=list(self.node_registry),
             z=z_raw.detach().cpu().numpy(),
             present=present.detach().cpu().numpy(),
-            edge_table=edges,
-            step_offset=step_offset,
-            t_fault=int(t_fault),
-            onset_step=int(onset) + step_offset,
-            warmup_steps=int(self.args.warmup_steps),
+            edge_stats=edges,
+            onset_index=int(onset),
+            rule=self.args.tb_rule,
             cfg=cfg,
         )
         idx_of = {n: i for i, n in enumerate(self.node_registry)}
@@ -517,6 +499,30 @@ class RCAClient:
         probs = torch.tensor(out["probabilities"], dtype=torch.float32)
         scores = torch.tensor(
             [out["scores"][n] for n in self.node_registry], dtype=torch.float32
+        )
+        return order, probs, scores
+
+    def _rank_nodes_simple_pagerank(self, z_raw, onset, present):
+        """Rank with static-topology personalized PageRank for ablation."""
+        from model.simple_pagerank import SimplePageRankConfig, rank_by_simple_pagerank
+
+        cfg = SimplePageRankConfig(alpha=float(self.args.pagerank_alpha))
+        out = rank_by_simple_pagerank(
+            node_names=list(self.node_registry),
+            z=z_raw.detach().cpu().numpy(),
+            present=present.detach().cpu().numpy(),
+            onset_index=int(onset),
+            window_steps=int(self.args.rca_window),
+            dataset=self.name,
+            cfg=cfg,
+        )
+        idx_of = {name: i for i, name in enumerate(self.node_registry)}
+        order = torch.tensor(
+            [idx_of[name] for name in out["ranked_nodes"]], dtype=torch.long
+        )
+        probs = torch.tensor(out["probabilities"], dtype=torch.float32)
+        scores = torch.tensor(
+            [out["scores"][name] for name in self.node_registry], dtype=torch.float32
         )
         return order, probs, scores
 
@@ -551,6 +557,12 @@ class RCAClient:
         node_alarm_count = int(self.args.node_alarm_count)
         std_floor = float(self.args.z_std_floor)
         rca_window = int(self.args.rca_window)
+        use_blame = bool(self.args.use_trace_blame)
+        use_pagerank = bool(self.args.use_pagerank)
+        if use_blame and use_pagerank:
+            raise ValueError(
+                "use_trace_blame and use_pagerank cannot both be enabled"
+            )
         freq_s = freq_to_seconds(self.args.input_freq)
         pre_trigger_steps = int(
             math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s)
@@ -658,10 +670,13 @@ class RCAClient:
 
             # --- RCA (oracle onset) ---
             root_cause = sample.root_cause
-            use_blame = self.args.use_trace_blame
             if use_blame:
                 order, probs, scores = self._rank_nodes_trace_blame(
                     z_raw, onset_gt, present, sample, t_fault
+                )
+            elif use_pagerank:
+                order, probs, scores = self._rank_nodes_simple_pagerank(
+                    z_raw, onset_gt, present
                 )
             else:
                 order, probs, scores = rank_nodes(z_raw, onset_gt, rca_window, present)
@@ -679,6 +694,10 @@ class RCAClient:
                 if use_blame:
                     t_order, _, _ = self._rank_nodes_trace_blame(
                         z_raw, trig_onset, present, sample, t_fault
+                    )
+                elif use_pagerank:
+                    t_order, _, _ = self._rank_nodes_simple_pagerank(
+                        z_raw, trig_onset, present
                     )
                 else:
                     t_order, _, _ = rank_nodes(z_raw, trig_onset, rca_window, present)

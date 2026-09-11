@@ -2,13 +2,10 @@
 main_config: configs/default.yaml
 base:
   use_trace_blame: true
-  tb_use_edge_latency: true
-  tb_use_common_mode: true
-  tb_use_callee_corroboration: true
-  tb_use_edge_cap: true
-  tb_use_retention: true
-  tb_use_damping: true
-  tb_rounds: 4
+  tb_rule: mean_p95_worst_callee
+  tb_propagation_share: 0.5
+  use_pagerank: false
+  pagerank_alpha: 0.85
   ad_use_log_error: true
   ad_use_std_scale: true
   ad_service_only: true
@@ -21,11 +18,6 @@ base:
 experiments:
   - {name: full_pipeline, subsystem: baseline}
   - {name: tb_node_scores_only, subsystem: trace_blame, overrides: {use_trace_blame: false}}
-  - {name: tb_no_edge_latency, subsystem: trace_blame, overrides: {tb_use_edge_latency: false}}
-  - {name: tb_no_common_mode, subsystem: trace_blame, overrides: {tb_use_common_mode: false}}
-  - {name: tb_no_callee_corroboration, subsystem: trace_blame, overrides: {tb_use_callee_corroboration: false}}
-  - {name: tb_no_edge_cap, subsystem: trace_blame, overrides: {tb_use_edge_cap: false}}
-  - {name: tb_no_retention, subsystem: trace_blame, overrides: {tb_use_retention: false}}
-  - {name: tb_no_damping, subsystem: trace_blame, overrides: {tb_use_damping: false}}
-  - {name: tb_no_propagation, subsystem: trace_blame, overrides: {tb_rounds: 0}}
-  - {name: tb_one_round, subsystem: trace_blame, overrides: {tb_rounds: 1}}
+  - {name: tb_post_median, subsystem: trace_blame, overrides: {tb_rule: median_p95_worst_callee}}
+  - {name: tb_no_worst_callee_reduction, subsystem: trace_blame, overrides: {tb_rule: mean_p95_all_callees}}
+  - {name: simple_pagerank, subsystem: trace_blame, overrides: {use_trace_blame: false, use_pagerank: true}}

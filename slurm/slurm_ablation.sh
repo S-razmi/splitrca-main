@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-19
+#SBATCH --array=0-4
 #SBATCH --output=slurm_logs/ablation.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -77,7 +77,7 @@ python main.py \
     --config configs/default.yaml \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
-    --outbase "outputs/ablation_study/$SUBSYSTEM" \
+    --outbase "outputs/ablation_study_mean_p95/$SUBSYSTEM" \
     --num_repeats 5 \
     --num_rounds 1 \
     --local_epoch 10 \

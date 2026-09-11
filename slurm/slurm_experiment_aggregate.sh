@@ -32,11 +32,11 @@ export PYTHONPATH="$REPO_DIR"
 echo "=== Aggregating $EXPERIMENT results on $(hostname) at $(date) ==="
 if [[ "$EXPERIMENT" == "sensitivity" ]]; then
     python scripts/aggregate_sensitivity.py \
-        --root outputs/sensitivity_study \
-        --out outputs/sensitivity_study/reports
+        --root outputs/sensitivity_study_mean_p95 \
+        --out outputs/sensitivity_study_mean_p95/reports
 else
     python scripts/aggregate_ablation.py \
-        --root outputs/ablation_study \
-        --out outputs/ablation_study/reports
+        --root outputs/ablation_study_mean_p95 \
+        --out outputs/ablation_study_mean_p95/reports
 fi
 echo "=== Aggregation completed at $(date) ==="

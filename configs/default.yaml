@@ -106,15 +106,23 @@ rca_pre_trigger_sec: 60
 ad_window: 10
 rca_lookback: 0
 
-# ── Trace-blame RCA (model/trace_blame.py) ───────────────────────────────
-# Distributed ranking: each node scores only the calls it made itself, then
-# blame is propagated caller -> callee. Needs raw traces under
-# <datapath>/<dataset>/<root_cause>_<fault_type>/<run>/traces.csv; the derived
-# edge tables are cached under `trace_edge_cache` after the first run.
+# ── Trace-blame RCA (model/simple_trace_blame.py) ────────────────────────
+# Exact-window ranking: compare individual calls before/after the RCA onset,
+# then make one additive propagation pass. The selected rule sends 50% of a
+# caller's own anomaly evidence only to its most degraded callee among edges
+# whose post-onset mean latency exceeds the pre-onset latency P95. Received
+# evidence is never forwarded, so there are no statistical tests, minimum-call
+# threshold, iterative rounds, or buckets.
+# Exact edge summaries are cached under trace_edge_cache after the first read.
 use_trace_blame: true
 trace_edge_cache: cache/trace_edges
+tb_rule: mean_p95_worst_callee
+tb_propagation_share: 0.5
 # Bucket width for the trace edge statistics. The number of buckets aggregated
 # from the onset is derived from rca_window (rca_window / tb_bucket_sec).
+# The settings below are retained only for reproducing historical ablations;
+# the exact-window production ranker does not read them, except
+# tb_min_edges_common_mode when evaluating the requested common-mode variant.
 tb_bucket_sec: 60
 tb_c_min: 5
 tb_sigma_floor: 0.1
@@ -129,7 +137,7 @@ tb_rounds: 4
 # Share of the PRE-FAULT buckets used to fit each edge's latency baseline.
 # Capped at 0.5 so a calibration window never covers more than half the normal
 # period; TraceBlameConfig raises if a larger value is passed.
-tb_baseline_frac: 0.5
+tb_baseline_frac: 1
 tb_common_mode_q: 0.5
 tb_min_edges_common_mode: 3
 tb_use_edge_latency: true
@@ -144,7 +152,8 @@ ablation_config: null
 experiment_name: null
 use_floor_removal: null
 use_confidence_weighting: null
-use_pagerank: null
+use_pagerank: false
+pagerank_alpha: 0.85
 num_probe_channels: null
 disabled_signals: null
 

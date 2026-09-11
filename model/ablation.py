@@ -101,6 +101,9 @@ class AblationConfig:
                 setattr(self, key, value)
 
     def validate(self) -> None:
+        if not 0.0 <= float(self.pagerank_alpha) < 1.0:
+            raise ValueError("pagerank_alpha must be in [0, 1)")
+        self.pagerank_alpha = float(self.pagerank_alpha)
         if self.ad_mode not in {"geometry", "percentile"}:
             raise ValueError("ad_mode must be 'geometry' or 'percentile'")
         if self.num_probe_channels not in {1, 4}:

@@ -5,11 +5,11 @@ aggregate_sensitivity.py
 Reads completed sensitivity runs and produces two split tables:
 
   Localization/model table  (metric: mean triggered Avg@5)
-    Rows: rca_window, rca_pre_trigger_sec, hidden
+    Rows: active model, detector, RCA-window, and trace-propagation parameters
     Cols: low, base, high, spread
 
   Detection table  (metric: mean detection delay across datasets)
-    Rows: spread_floor_frac, z_thresh, persist_k, node_alarm_count
+    Rows: the same active OFAT parameters, where applicable
     Cols: low, base, high, spread
 
 The rhetorical target is small spread: a large spread flags knife-edge tuning.
@@ -17,7 +17,7 @@ The rhetorical target is small spread: a large spread flags knife-edge tuning.
 Usage
 -----
 python aggregate_sensitivity.py
-python aggregate_sensitivity.py --root outputs/sensitivity_study --out results/sensitivity/
+python aggregate_sensitivity.py --root outputs/sensitivity_study_mean_p95 --out results/sensitivity/
 """
 
 import argparse
@@ -31,14 +31,11 @@ import pandas as pd
 # ── Constants ────────────────────────────────────────────────────────────────
 
 MODEL_PARAMS = [
-    "window_size", "normalization_window_size", "baseline_window", "warmup_steps",
-    "spread_floor_frac", "z_std_floor", "z_thresh", "persist_k",
-    "node_alarm_count", "rca_window", "rca_pre_trigger_sec",
+    "window_size", "warmup_steps", "z_std_floor", "z_thresh", "persist_k",
+    "rca_window", "rca_pre_trigger_sec",
 ]
 TRACE_BLAME_PARAMS = [
-    "tb_bucket_sec", "tb_c_min", "tb_sigma_floor", "tb_kappa", "tb_gamma",
-    "tb_e_max", "tb_alpha", "tb_rounds", "tb_baseline_frac",
-    "tb_common_mode_q", "tb_min_edges_common_mode",
+    "tb_propagation_share",
 ]
 ALL_PARAMS = MODEL_PARAMS + TRACE_BLAME_PARAMS
 
@@ -311,8 +308,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=str,
-        default="outputs/sensitivity_study",
-        help="Root directory of the sensitivity study (default: outputs/sensitivity_study).",
+        default="outputs/sensitivity_study_mean_p95",
+        help="Root directory of the mean-P95 sensitivity study.",
     )
     parser.add_argument(
         "--out",

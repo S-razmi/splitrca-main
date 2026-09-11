@@ -36,7 +36,7 @@ fi
 
 CACHE_JOB_ID=$(sbatch --parsable "${AGG_RESOURCES[@]}" \
     --chdir="$REPO_DIR" \
-    --export=ALL,SPLITRCA_REPO_DIR="$REPO_DIR" \
+    --export=ALL,SPLITRCA_REPO_DIR="$REPO_DIR",TRACE_WINDOW_SECONDS=300 \
     slurm/slurm_trace_cache.sh)
 ARRAY_JOB_ID=$(sbatch --parsable \
     --chdir="$REPO_DIR" \

@@ -658,8 +658,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=str,
-        default="outputs/ablation_study_1",
-        help="Root directory of the ablation study (default: outputs/ablation_study_1).",
+        default="outputs/ablation_study_mean_p95",
+        help="Root directory of the mean-P95 ablation study.",
     )
     parser.add_argument(
         "--out",

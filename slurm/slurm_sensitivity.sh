@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-65
+#SBATCH --array=0-23
 #SBATCH --output=slurm_logs/sensitivity.%A_%a.out
 #SBATCH --error=slurm_logs/sensitivity.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -79,7 +79,7 @@ python main.py \
     --config configs/default.yaml \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
-    --outbase "outputs/sensitivity_study/$SUBSYSTEM" \
+    --outbase "outputs/sensitivity_study_mean_p95/$SUBSYSTEM" \
     --num_repeats 3 \
     --num_rounds 1 \
     --local_epoch 10 \
