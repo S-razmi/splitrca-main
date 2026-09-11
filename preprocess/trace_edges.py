@@ -14,13 +14,13 @@ is derived from spans recorded by `i`.
 """
 
 import re
-import os
-import tempfile
 import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.csv as pa_csv
 
 TRACE_COLS = [
     "traceID",
@@ -61,6 +61,7 @@ WINDOW_EDGE_COLUMNS = [
     "pre_latency_median",
     "pre_latency_p95",
     "post_latency_median",
+    "post_latency_p95",
     "latency_ratio",
     "calls_ratio",
 ]
@@ -85,22 +86,39 @@ def datastore_of(service: str, known_nodes: set[str]) -> str | None:
 
 
 def _load_spans(trace_csv: Path) -> pd.DataFrame:
-    # engine="pyarrow": the default C parser segfaults on some RE2-TT trace files
-    df = pd.read_csv(trace_csv, usecols=TRACE_COLS, engine="pyarrow")
-    text_columns = [
-        "traceID",
-        "spanID",
-        "serviceName",
-        "operationName",
-        "parentSpanID",
-    ]
-    for column in text_columns:
-        if df[column].map(lambda value: isinstance(value, bytes)).any():
-            df[column] = df[column].map(
-                lambda value: value.decode("utf-8", errors="strict")
-                if isinstance(value, bytes)
-                else value
-            )
+    """Read raw spans without Arrow threads or Arrow-to-pandas block wrapping.
+
+    RE2-TT trace files are large enough that pandas' PyArrow adapter can fail in
+    ``Table.to_pandas`` when many sensitivity jobs parse traces concurrently.
+    Reading bounded record batches and materialising their Python columns avoids
+    that conversion path.  This is a direct raw-file read; it does not create or
+    consume a cache.
+    """
+    if not trace_csv.is_file():
+        raise FileNotFoundError(f"trace CSV not found: {trace_csv}")
+
+    column_types = {
+        "traceID": pa.string(),
+        "spanID": pa.string(),
+        "serviceName": pa.string(),
+        "operationName": pa.string(),
+        "startTimeMillis": pa.int64(),
+        "duration": pa.float64(),
+        "statusCode": pa.float64(),
+        "parentSpanID": pa.string(),
+    }
+    reader = pa_csv.open_csv(
+        trace_csv,
+        read_options=pa_csv.ReadOptions(use_threads=False, block_size=16 << 20),
+        convert_options=pa_csv.ConvertOptions(
+            include_columns=TRACE_COLS,
+            column_types=column_types,
+        ),
+    )
+    batches = [pd.DataFrame(batch.to_pydict()) for batch in reader]
+    if not batches:
+        raise ValueError(f"{trace_csv}: trace CSV contains no data rows")
+    df = pd.concat(batches, ignore_index=True)
     df = df.dropna(subset=["spanID", "serviceName"])
     if df["spanID"].duplicated().any():
         df = df.drop_duplicates(subset="spanID", keep="first")
@@ -196,7 +214,8 @@ def build_window_edge_summary(
     The two equal-duration half-open windows are ``[onset-window, onset)`` and
     ``[onset, onset+window)`` in seconds relative to fault injection.  No time
     buckets or statistical tests are used. The output records the pre-window
-    latency P95 plus direct post/pre ratios of median latency and call count.
+    latency mean and P95 for both windows, plus direct post/pre ratios of
+    median latency and call count.
     """
     return build_window_edge_summaries(
         trace_csv=trace_csv,
@@ -290,6 +309,9 @@ def build_window_edge_summaries(
             pre_calls = int(pre.size)
             post_calls = int(post.size)
             pre_p95 = float(np.quantile(pre, 0.95)) if pre_calls else float("nan")
+            post_p95 = (
+                float(np.quantile(post, 0.95)) if post_calls else float("nan")
+            )
             if pre_calls and post_calls:
                 pre_mean = float(pre.mean())
                 post_mean = float(post.mean())
@@ -322,109 +344,10 @@ def build_window_edge_summaries(
                     "pre_latency_median": pre_median,
                     "pre_latency_p95": pre_p95,
                     "post_latency_median": post_median,
+                    "post_latency_p95": post_p95,
                     "latency_ratio": latency_ratio,
                     "calls_ratio": calls_ratio,
                 }
             )
         summaries[onset_offset_sec] = pd.DataFrame(rows)[WINDOW_EDGE_COLUMNS]
     return summaries
-
-
-def edge_table_path(
-    cache_dir: Path, dataset: str, case: str, run: str, bucket_sec: int
-) -> Path:
-    return cache_dir / dataset / f"{case}_{run}_b{bucket_sec}.csv"
-
-
-def window_edge_summary_path(
-    cache_dir: Path,
-    dataset: str,
-    case: str,
-    run: str,
-    onset_offset_sec: int,
-    window_sec: int,
-) -> Path:
-    return (
-        cache_dir
-        / dataset
-        / "exact_windows"
-        / f"{case}_{run}_onset{onset_offset_sec:+d}_w{window_sec}.csv"
-    )
-
-
-def load_or_build_window_edge_summary(
-    datapath: Path,
-    cache_dir: Path,
-    dataset: str,
-    case: str,
-    run: str,
-    onset_offset_sec: int,
-    window_sec: int,
-    known_nodes: set[str],
-    build_if_missing: bool,
-) -> pd.DataFrame:
-    """Load one exact-window edge summary, optionally building a missing cache."""
-    path = window_edge_summary_path(
-        cache_dir, dataset, case, run, onset_offset_sec, window_sec
-    )
-    if path.is_file():
-        return pd.read_csv(path)
-    if not build_if_missing:
-        raise FileNotFoundError(
-            f"Required exact-window edge cache is missing: {path}"
-        )
-    case_dir = datapath / dataset / case / run
-    table = build_window_edge_summary(
-        trace_csv=case_dir / "traces.csv",
-        inject_time=read_inject_time(case_dir),
-        onset_offset_sec=onset_offset_sec,
-        window_sec=window_sec,
-        known_nodes=known_nodes,
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        table.to_csv(tmp_path, index=False)
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
-    return table
-
-
-def load_or_build_edge_table(
-    datapath: Path,
-    cache_dir: Path,
-    dataset: str,
-    case: str,
-    run: str,
-    bucket_sec: int,
-    known_nodes: set[str],
-    rebuild: bool = True,
-) -> pd.DataFrame:
-    """Cached wrapper around build_run_edge_table."""
-    path = edge_table_path(cache_dir, dataset, case, run, bucket_sec)
-    if not rebuild:
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"Required trace-edge cache is missing: {path}. "
-                "Run scripts/precompute_trace_edges.py before launching experiments."
-            )
-        return pd.read_csv(path)
-    case_dir = datapath / dataset / case / run
-    table = build_run_edge_table(
-        case_dir / "traces.csv", read_inject_time(case_dir), bucket_sec, known_nodes
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        table.to_csv(tmp_path, index=False)
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
-    return table

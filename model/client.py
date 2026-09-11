@@ -456,35 +456,45 @@ class RCAClient:
             common_mode_min_edges=int(self.args.tb_min_edges_common_mode),
         )
 
-    def _rank_nodes_trace_blame(self, z_raw, onset, present, sample, t_fault):
-        """Drop-in replacement for scoring.rank_nodes using model.trace_blame.
+    def _trace_blame_edge_summaries(self, sample, t_fault, onsets):
+        """Read one raw trace and summarize all requested RCA onsets."""
+        from pathlib import Path
+
+        from preprocess.trace_edges import (
+            build_window_edge_summaries,
+            read_inject_time,
+        )
+
+        if not onsets:
+            raise ValueError("onsets must contain at least one RCA onset")
+        window_size = int(self.args.window_size)
+        horizon = int(self.args.horizon)
+        step_offset = window_size + horizon - 1
+        onset_offsets = [int(onset) + step_offset - int(t_fault) for onset in onsets]
+        window_sec = int(self.args.rca_window) * freq_to_seconds(self.args.input_freq)
+        case = f"{sample.root_cause}_{sample.fault_type}"
+        case_dir = Path(self.args.datapath) / self.name / case / str(sample.run)
+        by_offset = build_window_edge_summaries(
+            trace_csv=case_dir / "traces.csv",
+            inject_time=read_inject_time(case_dir),
+            onset_offsets_sec=onset_offsets,
+            window_sec=window_sec,
+            known_nodes=set(self.node_registry),
+        )
+        return {
+            int(onset): by_offset[offset]
+            for onset, offset in zip(onsets, onset_offsets)
+        }
+
+    def _rank_nodes_trace_blame(self, z_raw, onset, present, edges):
+        """Drop-in replacement using directly computed exact-window traces.
 
         Returns the same (order, probs, scores) triple, so every caller and every
         downstream metric stays unchanged.
         """
-        from pathlib import Path
-
         from model.simple_trace_blame import rank_by_simple_trace_blame
-        from preprocess.trace_edges import load_or_build_window_edge_summary
 
         cfg = self._trace_blame_config()
-        case = f"{sample.root_cause}_{sample.fault_type}"
-        window_size = int(self.args.window_size)
-        horizon = int(self.args.horizon)
-        step_offset = window_size + horizon - 1
-        onset_step = int(onset) + step_offset
-        window_sec = int(self.args.rca_window) * freq_to_seconds(self.args.input_freq)
-        edges = load_or_build_window_edge_summary(
-            Path(self.args.datapath),
-            Path(self.args.trace_edge_cache),
-            self.name,
-            case,
-            str(sample.run),
-            onset_offset_sec=onset_step - int(t_fault),
-            window_sec=window_sec,
-            known_nodes=set(self.node_registry),
-            build_if_missing=True,
-        )
         out = rank_by_simple_trace_blame(
             node_names=list(self.node_registry),
             z=z_raw.detach().cpu().numpy(),
@@ -668,11 +678,22 @@ class RCAClient:
             fa_rate = float(pre_window.float().mean()) if pre_window.numel() else 0.0
             false_alarm_before = first_alarm is not None and first_alarm < onset_gt
 
+            trace_edges_by_onset = None
+            if use_blame:
+                trace_onsets = [onset_gt]
+                if first_alarm is not None:
+                    candidate = max(warmup, first_alarm - pre_trigger_steps)
+                    if candidate not in trace_onsets:
+                        trace_onsets.append(candidate)
+                trace_edges_by_onset = self._trace_blame_edge_summaries(
+                    sample, t_fault, trace_onsets
+                )
+
             # --- RCA (oracle onset) ---
             root_cause = sample.root_cause
             if use_blame:
                 order, probs, scores = self._rank_nodes_trace_blame(
-                    z_raw, onset_gt, present, sample, t_fault
+                    z_raw, onset_gt, present, trace_edges_by_onset[onset_gt]
                 )
             elif use_pagerank:
                 order, probs, scores = self._rank_nodes_simple_pagerank(
@@ -693,7 +714,10 @@ class RCAClient:
                 trig_onset = max(warmup, first_alarm - pre_trigger_steps)
                 if use_blame:
                     t_order, _, _ = self._rank_nodes_trace_blame(
-                        z_raw, trig_onset, present, sample, t_fault
+                        z_raw,
+                        trig_onset,
+                        present,
+                        trace_edges_by_onset[trig_onset],
                     )
                 elif use_pagerank:
                     t_order, _, _ = self._rank_nodes_simple_pagerank(

@@ -113,9 +113,9 @@ rca_lookback: 0
 # whose post-onset mean latency exceeds the pre-onset latency P95. Received
 # evidence is never forwarded, so there are no statistical tests, minimum-call
 # threshold, iterative rounds, or buckets.
-# Exact edge summaries are cached under trace_edge_cache after the first read.
+# Every RCA evaluation reads the raw trace file and recomputes exact pre/post
+# mean and P95 latency statistics for each observed node-to-node edge.
 use_trace_blame: true
-trace_edge_cache: cache/trace_edges
 tb_rule: mean_p95_worst_callee
 tb_propagation_share: 0.5
 # Bucket width for the trace edge statistics. The number of buckets aggregated
