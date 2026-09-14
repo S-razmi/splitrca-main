@@ -33,16 +33,14 @@ def _pagerank_rank(case: dict, config: AblationConfig) -> dict:
 
     loss_map = case["loss_map"]  # (T, N, F)
     node_names = case["node_names"]
-    dataset = case.get("dataset", "")
+    dataset = case["dataset"]
     N = len(node_names)
 
     scores = loss_map.mean(axis=(0, 2))  # (N,) — mean over T and F
 
-    try:
-        A, _ = build_microservice_graph(dataset, node_names)
-        ranking = pagerank(W=A, anomaly_scores=scores, alpha=config.pagerank_alpha)
-    except Exception:
-        ranking = scores  # fall back to sum on topology failure
+    topology_path = case["topology_path"] if dataset == "AIOPS-2020" else None
+    A, _ = build_microservice_graph(dataset, node_names, topology_path=topology_path)
+    ranking = pagerank(W=A, anomaly_scores=scores, alpha=config.pagerank_alpha)
 
     order = np.argsort(ranking)[::-1]
     ranked_nodes = [node_names[i] for i in order]

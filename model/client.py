@@ -1,9 +1,11 @@
 import math
+import re
 import torch
 import numpy as np
 import torch.nn.functional as F
 import os
 import pandas as pd
+from pathlib import Path
 from typing import List
 from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
@@ -240,6 +242,8 @@ class RCAClient:
                     node_opt = self.node_optimizers[node_name]
                     node_idx = node_info[node_name][0]
                     feat_idx = self.node_feature_indices[node_name]
+                    if not feat_idx:
+                        continue
                     # Slice this node's features across the window
                     node_opt.zero_grad()
                     raw_output = node_model(input_windows[:, :, node_idx, feat_idx])
@@ -370,10 +374,12 @@ class RCAClient:
                 for reg_idx, node_name in enumerate(self.node_registry):
                     if node_name not in node_info:
                         continue  # absent from this run → zero error, masked by `present`
-                    present[reg_idx] = True
                     local_idx, _ = node_info[node_name]
                     node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
+                    if not feat_idx:
+                        continue  # no available signal in this run's fitted feature axis
+                    present[reg_idx] = True
                     raw_output = node_model(input_window[:, :, local_idx, feat_idx])
                     _, score, mu, extra = self.recon_method.compute(
                         raw_output, seq[window_size:, local_idx, feat_idx]
@@ -462,6 +468,7 @@ class RCAClient:
 
         from preprocess.trace_edges import (
             build_window_edge_summaries,
+            build_window_edge_summaries_from_parquet,
             read_inject_time,
         )
 
@@ -472,15 +479,27 @@ class RCAClient:
         step_offset = window_size + horizon - 1
         onset_offsets = [int(onset) + step_offset - int(t_fault) for onset in onsets]
         window_sec = int(self.args.rca_window) * freq_to_seconds(self.args.input_freq)
-        case = f"{sample.root_cause}_{sample.fault_type}"
-        case_dir = Path(self.args.datapath) / self.name / case / str(sample.run)
-        by_offset = build_window_edge_summaries(
-            trace_csv=case_dir / "traces.csv",
-            inject_time=read_inject_time(case_dir),
-            onset_offsets_sec=onset_offsets,
-            window_sec=window_sec,
-            known_nodes=set(self.node_registry),
-        )
+        if self.name == "AIOPS-2020":
+            by_offset = build_window_edge_summaries_from_parquet(
+                edge_parquet=Path(sample.artifact_dir) / "trace_edges.parquet",
+                onset_offsets_sec=onset_offsets,
+                window_sec=window_sec,
+                known_nodes=set(self.node_registry),
+            )
+        elif re.fullmatch(r"RE\d+-(TT|OB|SS)", self.name):
+            case = f"{sample.root_cause}_{sample.fault_type}"
+            case_dir = Path(self.args.datapath) / self.name / case / str(sample.run)
+            by_offset = build_window_edge_summaries(
+                trace_csv=case_dir / "traces.csv",
+                inject_time=read_inject_time(case_dir),
+                onset_offsets_sec=onset_offsets,
+                window_sec=window_sec,
+                known_nodes=set(self.node_registry),
+            )
+        else:
+            raise ValueError(
+                f"No trace-edge source is registered for dataset {self.name!r}"
+            )
         return {
             int(onset): by_offset[offset]
             for onset, offset in zip(onsets, onset_offsets)
@@ -512,11 +531,14 @@ class RCAClient:
         )
         return order, probs, scores
 
-    def _rank_nodes_simple_pagerank(self, z_raw, onset, present):
+    def _rank_nodes_simple_pagerank(self, z_raw, onset, present, sample):
         """Rank with static-topology personalized PageRank for ablation."""
         from model.simple_pagerank import SimplePageRankConfig, rank_by_simple_pagerank
 
         cfg = SimplePageRankConfig(alpha=float(self.args.pagerank_alpha))
+        topology_path = None
+        if self.name == "AIOPS-2020":
+            topology_path = Path(sample.artifact_dir).parents[1] / "topology_edges.csv"
         out = rank_by_simple_pagerank(
             node_names=list(self.node_registry),
             z=z_raw.detach().cpu().numpy(),
@@ -525,6 +547,7 @@ class RCAClient:
             window_steps=int(self.args.rca_window),
             dataset=self.name,
             cfg=cfg,
+            topology_path=topology_path,
         )
         idx_of = {name: i for i, name in enumerate(self.node_registry)}
         order = torch.tensor(
@@ -697,7 +720,7 @@ class RCAClient:
                 )
             elif use_pagerank:
                 order, probs, scores = self._rank_nodes_simple_pagerank(
-                    z_raw, onset_gt, present
+                    z_raw, onset_gt, present, sample
                 )
             else:
                 order, probs, scores = rank_nodes(z_raw, onset_gt, rca_window, present)
@@ -721,7 +744,7 @@ class RCAClient:
                     )
                 elif use_pagerank:
                     t_order, _, _ = self._rank_nodes_simple_pagerank(
-                        z_raw, trig_onset, present
+                        z_raw, trig_onset, present, sample
                     )
                 else:
                     t_order, _, _ = rank_nodes(z_raw, trig_onset, rca_window, present)

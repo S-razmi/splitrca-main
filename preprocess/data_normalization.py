@@ -255,8 +255,7 @@ def normalize_dataset_per_dataset_zscore(
         raise ValueError(f"spread_floor_frac must be > 0, got {spread_floor_frac}")
 
     def normal_end_of(item):
-        y = item.y[0]
-        anomaly_indices = torch.where(y == 1)[0]
+        anomaly_indices = torch.where(item.y == 1)[0]
         if len(anomaly_indices) == 0:
             return item.x.shape[0]
         return max(0, anomaly_indices[0].item() - margin)

@@ -1,0 +1,106 @@
+# AIOps-2020 runnable configuration. Detection values are explicit starting
+# points only; z_thresh and persist_k require validation tuning before results
+# are treated as dataset-level evidence.
+
+model: lstm
+device: gpu
+enable_fl: false
+hidden: 64
+
+num_rounds: 5
+local_epoch: 10
+lr: 0.005
+batch_size: 1
+seed: 123
+num_repeats: 1
+weight_decay: 0.0001
+lr_factor: 0.2
+lr_patience: 3
+
+datapath: data
+outbase: outputs
+processed_dir: processed_data
+repeat: null
+data_group: [AIOPS-2020]
+window_size: 60
+horizon: 1
+split_ratio: 0.4
+use_logs: false
+use_metrics: true
+use_traces: true
+from_cache: true
+input_freq: 1s
+exclude_features: []
+
+normalization_window_size: 60
+baseline_window: 300
+normalization: per_dataset_zscore
+spread_floor_frac: 0.05
+normalization_use_run_correction: false
+normalization_use_train_global: true
+normalization_use_asinh: true
+
+warmup_steps: 60
+min_normal_eval_steps: 60
+z_std_floor: 0.001
+z_thresh: 3.93
+persist_k: 7
+node_alarm_count: 1
+ad_use_log_error: true
+ad_use_std_scale: true
+ad_service_only: true
+ad_use_persistence: true
+ad_use_quorum: true
+ad_latch_broadcasts: true
+rca_window: 300
+rca_pre_trigger_sec: 60
+ad_window: 10
+rca_lookback: 0
+
+use_trace_blame: true
+tb_rule: mean_p95_worst_callee
+tb_propagation_share: 0.5
+tb_bucket_sec: 60
+tb_c_min: 5
+tb_sigma_floor: 0.1
+tb_kappa: 3.0
+tb_gamma: 4.0
+tb_e_max: 10.0
+tb_alpha: 0.85
+tb_rounds: 4
+tb_baseline_frac: 1
+tb_common_mode_q: 0.5
+tb_min_edges_common_mode: 3
+tb_use_edge_latency: true
+tb_use_common_mode: true
+tb_use_callee_corroboration: true
+tb_use_edge_cap: true
+tb_use_retention: true
+tb_use_damping: true
+
+ablation_config: null
+experiment_name: null
+use_floor_removal: null
+use_confidence_weighting: null
+use_pagerank: false
+pagerank_alpha: 0.85
+num_probe_channels: null
+disabled_signals: null
+
+eval_mode: full
+save_weights: false
+eval_train: true
+save_pickles: true
+test: false
+load_weights: null
+
+tcn_levels: 3
+tcn_kernel: 3
+tcn_dropout: 0.1
+gru_layers: 1
+gru_dropout: 0.1
+lstm_layers: 1
+lstm_dropout: 0.2
+transformer_layers: 1
+transformer_nhead: 4
+transformer_dropout: 0.1

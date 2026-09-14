@@ -1,3 +1,6 @@
+import csv
+from pathlib import Path
+
 import numpy as np
 
 
@@ -117,7 +120,7 @@ def pagerank(W, anomaly_scores, alpha=0.85, max_iter=100, tol=1e-6):
     return r
 
 
-def build_microservice_graph(dataset, nodes):
+def build_microservice_graph(dataset, nodes, topology_path=None):
     """
     Build topology adjacency matrix for TrainTicket, SockShop, or Online Boutique.
 
@@ -138,7 +141,10 @@ def build_microservice_graph(dataset, nodes):
         List of edges (src,dst)
     """
     # Compute PageRank Topology Ranking
-    if "OB" in dataset or "onlineboutique" in dataset.lower():
+    is_aiops2020 = dataset.upper() == "AIOPS-2020"
+    if is_aiops2020:
+        dataset = "aiops2020"
+    elif "OB" in dataset or "onlineboutique" in dataset.lower():
         dataset = "onlineboutique"
     elif "TT" in dataset or "trainticket" in dataset.lower():
         dataset = "trainticket"
@@ -154,7 +160,25 @@ def build_microservice_graph(dataset, nodes):
     # ONLINE BOUTIQUE
     # ============================
 
-    if dataset.lower() == "onlineboutique":
+    if dataset.lower() == "aiops2020":
+        if topology_path is None:
+            raise ValueError("AIOPS-2020 requires an explicit topology_path")
+        topology_path = Path(topology_path)
+        if not topology_path.is_file():
+            raise FileNotFoundError(f"AIOPS-2020 topology not found: {topology_path}")
+        with topology_path.open(newline="") as stream:
+            reader = csv.DictReader(stream)
+            required = {"caller", "callee", "kind"}
+            if set(reader.fieldnames or []) != required:
+                raise ValueError(
+                    f"AIOPS-2020 topology must have columns {sorted(required)}, "
+                    f"got {reader.fieldnames}"
+                )
+            edges = [(row["caller"], row["callee"]) for row in reader]
+        if not edges:
+            raise ValueError(f"AIOPS-2020 topology is empty: {topology_path}")
+
+    elif dataset.lower() == "onlineboutique":
 
         edges = [
             ("frontend-external", "frontend"),
@@ -268,7 +292,9 @@ def build_microservice_graph(dataset, nodes):
         ]
 
     else:
-        raise ValueError("Dataset must be: trainticket | sockshop | onlineboutique")
+        raise ValueError(
+            "Dataset must be: AIOPS-2020 | trainticket | sockshop | onlineboutique"
+        )
 
     # ============================
     # Build adjacency matrix

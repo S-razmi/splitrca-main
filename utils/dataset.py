@@ -21,6 +21,7 @@ class Data:
     run: str
     node_info: Any
     feature_names: Any
+    artifact_dir: str
     node_feature_mask: Any = (
         None  # [N, F_total] bool tensor — which features each node actually has
     )
@@ -41,6 +42,7 @@ class Data:
             run=self.run,
             node_info=self.node_info,
             feature_names=self.feature_names,
+            artifact_dir=self.artifact_dir,
             node_feature_mask=(
                 self.node_feature_mask.clone()
                 if self.node_feature_mask is not None
@@ -67,7 +69,11 @@ class FaultsDataset(Dataset):
         self.fault_ids = []
         self.run_ids = []
         faults_dir = sorted(
-            (p for p in root.iterdir() if not p.name.startswith("_")),
+            (
+                p
+                for p in root.iterdir()
+                if p.is_dir() and not p.name.startswith("_")
+            ),
             key=lambda p: p.name,
         )
 
@@ -141,12 +147,13 @@ class FaultsDataset(Dataset):
 
                 data = Data(
                     x=x,
-                    y=torch.tensor([sequence["label"]]),
+                    y=torch.as_tensor(sequence["label"]),
                     fault_type=sequence["fault_type"],
                     root_cause=sequence["root_cause"],
                     run=sequence["run"],
                     node_info=node_info,
                     feature_names=feature_names,
+                    artifact_dir=str(path.resolve()),
                     node_feature_mask=node_feature_mask,
                 )
                 self.samples.append(data)

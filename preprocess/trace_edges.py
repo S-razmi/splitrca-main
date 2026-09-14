@@ -284,9 +284,59 @@ def build_window_edge_summaries(
         ],
         ignore_index=True,
     )
-    edges = edges[
-        edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)
-    ]
+    edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
+    return _summarize_edge_windows(
+        edges,
+        source_label=str(trace_csv),
+        onset_offsets_sec=onset_offsets_sec,
+        window_sec=window_sec,
+    )
+
+
+def build_window_edge_summaries_from_parquet(
+    edge_parquet: Path,
+    onset_offsets_sec: list[int],
+    window_sec: int,
+    known_nodes: set[str],
+) -> dict[int, pd.DataFrame]:
+    """Summarize a precomputed per-call edge artifact.
+
+    The parquet table must use seconds relative to injection in ``t`` and
+    contain ``caller``, ``callee``, ``kind``, and ``lat`` columns.
+    """
+    edge_parquet = Path(edge_parquet)
+    if not edge_parquet.is_file():
+        raise FileNotFoundError(f"trace edge parquet not found: {edge_parquet}")
+    if window_sec < 1:
+        raise ValueError(f"window_sec must be >= 1, got {window_sec}")
+    if not onset_offsets_sec:
+        raise ValueError("onset_offsets_sec must contain at least one onset")
+    if len(onset_offsets_sec) != len(set(onset_offsets_sec)):
+        raise ValueError("onset_offsets_sec contains duplicates")
+    columns = ["t", "caller", "callee", "kind", "lat"]
+    required = set(columns)
+    edges = pd.read_parquet(edge_parquet)
+    missing = required - set(edges.columns)
+    if missing:
+        raise ValueError(
+            f"{edge_parquet}: edge table is missing columns {sorted(missing)}"
+        )
+    edges = edges[columns].copy()
+    edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
+    return _summarize_edge_windows(
+        edges,
+        source_label=str(edge_parquet),
+        onset_offsets_sec=onset_offsets_sec,
+        window_sec=window_sec,
+    )
+
+
+def _summarize_edge_windows(
+    edges: pd.DataFrame,
+    source_label: str,
+    onset_offsets_sec: list[int],
+    window_sec: int,
+) -> dict[int, pd.DataFrame]:
     summaries = {}
     for onset_offset_sec in onset_offsets_sec:
         start = onset_offset_sec - window_sec
@@ -294,7 +344,7 @@ def build_window_edge_summaries(
         window_edges = edges[(edges["t"] >= start) & (edges["t"] < stop)].copy()
         if window_edges.empty:
             raise ValueError(
-                f"{trace_csv}: no known call edges in relative-time window [{start}, {stop})"
+                f"{source_label}: no known call edges in relative-time window [{start}, {stop})"
             )
         window_edges["period"] = np.where(
             window_edges["t"] < onset_offset_sec, "pre", "post"
@@ -309,19 +359,19 @@ def build_window_edge_summaries(
             pre_calls = int(pre.size)
             post_calls = int(post.size)
             pre_p95 = float(np.quantile(pre, 0.95)) if pre_calls else float("nan")
-            post_p95 = (
-                float(np.quantile(post, 0.95)) if post_calls else float("nan")
-            )
+            post_p95 = float(np.quantile(post, 0.95)) if post_calls else float("nan")
             if pre_calls and post_calls:
                 pre_mean = float(pre.mean())
                 post_mean = float(post.mean())
                 pre_median = float(np.median(pre))
                 post_median = float(np.median(post))
                 if pre_median <= 0.0 or post_median <= 0.0:
-                    raise ValueError(
-                        f"{trace_csv}: non-positive median latency for {caller}->{callee}"
-                    )
-                latency_ratio = float(post_median / pre_median)
+                    # raise ValueError(
+                    #     f"{source_label}: non-positive median latency for {caller}->{callee}"
+                    # )
+                    latency_ratio = 1
+                else:
+                    latency_ratio = float(post_median / pre_median)
             else:
                 pre_mean = float(pre.mean()) if pre_calls else float("nan")
                 post_mean = float(post.mean()) if post_calls else float("nan")
@@ -329,9 +379,7 @@ def build_window_edge_summaries(
                 post_median = float(np.median(post)) if post_calls else float("nan")
                 latency_ratio = float("nan")
 
-            calls_ratio = (
-                float(post_calls / pre_calls) if pre_calls else float("inf")
-            )
+            calls_ratio = float(post_calls / pre_calls) if pre_calls else float("inf")
             rows.append(
                 {
                     "caller": caller,

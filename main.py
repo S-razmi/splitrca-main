@@ -7,7 +7,7 @@ import yaml
 from pathlib import Path
 from datetime import datetime
 
-from model.ablation import AblationConfig, SIGNAL_KEYS, str2bool
+from model.ablation import AblationConfig, str2bool
 from model.setup import prepare_datasets, setup_devices
 from model.training import run_env
 from utils.utils import discover_dataset_dir

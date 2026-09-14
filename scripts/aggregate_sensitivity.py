@@ -8,7 +8,7 @@ Reads completed sensitivity runs and produces two split tables:
     Rows: active model, detector, RCA-window, and trace-propagation parameters
     Cols: low, base, high, spread
 
-  Detection table  (metric: mean detection delay across datasets)
+  Detection tables  (metrics: mean anomaly-detection F1 and detection delay)
     Rows: the same active OFAT parameters, where applicable
     Cols: low, base, high, spread
 
@@ -110,6 +110,26 @@ def _mean_delay(run_dir: Path) -> float | None:
     return float(vals.mean()) if not vals.empty else None
 
 
+def _mean_f1(run_dir: Path) -> float:
+    """Mean anomaly-detection F1 over fault types from the repeat summary."""
+    p = run_dir / "repeats_avg_eval_details.csv"
+    if not p.exists():
+        raise FileNotFoundError(f"Missing repeat evaluation summary: {p}")
+    df = pd.read_csv(p)
+    col = "F1"
+    if col not in df.columns:
+        raise KeyError(f"Missing required anomaly-detection column {col!r} in {p}")
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+    fault_type_col = "Fault Type" if "Fault Type" in df.columns else "fault_type"
+    if fault_type_col not in df.columns:
+        raise KeyError(f"Missing fault-type column in {p}")
+    non_overall = df[df[fault_type_col] != "all"]
+    vals = non_overall[col].dropna() if not non_overall.empty else df[col].dropna()
+    if vals.empty:
+        raise ValueError(f"No numeric anomaly-detection F1 values in {p}")
+    return float(vals.mean())
+
+
 # ── Scan directory ───────────────────────────────────────────────────────────
 
 
@@ -152,6 +172,7 @@ def collect_rows(root: Path) -> list[dict]:
                     "experiment_name": exp_name,
                     "run_dir": str(run_dir),
                     "avg5": _mean_avg5(run_dir),
+                    "f1": _mean_f1(run_dir),
                     "delay": _mean_delay(run_dir),
                 }
                 rows.append(row)
@@ -209,10 +230,13 @@ def _fmt_pivot(pivot: pd.DataFrame, title: str) -> list[str]:
 
 def print_report(df: pd.DataFrame) -> None:
     loc_avg5 = _build_pivot(df, ALL_PARAMS, "avg5")
+    det_f1 = _build_pivot(df, ALL_PARAMS, "f1")
     det_delay = _build_pivot(df, ALL_PARAMS, "delay")
 
     lines = [_SEP, "  SENSITIVITY ANALYSIS — Summary", _SEP, ""]
     lines += _fmt_pivot(loc_avg5, "LOCALIZATION  — mean Avg@5  (higher is better)")
+    lines += [""]
+    lines += _fmt_pivot(det_f1, "DETECTION     — mean anomaly-detection F1 (higher is better)")
     lines += [""]
     lines += _fmt_pivot(det_delay, "DETECTION     — mean detection delay (steps, lower is better)")
     lines += ["", _SEP]
@@ -231,13 +255,17 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
 
     # Pivot tables
     loc_avg5 = _build_pivot(df, ALL_PARAMS, "avg5")
+    det_f1 = _build_pivot(df, ALL_PARAMS, "f1")
     det_delay = _build_pivot(df, ALL_PARAMS, "delay")
 
     pivot_loc_path = out_dir / "sensitivity_localization_avg5.csv"
+    pivot_f1_path = out_dir / "sensitivity_detection_f1.csv"
     pivot_det_path = out_dir / "sensitivity_detection_delay.csv"
     loc_avg5.to_csv(pivot_loc_path)
+    det_f1.to_csv(pivot_f1_path)
     det_delay.to_csv(pivot_det_path)
     print(f"Loc. pivot   : {pivot_loc_path}")
+    print(f"F1 pivot     : {pivot_f1_path}")
     print(f"Det. pivot   : {pivot_det_path}")
 
     # Text report
@@ -260,6 +288,11 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
     )
     lines += [""]
     lines += _fmt_pivot(
+        det_f1,
+        "DETECTION — mean anomaly-detection F1 (averaged over datasets and fault types)"
+    )
+    lines += [""]
+    lines += _fmt_pivot(
         det_delay,
         "DETECTION — mean detection delay in steps (averaged over datasets and fault types)"
     )
@@ -268,8 +301,10 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
     lines += ["", _SEP, "  PER-DATASET BREAKDOWN", _SEP]
     for subsystem, params, metric, metric_label in [
         ("model", MODEL_PARAMS, "avg5", "Avg@5"),
+        ("model", MODEL_PARAMS, "f1", "Anomaly-detection F1"),
         ("model", MODEL_PARAMS, "delay", "Avg Delay"),
         ("trace_blame", TRACE_BLAME_PARAMS, "avg5", "Avg@5"),
+        ("trace_blame", TRACE_BLAME_PARAMS, "f1", "Anomaly-detection F1"),
         ("trace_blame", TRACE_BLAME_PARAMS, "delay", "Avg Delay"),
     ]:
         sub = df[df["subsystem"] == subsystem]
@@ -291,6 +326,8 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
             df.to_excel(writer, sheet_name="Raw", index=False)
             if not loc_avg5.empty:
                 loc_avg5.reset_index().to_excel(writer, sheet_name="Localization_Avg5", index=False)
+            if not det_f1.empty:
+                det_f1.reset_index().to_excel(writer, sheet_name="Detection_F1", index=False)
             if not det_delay.empty:
                 det_delay.reset_index().to_excel(writer, sheet_name="Detection_Delay", index=False)
         print(f"Excel        : {excel_path}")

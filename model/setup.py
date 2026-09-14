@@ -85,7 +85,10 @@ def prepare_datasets(
         return {}
 
     train_ds, val_ds, test_ds = sample_split(
-        dataset, seed=seed, train_ratio=train_ratio
+        dataset,
+        seed=seed,
+        train_ratio=train_ratio,
+        test_gets_remainder=dataset_dir.name == "AIOPS-2020",
     )
 
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)

@@ -101,12 +101,15 @@ def rank_by_simple_pagerank(
     window_steps: int,
     dataset: str,
     cfg: SimplePageRankConfig,
+    topology_path=None,
 ) -> dict:
     """Rank nodes using static call topology and raw-z personalization."""
     if len(node_names) != len(set(node_names)):
         raise ValueError("node_names contains duplicates")
     evidence = mean_node_evidence(z, present, onset_index, window_steps)
-    adjacency, _ = build_microservice_graph(dataset, node_names)
+    adjacency, _ = build_microservice_graph(
+        dataset, node_names, topology_path=topology_path
+    )
     ranks = personalized_pagerank(adjacency, evidence, present, cfg)
     present_arr = np.asarray(present, dtype=bool)
     sortable = np.where(present_arr, ranks, -np.inf)

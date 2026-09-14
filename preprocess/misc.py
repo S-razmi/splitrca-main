@@ -278,7 +278,13 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
     )
 
 
-def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
+def sample_split(
+    ds,
+    seed=42,
+    train_ratio=0.6,
+    min_train_size=5,
+    test_gets_remainder=False,
+):
     """
     Run-level split: for each experiment (fault_id), its repeated runs are
     individually shuffled and distributed across train / val / test
@@ -312,8 +318,12 @@ def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
             # the rest to train, so train_ratio can never starve either split.
             n_train = max(1, min(round(n * train_ratio), n - 2))
             n_remaining = n - n_train
-            n_test = n_remaining // 2
-            n_val = n_remaining - n_test
+            if test_gets_remainder:
+                n_val = n_remaining // 2
+                n_test = n_remaining - n_val
+            else:
+                n_test = n_remaining // 2
+                n_val = n_remaining - n_test
 
             train_idx.extend(shuffled[:n_train])
             test_idx.extend(shuffled[n_train : n_train + n_test])

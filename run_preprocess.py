@@ -11,6 +11,7 @@ from concurrent.futures import ProcessPoolExecutor
 from preprocess.extract_samples import extract_samples, drain_logs
 from preprocess.metrics import find_common_features
 from preprocess.misc import get_processed_path
+from preprocess.aiops2020 import preprocess_aiops2020
 
 
 def drain_worker(task):
@@ -42,14 +43,25 @@ def process_run(task, processed_dir, input_freq):
 
 
 def main(args):
+    if "aiops-2020" in args.data_group:
+
+        output = preprocess_aiops2020(
+            datapath=args.datapath,
+            processed_dir=Path(args.processed_dir),
+            input_freq=args.input_freq,
+            fault_ids=args.fault_ids,
+            overwrite=args.overwrite,
+        )
+        print(f"AIOps-2020 preprocessing complete: {output}")
+        return
+
     dataset_names = [phase for phase in Path(args.datapath).iterdir() if phase.is_dir()]
-    if args.data_group != "all":
-        dataset_names = [
-            data_dir
-            for data_dir in dataset_names
-            for client in args.data_group
-            if data_dir.name == client
-        ]
+    dataset_names = [
+        data_dir
+        for data_dir in dataset_names
+        for client in args.data_group
+        if data_dir.name == client
+    ]
 
     # NEW: Find Common Features across All Selected Datasets
     print(
@@ -153,11 +165,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--num_workers",
         type=int,
-        default=4,
+        default=1,
         help="Number of workers for parallel processing.",
-    )
-    parser.add_argument(
-        "--hidden", type=int, default=256, help="Number of hidden units."
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
     parser.add_argument("--seed", help="seed for randomness;", type=int, default=123)
@@ -175,11 +184,23 @@ if __name__ == "__main__":
         help="The base path for saving preprocessed data.",
     )
     parser.add_argument(
+        "--fault_ids",
+        nargs="+",
+        type=int,
+        default=None,
+        help="Optional bounded list of official AIOps-2020 fault IDs (100-169).",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Explicitly replace existing AIOps-2020 case artifacts.",
+    )
+    parser.add_argument(
         "--data_group",
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-TT"],
+        default=["RE2-OB"],
     )
     parser.add_argument(  # Add --drain flag
         "--mode",
