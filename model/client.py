@@ -11,7 +11,14 @@ from sklearn.metrics import precision_recall_fscore_support
 from prettytable import PrettyTable
 
 from model.ablation import AblationConfig
-from model.scoring import zscore_hist, detect, first_true, rank_nodes
+from model.scoring import (
+    zscore_hist,
+    detect,
+    first_true,
+    rank_nodes,
+    feature_topk_zscore,
+    step_alarms,
+)
 from utils.utils import freq_to_seconds
 
 # =============================================================================
@@ -479,7 +486,7 @@ class RCAClient:
         step_offset = window_size + horizon - 1
         onset_offsets = [int(onset) + step_offset - int(t_fault) for onset in onsets]
         window_sec = int(self.args.rca_window) * freq_to_seconds(self.args.input_freq)
-        if self.name == "AIOPS-2020":
+        if self.name in {"AIOPS-2020", "GAIA"}:
             by_offset = build_window_edge_summaries_from_parquet(
                 edge_parquet=Path(sample.artifact_dir) / "trace_edges.parquet",
                 onset_offsets_sec=onset_offsets,
@@ -537,7 +544,7 @@ class RCAClient:
 
         cfg = SimplePageRankConfig(alpha=float(self.args.pagerank_alpha))
         topology_path = None
-        if self.name == "AIOPS-2020":
+        if self.name in {"AIOPS-2020", "GAIA"}:
             topology_path = Path(sample.artifact_dir).parents[1] / "topology_edges.csv"
         out = rank_by_simple_pagerank(
             node_names=list(self.node_registry),
@@ -559,6 +566,41 @@ class RCAClient:
         )
         return order, probs, scores
 
+    def _registry_feature_error(self, seq, mu_h, node_info, present, usable_len):
+        """Per-feature squared next-step error [T, N_registry, F] and the
+        [N_registry, F] mask of features each node's model predicts."""
+        window_size = int(self.args.window_size)
+        num_features = seq.shape[2]
+        feature_err = torch.zeros(
+            (usable_len, len(self.node_registry), num_features), dtype=mu_h.dtype
+        )
+        feature_mask = torch.zeros(
+            (len(self.node_registry), num_features), dtype=torch.bool
+        )
+        for reg_idx, node_name in enumerate(self.node_registry):
+            if not present[reg_idx]:
+                continue
+            local_idx = node_info[node_name][0]
+            feat_idx = self.node_feature_indices[node_name]
+            target = seq[window_size : window_size + usable_len, local_idx, feat_idx]
+            err = (mu_h[:, reg_idx, feat_idx] - target) ** 2
+            feature_err[:, reg_idx, feat_idx] = err.detach().cpu()
+            feature_mask[reg_idx, feat_idx] = True
+        return feature_err, feature_mask
+
+    def _rca_node_scores(self, z_raw, feature_err, feature_mask, present, onset):
+        """[T, N] node evidence consumed by every ranker for an RCA onset."""
+        if self.args.rca_score == "node_mean":
+            return z_raw
+        return feature_topk_zscore(
+            feature_err,
+            ref_end=int(onset),
+            feature_mask=feature_mask,
+            present=present,
+            topk=int(self.args.rca_feature_topk),
+            std_floor=float(self.args.rca_feature_std_floor),
+        )
+
     def evaluate(
         self,
         loader_name="val",
@@ -571,11 +613,18 @@ class RCAClient:
 
         The per-step forecast error [T, N] is standardised per node against
         the run's own first `warmup_steps` steps (model/scoring.py).
-          * Detection: each service independently alarms after persist_k
-            consecutive log-error z-scores above z_thresh. Triggered RCA starts
-            after node_alarm_count distinct service alarms.
-          * RCA (oracle): mean raw-error z over rca_window steps after the
-            ground-truth injection step.
+          * Per-step prediction: after warm-up, each step is 1 iff at least
+            node_alarm_count monitored services have log-error z > z_thresh
+            at that step, else 0. These give MCC/F1/precision/recall and the
+            FA rate.
+          * Alarm: fires after persist_k consecutive above-threshold steps and
+            latches. The first firing at or after injection is the detection
+            (detection rate, delay) and the onset of triggered RCA; a firing
+            before injection is reported as a false alarm but does not block it.
+          * RCA (oracle): mean node evidence over rca_window steps after the
+            ground-truth injection step. The evidence is the raw-error z
+            (rca_score=node_mean) or the top-k per-feature error z against
+            the steps before the onset (rca_score=feature_topk).
           * RCA (triggered): same score, but the window starts
             rca_pre_trigger_sec before the first alarm — no ground truth.
         """
@@ -596,6 +645,18 @@ class RCAClient:
             raise ValueError(
                 "use_trace_blame and use_pagerank cannot both be enabled"
             )
+        rca_score = self.args.rca_score
+        if rca_score not in ("node_mean", "feature_topk"):
+            raise ValueError(
+                f"rca_score must be 'node_mean' or 'feature_topk', got {rca_score!r}"
+            )
+        if rca_score == "feature_topk":
+            if self.args.rca_feature_topk is None:
+                raise ValueError("rca_feature_topk is required for rca_score='feature_topk'")
+            if self.args.rca_feature_std_floor is None:
+                raise ValueError(
+                    "rca_feature_std_floor is required for rca_score='feature_topk'"
+                )
         freq_s = freq_to_seconds(self.args.input_freq)
         pre_trigger_steps = int(
             math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s)
@@ -670,6 +731,15 @@ class RCAClient:
             z_raw = zscore_hist(
                 per_step_nll, warmup, present, log=False, std_floor=std_floor
             )
+            feature_err = None
+            feature_mask = None
+            if rca_score == "feature_topk":
+                feature_err, feature_mask = self._registry_feature_error(
+                    seq, mu_h, node_info, present, usable_len
+                )
+            z_rca = self._rca_node_scores(
+                z_raw, feature_err, feature_mask, present, onset_gt
+            )
 
             # --- Detection ---
             service = torch.tensor(
@@ -680,32 +750,51 @@ class RCAClient:
                 dtype=torch.bool,
                 device=z_log.device,
             )
-            alarm, stat = detect(
+            # Per-step prediction: after warm-up calibration every step is
+            # compared with z_thresh as it arrives (1 above, 0 otherwise).
+            # These drive MCC/F1/precision/recall and the FA rate.
+            monitored = service if self.args.ad_service_only else present.to(z_log.device)
+            step_pred, stat = step_alarms(
                 z_log,
                 warmup,
                 z_thresh,
-                persist_k,
                 present.to(z_log.device),
-                service,
+                monitored,
                 node_alarm_count,
+            )
+            # Alarm: fires after persist_k consecutive above-threshold steps and
+            # stays latched. `trigger` marks every step at which the persistence
+            # condition holds (unlatched); the first trigger at or after
+            # injection is the detection and the onset of triggered RCA, so a
+            # latched false alarm before injection is reported but does not
+            # block detection of the fault.
+            detect_kwargs = dict(
                 service_only=self.args.ad_service_only,
                 use_persistence=self.args.ad_use_persistence,
                 use_quorum=self.args.ad_use_quorum,
-                latch_broadcasts=self.args.ad_latch_broadcasts,
             )
-            first_alarm = first_true(alarm)
-            post_alarm = first_true(alarm, onset_gt)
+            alarm, _ = detect(
+                z_log, warmup, z_thresh, persist_k, present.to(z_log.device),
+                service, node_alarm_count,
+                latch_broadcasts=self.args.ad_latch_broadcasts, **detect_kwargs,
+            )
+            trigger, _ = detect(
+                z_log, warmup, z_thresh, persist_k, present.to(z_log.device),
+                service, node_alarm_count, latch_broadcasts=False, **detect_kwargs,
+            )
+            first_alarm = first_true(trigger)
+            post_alarm = first_true(trigger, onset_gt)
             detected = post_alarm is not None
             delay = (post_alarm - onset_gt) if detected else None
-            pre_window = alarm[warmup:onset_gt]
+            pre_window = step_pred[warmup:onset_gt]
             fa_rate = float(pre_window.float().mean()) if pre_window.numel() else 0.0
             false_alarm_before = first_alarm is not None and first_alarm < onset_gt
 
             trace_edges_by_onset = None
             if use_blame:
                 trace_onsets = [onset_gt]
-                if first_alarm is not None:
-                    candidate = max(warmup, first_alarm - pre_trigger_steps)
+                if post_alarm is not None:
+                    candidate = max(warmup, post_alarm - pre_trigger_steps)
                     if candidate not in trace_onsets:
                         trace_onsets.append(candidate)
                 trace_edges_by_onset = self._trace_blame_edge_summaries(
@@ -716,38 +805,41 @@ class RCAClient:
             root_cause = sample.root_cause
             if use_blame:
                 order, probs, scores = self._rank_nodes_trace_blame(
-                    z_raw, onset_gt, present, trace_edges_by_onset[onset_gt]
+                    z_rca, onset_gt, present, trace_edges_by_onset[onset_gt]
                 )
             elif use_pagerank:
                 order, probs, scores = self._rank_nodes_simple_pagerank(
-                    z_raw, onset_gt, present, sample
+                    z_rca, onset_gt, present, sample
                 )
             else:
-                order, probs, scores = rank_nodes(z_raw, onset_gt, rca_window, present)
+                order, probs, scores = rank_nodes(z_rca, onset_gt, rca_window, present)
             ranked_names = [self.node_registry[i] for i in order.tolist()]
             _rca_ac1 = 1.0 if root_cause in ranked_names[:1] else 0.0
             _rca_ac3 = 1.0 if root_cause in ranked_names[:3] else 0.0
             _rca_ac5 = 1.0 if root_cause in ranked_names[:5] else 0.0
 
-            # --- RCA (triggered onset: first alarm minus pre-trigger lead) ---
+            # --- RCA (triggered onset: first alarm after injection minus pre-trigger lead) ---
             trig_ranked_names = []
             trig_onset = None
             _trig_ac1 = _trig_ac3 = _trig_ac5 = 0.0
-            if first_alarm is not None:
-                trig_onset = max(warmup, first_alarm - pre_trigger_steps)
+            if post_alarm is not None:
+                trig_onset = max(warmup, post_alarm - pre_trigger_steps)
+                z_trig = self._rca_node_scores(
+                    z_raw, feature_err, feature_mask, present, trig_onset
+                )
                 if use_blame:
                     t_order, _, _ = self._rank_nodes_trace_blame(
-                        z_raw,
+                        z_trig,
                         trig_onset,
                         present,
                         trace_edges_by_onset[trig_onset],
                     )
                 elif use_pagerank:
                     t_order, _, _ = self._rank_nodes_simple_pagerank(
-                        z_raw, trig_onset, present, sample
+                        z_trig, trig_onset, present, sample
                     )
                 else:
-                    t_order, _, _ = rank_nodes(z_raw, trig_onset, rca_window, present)
+                    t_order, _, _ = rank_nodes(z_trig, trig_onset, rca_window, present)
                 trig_ranked_names = [self.node_registry[i] for i in t_order.tolist()]
                 _trig_ac1 = 1.0 if root_cause in trig_ranked_names[:1] else 0.0
                 _trig_ac3 = 1.0 if root_cause in trig_ranked_names[:3] else 0.0
@@ -776,14 +868,7 @@ class RCAClient:
                 .long()
                 .tolist()
             )
-            # Latched prediction: once the first alarm fires the run is
-            # considered anomalous for the rest of the sequence (an alarm
-            # before injection therefore counts as false positives until
-            # the fault starts). The raw alarm series is kept for FA rate.
-            latched = torch.zeros_like(alarm)
-            if first_alarm is not None:
-                latched[first_alarm:] = True
-            sample_pred = latched.long().tolist()
+            sample_pred = step_pred.long().tolist()
             # Class-balance PER SAMPLE: keep the whole post-warm-up normal
             # period and the same number of fault steps from the fault
             # onset, so precision/recall/F1 are not dominated by the long
@@ -821,7 +906,9 @@ class RCAClient:
                     "per_step_nll": per_step_nll.numpy(),
                     "z_log_hist": z_log.numpy(),
                     "z_raw_hist": z_raw.numpy(),
+                    "z_rca_hist": z_rca.numpy(),
                     "alarm": alarm.numpy(),
+                    "step_pred": step_pred.numpy(),
                     "detect_stat": stat.numpy(),
                     "labels": np.array(processed_labels, dtype=np.int8),
                     "rc_ranking_order": ranked_names,
@@ -841,7 +928,7 @@ class RCAClient:
 
             if detected:
                 det_status = "TP"
-            elif first_alarm is not None:
+            elif false_alarm_before:
                 det_status = "FA"  # alarm(s) before the fault, none after
             else:
                 det_status = "FN"
@@ -1113,7 +1200,9 @@ def save_node_loss_map(
         "per_step_nll",
         "z_log_hist",
         "z_raw_hist",
+        "z_rca_hist",
         "alarm",
+        "step_pred",
         "detect_stat",
         "rc_scores",
     )

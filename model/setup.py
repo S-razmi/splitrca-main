@@ -1,9 +1,10 @@
 from pathlib import Path
+import json
 import warnings
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from model.models import (
     NodeLocalModel,
@@ -41,6 +42,42 @@ from preprocess.data_normalization import (
 )
 
 warnings.filterwarnings("ignore")
+
+
+def _manifest_splits(dataset_dir: Path, dataset: FaultsDataset):
+    manifest_path = dataset_dir / "dataset_manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"GAIA split manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text())
+    rows = manifest.get("cases")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"GAIA manifest has no non-empty cases list: {manifest_path}")
+    split_by_run = {}
+    for row in rows:
+        if set(row) != {"event_id", "root_cause", "fault_type", "inject_time", "split"}:
+            raise ValueError(f"Unexpected GAIA manifest case schema: {sorted(row)}")
+        run = row["event_id"]
+        split = row["split"]
+        if split not in {"train", "validation", "test"}:
+            raise ValueError(f"Invalid GAIA split {split!r} for {run}")
+        if run in split_by_run:
+            raise ValueError(f"Duplicate GAIA event ID in manifest: {run}")
+        split_by_run[run] = split
+    if set(dataset.run_ids) != set(split_by_run):
+        missing = sorted(set(dataset.run_ids) - set(split_by_run))
+        extra = sorted(set(split_by_run) - set(dataset.run_ids))
+        raise ValueError(f"GAIA manifest/dataset run mismatch; missing={missing}, extra={extra}")
+    indices = {"train": [], "validation": [], "test": []}
+    for idx, run in enumerate(dataset.run_ids):
+        indices[split_by_run[run]].append(idx)
+    empty = [name for name, values in indices.items() if not values]
+    if empty:
+        raise ValueError(f"GAIA manifest produced empty split(s): {empty}")
+    return (
+        Subset(dataset, indices["train"]),
+        Subset(dataset, indices["validation"]),
+        Subset(dataset, indices["test"]),
+    )
 
 
 def prepare_datasets(
@@ -84,12 +121,15 @@ def prepare_datasets(
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}
 
-    train_ds, val_ds, test_ds = sample_split(
-        dataset,
-        seed=seed,
-        train_ratio=train_ratio,
-        test_gets_remainder=dataset_dir.name == "AIOPS-2020",
-    )
+    if dataset_dir.name == "GAIA":
+        train_ds, val_ds, test_ds = _manifest_splits(dataset_dir, dataset)
+    else:
+        train_ds, val_ds, test_ds = sample_split(
+            dataset,
+            seed=seed,
+            train_ratio=train_ratio,
+            test_gets_remainder=dataset_dir.name == "AIOPS-2020",
+        )
 
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
@@ -124,11 +164,13 @@ def prepare_datasets(
             raise ValueError(
                 "spread_floor_frac is required for normalization='per_dataset_zscore'"
             )
+        normalization_margin = 3 if dataset_dir.name == "GAIA" else 50
         train_ds, val_ds, test_ds = normalize_dataset_per_dataset_zscore(
             train_ds,
             val_ds,
             test_ds,
             spread_floor_frac=spread_floor_frac,
+            margin=normalization_margin,
             baseline_window=baseline_window,
             use_run_correction=normalization_use_run_correction,
             use_train_global=normalization_use_train_global,
@@ -201,21 +243,26 @@ def collect_all_nodes(train_loader):
     return sorted(all_nodes)
 
 
-def collect_node_feature_indices(train_loader):
+def collect_node_feature_indices(train_loader, require_every_case):
     """
     Scan training samples and return, for each service node, the list of feature
     indices (into g.x) that are actually available for that node.
 
     Availability is determined by the node_feature_mask stored in each Data object.
-    The union of available features across all samples is used so that any feature
-    observed at least once for a node is included.
+    With require_every_case, a feature is kept for a node only when it is
+    available for that node in every training sample (intersection), so no
+    model ever reads a placeholder value. Otherwise the union across samples is
+    used so that any feature observed at least once for a node is included.
 
     Returns:
         dict[str, list[int]]  — {node_name: [feature_idx, ...]}
         Empty dict if no sample carries a node_feature_mask (backward-compat fallback).
     """
     node_masks: dict = {}
+    node_sample_counts: dict = {}
+    sample_count = 0
     for sample in train_loader:
+        sample_count += 1
         node_info = sample[0].node_info
         mask = sample[0].node_feature_mask
         mask_np = mask.cpu().numpy()  # [N, F_total]
@@ -223,13 +270,48 @@ def collect_node_feature_indices(train_loader):
             if info[1] == 1:  # service nodes only
                 node_idx = info[0]
                 node_mask = mask_np[node_idx]  # [F_total] bool
+                node_sample_counts[name] = node_sample_counts.get(name, 0) + 1
                 if name not in node_masks:
                     node_masks[name] = node_mask.copy()
+                elif require_every_case:
+                    node_masks[name] = node_masks[name] & node_mask
                 else:
-                    node_masks[name] = (
-                        node_masks[name] | node_mask
-                    )  # union across samples
+                    node_masks[name] = node_masks[name] | node_mask
+    if require_every_case:
+        absent = sorted(
+            name for name, count in node_sample_counts.items() if count != sample_count
+        )
+        if absent:
+            raise ValueError(
+                f"Nodes absent from some training samples cannot use per-case "
+                f"feature intersection: {absent}"
+            )
+        empty = sorted(name for name, mask in node_masks.items() if not mask.any())
+        if empty:
+            raise ValueError(
+                f"No feature is available in every training sample for nodes: {empty}"
+            )
     return {name: np.where(mask)[0].tolist() for name, mask in node_masks.items()}
+
+
+def validate_node_feature_availability(loader, node_feature_indices, split_name):
+    """Raise when a sample of `loader` lacks a feature a node model was fit on."""
+    for sample in loader:
+        sample = sample[0]
+        mask_np = sample.node_feature_mask.cpu().numpy()
+        for name, feat_idx in node_feature_indices.items():
+            if name not in sample.node_info:
+                raise ValueError(
+                    f"{split_name} sample {sample.run} has no node {name}"
+                )
+            node_mask = mask_np[sample.node_info[name][0]]
+            missing = [idx for idx in feat_idx if not node_mask[idx]]
+            if missing:
+                names = [sample.feature_names[idx] for idx in missing]
+                raise ValueError(
+                    f"{split_name} sample {sample.run} lacks {len(missing)} feature(s) "
+                    f"that node {name} was trained on: {names}"
+                )
 
 
 def setup_devices(splited_data, args):
@@ -253,7 +335,25 @@ def setup_devices(splited_data, args):
         print(f"  [{ds}] Node registry ({len(node_registry)} service nodes)")
 
         # --- Per-node available feature indices (empty dict = use all features) ---
-        node_feature_indices = collect_node_feature_indices(splited_data[ds]["train"])
+        require_every_case = ds == "GAIA"
+        node_feature_indices = collect_node_feature_indices(
+            splited_data[ds]["train"], require_every_case=require_every_case
+        )
+        if require_every_case:
+            for split_name in ("val", "test"):
+                validate_node_feature_availability(
+                    splited_data[ds][split_name], node_feature_indices, split_name
+                )
+            feature_names = first_seq[-1].feature_names
+            for name in node_registry:
+                used = set(node_feature_indices[name])
+                trace_used = sum(
+                    feature_names[idx].startswith("trace") for idx in used
+                )
+                print(
+                    f"  [{ds}] {name}: {len(used)} features in every training case "
+                    f"({trace_used} trace, {len(used) - trace_used} metric)"
+                )
         feat_counts = {
             n: len(node_feature_indices[n])
             for n in node_registry

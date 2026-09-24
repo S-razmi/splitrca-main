@@ -38,7 +38,9 @@ def _pagerank_rank(case: dict, config: AblationConfig) -> dict:
 
     scores = loss_map.mean(axis=(0, 2))  # (N,) — mean over T and F
 
-    topology_path = case["topology_path"] if dataset == "AIOPS-2020" else None
+    topology_path = (
+        case["topology_path"] if dataset in {"AIOPS-2020", "GAIA"} else None
+    )
     A, _ = build_microservice_graph(dataset, node_names, topology_path=topology_path)
     ranking = pagerank(W=A, anomaly_scores=scores, alpha=config.pagerank_alpha)
 

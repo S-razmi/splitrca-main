@@ -12,6 +12,7 @@ from preprocess.extract_samples import extract_samples, drain_logs
 from preprocess.metrics import find_common_features
 from preprocess.misc import get_processed_path
 from preprocess.aiops2020 import preprocess_aiops2020
+from preprocess.gaia import preprocess_gaia
 
 
 def drain_worker(task):
@@ -43,7 +44,8 @@ def process_run(task, processed_dir, input_freq):
 
 
 def main(args):
-    if "aiops-2020" in args.data_group:
+    normalized_groups = {group.lower() for group in args.data_group}
+    if "aiops-2020" in normalized_groups:
 
         output = preprocess_aiops2020(
             datapath=args.datapath,
@@ -53,6 +55,30 @@ def main(args):
             overwrite=args.overwrite,
         )
         print(f"AIOps-2020 preprocessing complete: {output}")
+        return
+
+    if "gaia" in normalized_groups:
+        if len(normalized_groups) != 1:
+            raise ValueError(
+                "GAIA preprocessing cannot be mixed with other data groups"
+            )
+        if args.gaia_source is None:
+            raise ValueError("--gaia_source is required for GAIA preprocessing")
+        if args.gaia_work_dir is None:
+            raise ValueError("--gaia_work_dir is required for GAIA preprocessing")
+        if args.mode != "extract":
+            raise ValueError("GAIA preprocessing supports only --mode extract")
+        if args.num_workers != 1:
+            raise ValueError("GAIA preprocessing requires --num_workers 1")
+        output = preprocess_gaia(
+            source_root=args.gaia_source,
+            work_dir=args.gaia_work_dir,
+            processed_dir=Path(args.processed_dir),
+            input_freq=args.input_freq,
+            case_ids=args.gaia_case_ids,
+            overwrite=args.overwrite,
+        )
+        print(f"GAIA preprocessing complete: {output}")
         return
 
     dataset_names = [phase for phase in Path(args.datapath).iterdir() if phase.is_dir()]
@@ -191,16 +217,34 @@ if __name__ == "__main__":
         help="Optional bounded list of official AIOps-2020 fault IDs (100-169).",
     )
     parser.add_argument(
+        "--gaia_source",
+        type=Path,
+        default="data/GAIA",
+        help="Required GAIA-DataSet-main source directory for GAIA preprocessing.",
+    )
+    parser.add_argument(
+        "--gaia_work_dir",
+        type=Path,
+        default="processed_data/tmp",
+        help="Required work directory for reconstructed GAIA split archives.",
+    )
+    parser.add_argument(
+        "--gaia_case_ids",
+        nargs="+",
+        default=None,
+        help="Optional exact eligible GAIA event IDs to preprocess.",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Explicitly replace existing AIOps-2020 case artifacts.",
+        help="Explicitly replace existing dataset case artifacts.",
     )
     parser.add_argument(
         "--data_group",
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["RE2-OB"],
+        default=["GAIA"],
     )
     parser.add_argument(  # Add --drain flag
         "--mode",
@@ -219,7 +263,7 @@ if __name__ == "__main__":
         "--input_freq",
         help="Input frequency for preprocessing",
         type=str,
-        default="1s",
+        default="30s",
     )
     parser.add_argument(
         "--num_shards",

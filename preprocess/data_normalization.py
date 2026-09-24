@@ -310,7 +310,9 @@ def normalize_dataset_per_dataset_zscore(
             x = item.x
 
             # [T]
-            y = item.y[0]
+            y = item.y
+            if y.dim() != 1:
+                raise ValueError(f"Expected 1-D labels [T], got shape {tuple(y.shape)}")
 
             # Find first anomaly
             anomaly_indices = torch.where(y == 1)[0]
@@ -431,7 +433,9 @@ def normalize_dataset_per_dataset_robust(
             x = item.x
 
             # [T]
-            y = item.y[0]
+            y = item.y
+            if y.dim() != 1:
+                raise ValueError(f"Expected 1-D labels [T], got shape {tuple(y.shape)}")
 
             # Find first anomaly
             anomaly_indices = torch.where(y == 1)[0]

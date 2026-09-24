@@ -27,7 +27,7 @@ from prettytable import PrettyTable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from model.client import balance_sample_labels, compute_classification_stats  # noqa: E402
-from model.scoring import detect, first_true, rank_nodes, zscore_hist  # noqa: E402
+from model.scoring import detect, first_true, rank_nodes, step_alarms, zscore_hist  # noqa: E402
 from utils.utils import freq_to_seconds  # noqa: E402
 
 SCORING_KEYS = [
@@ -80,13 +80,20 @@ def score_sample(s, p):
     service = torch.tensor(
         [bool(s["node_info"][name][1]) if name in s["node_info"] else False for name in s["registry"]]
     )
-    alarm, _ = detect(
-        z_log, warmup, p["z_thresh"], p["persist_k"], s["present"], service,
-        p["node_alarm_count"],
+    # Same as RCAClient.evaluate: per-step predictions (z > z_thresh) for the
+    # timestep metrics; the alarm fires after persist_k consecutive hot steps,
+    # and its first firing at or after injection is the detection and the
+    # triggered-RCA onset. Earlier firings are false alarms.
+    step_pred, _ = step_alarms(
+        z_log, warmup, p["z_thresh"], s["present"], service, p["node_alarm_count"]
     )
-    first_alarm = first_true(alarm)
-    post_alarm = first_true(alarm, s["onset_gt"])
-    pre = alarm[warmup : s["onset_gt"]]
+    trigger, _ = detect(
+        z_log, warmup, p["z_thresh"], p["persist_k"], s["present"], service,
+        p["node_alarm_count"], latch_broadcasts=False,
+    )
+    first_alarm = first_true(trigger)
+    post_alarm = first_true(trigger, s["onset_gt"])
+    pre = step_pred[warmup : s["onset_gt"]]
 
     def hits(onset):
         order, _, _ = rank_nodes(z_raw, onset, int(p["rca_window"]), s["present"])
@@ -95,14 +102,11 @@ def score_sample(s, p):
 
     oracle = hits(s["onset_gt"])
     lead = int(np.ceil(float(p["rca_pre_trigger_sec"]) / freq_to_seconds(p["input_freq"])))
-    trig = hits(max(warmup, first_alarm - lead)) if first_alarm is not None else [0.0, 0.0, 0.0]
-    T = alarm.shape[0]
-    latched = torch.zeros_like(alarm)
-    if first_alarm is not None:
-        latched[first_alarm:] = True
+    trig = hits(max(warmup, post_alarm - lead)) if post_alarm is not None else [0.0, 0.0, 0.0]
+    T = step_pred.shape[0]
     y_true, y_pred = balance_sample_labels(
         (torch.arange(T) >= s["onset_gt"]).long().tolist(),
-        latched.long().tolist(),
+        step_pred.long().tolist(),
         warmup,
         s["onset_gt"],
     )

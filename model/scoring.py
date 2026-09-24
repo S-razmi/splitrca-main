@@ -48,6 +48,59 @@ def zscore_hist(
     return z
 
 
+def feature_topk_zscore(
+    feature_err: torch.Tensor,
+    ref_end: int,
+    feature_mask: torch.Tensor,
+    present: torch.Tensor,
+    topk: int,
+    std_floor: float,
+) -> torch.Tensor:
+    """Per-node top-k mean of per-feature error z-scores.
+
+    Averaging the error over all features of a node lets a fault that moves a
+    handful of features vanish among hundreds of unaffected ones. Instead,
+    every (node, feature) error series is standardized against this run's own
+    steps [0, ref_end) — the normal period before the RCA window — and each
+    node's score at a step is the mean of its `topk` largest feature z-scores.
+
+    feature_err: [T, N, F] per-feature forecast error.
+    ref_end: end (exclusive) of the reference period; must satisfy 1 < ref_end <= T.
+    feature_mask: [N, F] bool — the features each node's model predicts.
+    present: [N] bool — nodes that exist in this run; absent nodes get z = 0.
+    Returns z [T, N].
+    """
+    if feature_err.dim() != 3:
+        raise ValueError(f"feature_err must be [T, N, F], got {tuple(feature_err.shape)}")
+    T, N, F = feature_err.shape
+    if feature_mask.shape != (N, F):
+        raise ValueError(
+            f"feature_mask must be {(N, F)}, got {tuple(feature_mask.shape)}"
+        )
+    if present.shape != (N,):
+        raise ValueError(f"present must be {(N,)}, got {tuple(present.shape)}")
+    if not 1 < ref_end <= T:
+        raise ValueError(f"ref_end must be in (1, T={T}], got {ref_end}")
+    if topk < 1:
+        raise ValueError(f"topk must be >= 1, got {topk}")
+    counts = feature_mask.sum(dim=1)
+    too_few = present & (counts < topk)
+    if too_few.any():
+        raise ValueError(
+            f"topk={topk} exceeds the feature count of node(s) "
+            f"{torch.nonzero(too_few, as_tuple=True)[0].tolist()} "
+            f"(counts {counts[too_few].tolist()})"
+        )
+    ref = feature_err[:ref_end]
+    mu = ref.mean(dim=0)
+    sd = ref.std(dim=0).clamp_min(std_floor)
+    z = (feature_err - mu) / sd
+    z = z.masked_fill(~feature_mask.unsqueeze(0), -math.inf)
+    scores = torch.zeros((T, N), dtype=feature_err.dtype, device=feature_err.device)
+    scores[:, present] = z[:, present].topk(topk, dim=2).values.mean(dim=2)
+    return scores
+
+
 def detect(
     z_log: torch.Tensor,
     warmup: int,
@@ -105,6 +158,40 @@ def detect(
         else node_alarm
     )
     alarm = node_broadcast.sum(dim=1) >= (node_alarm_count if use_quorum else 1)
+    return alarm, stat
+
+
+def step_alarms(
+    z_log: torch.Tensor,
+    warmup: int,
+    thresh: float,
+    present: torch.Tensor,
+    monitored: torch.Tensor,
+    node_alarm_count: int,
+):
+    """Per-step prediction: each step is judged on its own as it arrives.
+
+    A step is anomalous (1) iff at least ``node_alarm_count`` monitored nodes
+    have a log-error z above ``thresh`` at that step, else 0. Steps inside the
+    warm-up (used to calibrate the z-scores) are never anomalous. There is no
+    persistence and no latching.
+    Returns (step_alarm [T] bool, max_monitored_z [T] float).
+    """
+    if z_log.dim() != 2:
+        raise ValueError(f"z_log must be [T, N], got {tuple(z_log.shape)}")
+    if present.shape != (z_log.shape[1],) or monitored.shape != present.shape:
+        raise ValueError("present and monitored must both be [N]")
+    if node_alarm_count < 1:
+        raise ValueError(f"node_alarm_count must be >= 1, got {node_alarm_count}")
+    T = z_log.shape[0]
+    if not 0 <= warmup <= T:
+        raise ValueError(f"warmup must be in [0, T={T}], got {warmup}")
+    nodes = present.bool() & monitored.bool()
+    if not nodes.any():
+        raise ValueError("no present node is monitored for detection")
+    stat = z_log[:, nodes].max(dim=1).values
+    alarm = (z_log[:, nodes] > thresh).sum(dim=1) >= node_alarm_count
+    alarm[:warmup] = False
     return alarm, stat
 
 

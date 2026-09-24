@@ -141,9 +141,10 @@ def build_microservice_graph(dataset, nodes, topology_path=None):
         List of edges (src,dst)
     """
     # Compute PageRank Topology Ranking
-    is_aiops2020 = dataset.upper() == "AIOPS-2020"
-    if is_aiops2020:
+    if dataset.upper() == "AIOPS-2020":
         dataset = "aiops2020"
+    elif dataset.upper() == "GAIA":
+        dataset = "gaia"
     elif "OB" in dataset or "onlineboutique" in dataset.lower():
         dataset = "onlineboutique"
     elif "TT" in dataset or "trainticket" in dataset.lower():
@@ -160,23 +161,23 @@ def build_microservice_graph(dataset, nodes, topology_path=None):
     # ONLINE BOUTIQUE
     # ============================
 
-    if dataset.lower() == "aiops2020":
+    if dataset.lower() in {"aiops2020", "gaia"}:
         if topology_path is None:
-            raise ValueError("AIOPS-2020 requires an explicit topology_path")
+            raise ValueError(f"{dataset.upper()} requires an explicit topology_path")
         topology_path = Path(topology_path)
         if not topology_path.is_file():
-            raise FileNotFoundError(f"AIOPS-2020 topology not found: {topology_path}")
+            raise FileNotFoundError(f"{dataset.upper()} topology not found: {topology_path}")
         with topology_path.open(newline="") as stream:
             reader = csv.DictReader(stream)
             required = {"caller", "callee", "kind"}
             if set(reader.fieldnames or []) != required:
                 raise ValueError(
-                    f"AIOPS-2020 topology must have columns {sorted(required)}, "
+                    f"{dataset.upper()} topology must have columns {sorted(required)}, "
                     f"got {reader.fieldnames}"
                 )
             edges = [(row["caller"], row["callee"]) for row in reader]
         if not edges:
-            raise ValueError(f"AIOPS-2020 topology is empty: {topology_path}")
+            raise ValueError(f"{dataset.upper()} topology is empty: {topology_path}")
 
     elif dataset.lower() == "onlineboutique":
 
@@ -293,7 +294,7 @@ def build_microservice_graph(dataset, nodes, topology_path=None):
 
     else:
         raise ValueError(
-            "Dataset must be: AIOPS-2020 | trainticket | sockshop | onlineboutique"
+            "Dataset must be: AIOPS-2020 | GAIA | trainticket | sockshop | onlineboutique"
         )
 
     # ============================

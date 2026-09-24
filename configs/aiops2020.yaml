@@ -54,6 +54,12 @@ ad_use_quorum: true
 ad_latch_broadcasts: true
 rca_window: 300
 rca_pre_trigger_sec: 60
+# RCA node evidence: node_mean = z-score of the all-feature mean error;
+# feature_topk = mean of each node's top-k per-feature error z-scores, each
+# feature standardized against the run's steps before the RCA onset.
+rca_score: node_mean
+rca_feature_topk: null
+rca_feature_std_floor: null
 ad_window: 10
 rca_lookback: 0
 
