@@ -43,36 +43,42 @@ from preprocess.data_normalization import (
 
 warnings.filterwarnings("ignore")
 
+# Datasets whose preprocessor writes the train/validation/test assignment into
+# dataset_manifest.json (instead of a random split at load time).
+MANIFEST_SPLIT_DATASETS = {"GAIA", "RCABENCH-AA"}
+# Steps immediately before the fault excluded from per_dataset_zscore stats.
+NORMALIZATION_MARGIN_STEPS = {"GAIA": 3, "RCABENCH-AA": 6}
+
 
 def _manifest_splits(dataset_dir: Path, dataset: FaultsDataset):
     manifest_path = dataset_dir / "dataset_manifest.json"
     if not manifest_path.is_file():
-        raise FileNotFoundError(f"GAIA split manifest not found: {manifest_path}")
+        raise FileNotFoundError(f"Split manifest not found: {manifest_path}")
     manifest = json.loads(manifest_path.read_text())
     rows = manifest.get("cases")
     if not isinstance(rows, list) or not rows:
-        raise ValueError(f"GAIA manifest has no non-empty cases list: {manifest_path}")
+        raise ValueError(f"Manifest has no non-empty cases list: {manifest_path}")
     split_by_run = {}
     for row in rows:
         if set(row) != {"event_id", "root_cause", "fault_type", "inject_time", "split"}:
-            raise ValueError(f"Unexpected GAIA manifest case schema: {sorted(row)}")
+            raise ValueError(f"Unexpected manifest case schema: {sorted(row)}")
         run = row["event_id"]
         split = row["split"]
         if split not in {"train", "validation", "test"}:
-            raise ValueError(f"Invalid GAIA split {split!r} for {run}")
+            raise ValueError(f"Invalid split {split!r} for {run}")
         if run in split_by_run:
-            raise ValueError(f"Duplicate GAIA event ID in manifest: {run}")
+            raise ValueError(f"Duplicate event ID in manifest: {run}")
         split_by_run[run] = split
     if set(dataset.run_ids) != set(split_by_run):
         missing = sorted(set(dataset.run_ids) - set(split_by_run))
         extra = sorted(set(split_by_run) - set(dataset.run_ids))
-        raise ValueError(f"GAIA manifest/dataset run mismatch; missing={missing}, extra={extra}")
+        raise ValueError(f"Manifest/dataset run mismatch; missing={missing}, extra={extra}")
     indices = {"train": [], "validation": [], "test": []}
     for idx, run in enumerate(dataset.run_ids):
         indices[split_by_run[run]].append(idx)
     empty = [name for name, values in indices.items() if not values]
     if empty:
-        raise ValueError(f"GAIA manifest produced empty split(s): {empty}")
+        raise ValueError(f"Manifest produced empty split(s): {empty}")
     return (
         Subset(dataset, indices["train"]),
         Subset(dataset, indices["validation"]),
@@ -121,7 +127,7 @@ def prepare_datasets(
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}
 
-    if dataset_dir.name == "GAIA":
+    if dataset_dir.name in MANIFEST_SPLIT_DATASETS:
         train_ds, val_ds, test_ds = _manifest_splits(dataset_dir, dataset)
     else:
         train_ds, val_ds, test_ds = sample_split(
@@ -164,7 +170,7 @@ def prepare_datasets(
             raise ValueError(
                 "spread_floor_frac is required for normalization='per_dataset_zscore'"
             )
-        normalization_margin = 3 if dataset_dir.name == "GAIA" else 50
+        normalization_margin = NORMALIZATION_MARGIN_STEPS.get(dataset_dir.name, 50)
         train_ds, val_ds, test_ds = normalize_dataset_per_dataset_zscore(
             train_ds,
             val_ds,

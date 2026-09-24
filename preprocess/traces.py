@@ -208,10 +208,12 @@ def _longest_paths(dur, parent):
             continue
 
         stack = [start]
+        on_stack = {start}
         while stack:
             s = stack[-1]
             if s in best_len:
                 stack.pop()
+                on_stack.discard(s)
                 continue
 
             p = parent.get(s)
@@ -219,12 +221,18 @@ def _longest_paths(dur, parent):
                 best_len[s] = dur[s]
                 best_prev[s] = None
                 stack.pop()
+                on_stack.discard(s)
             elif p in best_len:
                 best_len[s] = dur[s] + best_len[p]
                 best_prev[s] = p
                 stack.pop()
+                on_stack.discard(s)
+            elif p in on_stack:
+                # Without this check a parent cycle grows the stack forever.
+                raise ValueError(f"span parent chain contains a cycle through span {p!r}")
             else:
                 stack.append(p)
+                on_stack.add(p)
 
     return best_len, best_prev
 

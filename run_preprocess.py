@@ -13,6 +13,7 @@ from preprocess.metrics import find_common_features
 from preprocess.misc import get_processed_path
 from preprocess.aiops2020 import preprocess_aiops2020
 from preprocess.gaia import preprocess_gaia
+from preprocess.rcabench import INPUT_FREQ as RCABENCH_INPUT_FREQ, preprocess_rcabench
 
 
 def drain_worker(task):
@@ -55,6 +56,26 @@ def main(args):
             overwrite=args.overwrite,
         )
         print(f"AIOps-2020 preprocessing complete: {output}")
+        return
+
+    if "rcabench-aa" in normalized_groups:
+        if len(normalized_groups) != 1:
+            raise ValueError("RCABench preprocessing cannot be mixed with other data groups")
+        if args.mode != "extract":
+            raise ValueError("RCABench preprocessing supports only --mode extract")
+        if args.input_freq != RCABENCH_INPUT_FREQ:
+            raise ValueError(
+                f"RCABench preprocessing uses --input_freq {RCABENCH_INPUT_FREQ}, "
+                f"got {args.input_freq!r}"
+            )
+        output = preprocess_rcabench(
+            datapath=Path(args.datapath),
+            processed_dir=Path(args.processed_dir),
+            case_ids=args.rcabench_case_ids,
+            overwrite=args.overwrite,
+            num_workers=args.num_workers,
+        )
+        print(f"RCABench preprocessing complete: {output}")
         return
 
     if "gaia" in normalized_groups:
@@ -233,6 +254,12 @@ if __name__ == "__main__":
         nargs="+",
         default=None,
         help="Optional exact eligible GAIA event IDs to preprocess.",
+    )
+    parser.add_argument(
+        "--rcabench_case_ids",
+        nargs="+",
+        default=None,
+        help="Optional exact RCABench case directory names to preprocess.",
     )
     parser.add_argument(
         "--overwrite",

@@ -484,9 +484,14 @@ class RCAClient:
         window_size = int(self.args.window_size)
         horizon = int(self.args.horizon)
         step_offset = window_size + horizon - 1
-        onset_offsets = [int(onset) + step_offset - int(t_fault) for onset in onsets]
-        window_sec = int(self.args.rca_window) * freq_to_seconds(self.args.input_freq)
-        if self.name in {"AIOPS-2020", "GAIA"}:
+        # Onsets are step indices; the edge tables are indexed in seconds
+        # relative to injection.
+        step_sec = freq_to_seconds(self.args.input_freq)
+        onset_offsets = [
+            int((int(onset) + step_offset - int(t_fault)) * step_sec) for onset in onsets
+        ]
+        window_sec = int(self.args.rca_window) * step_sec
+        if self.name in {"AIOPS-2020", "GAIA", "RCABENCH-AA"}:
             by_offset = build_window_edge_summaries_from_parquet(
                 edge_parquet=Path(sample.artifact_dir) / "trace_edges.parquet",
                 onset_offsets_sec=onset_offsets,
@@ -544,7 +549,7 @@ class RCAClient:
 
         cfg = SimplePageRankConfig(alpha=float(self.args.pagerank_alpha))
         topology_path = None
-        if self.name in {"AIOPS-2020", "GAIA"}:
+        if self.name in {"AIOPS-2020", "GAIA", "RCABENCH-AA"}:
             topology_path = Path(sample.artifact_dir).parents[1] / "topology_edges.csv"
         out = rank_by_simple_pagerank(
             node_names=list(self.node_registry),
