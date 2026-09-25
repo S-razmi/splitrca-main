@@ -58,9 +58,11 @@ def main(args):
         print(f"AIOps-2020 preprocessing complete: {output}")
         return
 
-    if "rcabench-aa" in normalized_groups:
+    if "rcabench" in normalized_groups:
         if len(normalized_groups) != 1:
-            raise ValueError("RCABench preprocessing cannot be mixed with other data groups")
+            raise ValueError(
+                "RCABench preprocessing cannot be mixed with other data groups"
+            )
         if args.mode != "extract":
             raise ValueError("RCABench preprocessing supports only --mode extract")
         if args.input_freq != RCABENCH_INPUT_FREQ:
@@ -212,7 +214,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--num_workers",
         type=int,
-        default=1,
+        default=4,
         help="Number of workers for parallel processing.",
     )
     parser.add_argument("--batch_size", type=int, default=1, help="Batch size.")
@@ -271,7 +273,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["GAIA"],
+        default=["rcabench"],
     )
     parser.add_argument(  # Add --drain flag
         "--mode",
@@ -290,7 +292,7 @@ if __name__ == "__main__":
         "--input_freq",
         help="Input frequency for preprocessing",
         type=str,
-        default="30s",
+        default="5s",
     )
     parser.add_argument(
         "--num_shards",

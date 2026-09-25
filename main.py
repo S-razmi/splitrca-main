@@ -141,7 +141,7 @@ if __name__ == "__main__":
     config_parser.add_argument(
         "--config",
         type=str,
-        default="configs/gaia.yaml",
+        default="configs/default.yaml",
         help="Path to a YAML file of default argument values.",
     )
     config_args, _ = config_parser.parse_known_args()

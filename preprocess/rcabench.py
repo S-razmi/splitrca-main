@@ -34,9 +34,9 @@ from preprocess.aiops2020 import TRACE_FEATURES
 from preprocess.traces import prep_trace_tt_ob
 from utils.h5_io import save_sequence_h5
 
-DATASET_NAME = "RCABENCH-AA"
+DATASET_NAME = "RCABENCH"
 PHASE_NAME = "RCABENCH"
-SOURCE_DIRNAME = "rcabench-absolute_anomaly"
+SOURCE_DIRNAME = "rcabench"
 INPUT_FREQ = "5s"
 STEP_SECONDS = 5
 NORMAL_SECONDS = 240
@@ -46,8 +46,24 @@ FAULT_SECONDS = 225
 NORMAL_STEPS = NORMAL_SECONDS // STEP_SECONDS
 FAULT_STEPS = FAULT_SECONDS // STEP_SECONDS
 SEQUENCE_STEPS = NORMAL_STEPS + FAULT_STEPS
-# Causal forward fill across export gaps (series report every 5-60 s).
-FFILL_LIMIT_STEPS = 12
+# A gauge value is held until its next export. The OpenTelemetry Java agent
+# exports every AGENT_EXPORT_SECONDS (60 s = 12 steps); a tick can land one bin
+# later than 12 steps after the previous one, so the hold is 14 steps (70 s).
+# Beyond it the series has no data (e.g. a killed pod stopped reporting): 0.
+GAUGE_HOLD_STEPS = 14
+AGENT_EXPORT_SECONDS = 60.0
+# Export ticks of one pod land within this many seconds of the 60 s grid.
+AGENT_TICK_TOLERANCE_SECONDS = 2.0
+# The kubelet refreshes its stats every 15 s while the collector exports every
+# 5 s, so a counter repeats its value for two exports out of three (measured:
+# median 15.0 s between changes of container.cpu.time). Rates are computed
+# between value changes; a counter unchanged for two refreshes is idle (rate 0).
+KUBELET_REFRESH_SECONDS = 15.0
+COUNTER_IDLE_STEPS = int(2 * KUBELET_REFRESH_SECONDS // 5)
+# The steps before a series' first value are filled with that value only when it
+# arrives within this many steps (always pre-injection, NORMAL_STEPS = 48). A
+# series first seen later is treated as unobserved in the case.
+LEADING_FILL_MAX_STEPS = GAUGE_HOLD_STEPS
 MIN_TRACE_BINS_PER_CLASS = 10
 SPLIT_FRACTIONS = (0.4, 0.3)  # train, validation; test gets the remainder
 
@@ -134,41 +150,33 @@ FAULT_TYPES = {
 }
 
 # --- Metric feature axis -----------------------------------------------------
-# Gauges (normal_metrics): mean per 5 s bin.
+# Gauges (normal_metrics): mean per 5 s bin, held until the next export.
 GAUGE_METRICS = (
     "container.cpu.usage",
     "container.filesystem.usage",
-    "container.memory.available",
-    "container.memory.major_page_faults",
-    "container.memory.page_faults",
     "container.memory.rss",
     "container.memory.usage",
-    "container.memory.working_set",
     "jvm.cpu.recent_utilization",
-    "jvm.system.cpu.load_1m",
-    "jvm.system.cpu.utilization",
     "k8s.container.ready",
-    "k8s.container.restarts",
-    "k8s.deployment.available",
-    "k8s.pod.cpu.node.utilization",
     "k8s.pod.cpu.usage",
-    "k8s.pod.cpu_limit_utilization",
-    "k8s.pod.filesystem.usage",
-    "k8s.pod.memory.available",
-    "k8s.pod.memory.major_page_faults",
-    "k8s.pod.memory.node.utilization",
-    "k8s.pod.memory.page_faults",
     "k8s.pod.memory.rss",
     "k8s.pod.memory.usage",
-    "k8s.pod.memory.working_set",
-    "k8s.pod.memory_limit_utilization",
-    "k8s.pod.phase",
-    "k8s.replicaset.available",
-    "k8s.statefulset.current_pods",
     "k8s.statefulset.ready_pods",
     "queueSize",
 )
-# Static configuration or values derivable from another kept metric.
+# Exported as gauges but cumulative (page faults and restarts since container
+# start; bytes written to the pod filesystem, which only grows between log
+# rotations): per-second increase rate, like COUNTER_METRICS.
+CUMULATIVE_GAUGE_METRICS = (
+    "container.memory.major_page_faults",
+    "container.memory.page_faults",
+    "k8s.container.restarts",
+    "k8s.pod.filesystem.usage",
+    "k8s.pod.memory.major_page_faults",
+    "k8s.pod.memory.page_faults",
+)
+# Static configuration, host-level, or an exact copy of a kept metric within
+# every series (Pearson |r| = 1.000 at the 10th percentile over (case, node)).
 EXCLUDED_GAUGE_METRICS = frozenset(
     {
         "container.filesystem.available",
@@ -188,18 +196,31 @@ EXCLUDED_GAUGE_METRICS = frozenset(
         "hubble_http_request_duration_p90_seconds",
         "hubble_http_request_duration_p95_seconds",
         "hubble_http_request_duration_p99_seconds",
+        # Copies of container.memory.usage / k8s.pod.memory.usage.
+        "container.memory.available",
+        "container.memory.working_set",
+        "k8s.pod.memory.available",
+        "k8s.pod.memory.working_set",
+        "k8s.pod.memory.node.utilization",
+        "k8s.pod.memory_limit_utilization",
+        # Copies of k8s.pod.cpu.usage.
+        "k8s.pod.cpu.node.utilization",
+        "k8s.pod.cpu_limit_utilization",
+        # Copies of k8s.container.ready / k8s.statefulset.ready_pods.
+        "k8s.pod.phase",
+        "k8s.deployment.available",
+        "k8s.replicaset.available",
+        "k8s.statefulset.current_pods",
+        # Load and CPU of the worker node the JVM runs on, not of the service:
+        # services on one node report the same value (CV 0.04 vs 0.60 across nodes).
+        "jvm.system.cpu.load_1m",
+        "jvm.system.cpu.utilization",
     }
 )
 # Monotonic counters (normal_metrics_sum): per-second increase rate. The export
 # drops some attributes (e.g. network direction), so rows sharing a pod and a
 # timestamp are summed first; that sum is monotonic per pod.
-COUNTER_METRICS = (
-    "container.cpu.time",
-    "db.client.connections.timeouts",
-    "k8s.pod.cpu.time",
-    "k8s.pod.network.errors",
-    "k8s.pod.network.io",
-)
+COUNTER_METRICS = ("k8s.pod.network.io",)
 # Up-down sums (normal_metrics_sum) that behave as gauges.
 SUM_GAUGE_METRICS = (
     "db.client.connections.pending_requests",
@@ -214,6 +235,13 @@ SUM_GAUGE_METRICS = (
 # or telemetry-pipeline internals.
 EXCLUDED_SUM_METRICS = frozenset(
     {
+        # CPU time: container.cpu.usage / k8s.pod.cpu.usage carry its rate.
+        "container.cpu.time",
+        "k8s.pod.cpu.time",
+        # Zero in every case, normal and fault window.
+        "k8s.pod.network.errors",
+        # Reported by one service in < 1% of cases, never in the normal window.
+        "db.client.connections.timeouts",
         "db.client.connections.idle.min",
         "db.client.connections.max",
         "jvm.buffer.count",
@@ -237,25 +265,39 @@ EXCLUDED_SUM_METRICS = frozenset(
         "hubble_tcp_flags_total",
     }
 )
-# Delta-temporality histograms: every export carries the count and sum of the
-# interval since the previous export. Features: requests/s and mean duration.
+# Delta-temporality histograms exported by the Java agent on its 60 s tick: an
+# export carries the count and sum of the interval since the pod's previous
+# tick, and a tick without an export for a metric means no events in it.
+# Features: events/s and mean duration.
 HISTOGRAM_METRICS = (
-    "db.client.connections.create_time",
     "db.client.connections.use_time",
     "db.client.connections.wait_time",
     "http.client.request.duration",
     "http.server.request.duration",
     "jvm.gc.duration",
 )
-EXCLUDED_HISTOGRAM_METRICS = frozenset({"hubble_http_request_duration_seconds"})
+EXCLUDED_HISTOGRAM_METRICS = frozenset(
+    {
+        "hubble_http_request_duration_seconds",
+        # First reported ~330 s into a case (after injection) by one service.
+        "db.client.connections.create_time",
+    }
+)
+# Every connection use has exactly one wait: equals use_time.rate.
+EXCLUDED_HISTOGRAM_FEATURES = frozenset({"db.client.connections.wait_time.rate"})
 ERROR_LOG_LEVELS = frozenset({"ERROR", "SEVERE"})
 LOG_FEATURES = ("log_volume", "log_volume_error")
 
 METRIC_FEATURES = (
     list(GAUGE_METRICS)
-    + [f"{m}.rate" for m in COUNTER_METRICS]
+    + [f"{m}.rate" for m in CUMULATIVE_GAUGE_METRICS + COUNTER_METRICS]
     + list(SUM_GAUGE_METRICS)
-    + [f"{m}.{s}" for m in HISTOGRAM_METRICS for s in ("rate", "mean")]
+    + [
+        f"{m}.{s}"
+        for m in HISTOGRAM_METRICS
+        for s in ("rate", "mean")
+        if f"{m}.{s}" not in EXCLUDED_HISTOGRAM_FEATURES
+    ]
 )
 FEATURE_NAMES = list(TRACE_FEATURES) + METRIC_FEATURES + list(LOG_FEATURES)
 
@@ -295,7 +337,9 @@ def load_case(source_dir: Path) -> RCABenchCase:
     abnormal_start = int(env["ABNORMAL_START"])
     abnormal_end = int(env["ABNORMAL_END"])
     if normal_end - normal_start != NORMAL_SECONDS:
-        raise ValueError(f"{source_dir.name}: normal window is {normal_end - normal_start}s")
+        raise ValueError(
+            f"{source_dir.name}: normal window is {normal_end - normal_start}s"
+        )
     if normal_end != abnormal_start:
         raise ValueError(f"{source_dir.name}: gap between normal and abnormal windows")
     if abnormal_end - abnormal_start < FAULT_SECONDS:
@@ -352,21 +396,30 @@ def _resolve_service(frame: pd.DataFrame) -> pd.Series:
         sub["attr.k8s.container.name"].isin(NODES)
     )
     by_pod = sub["attr.k8s.pod.name"].map(lambda n: _owner_from_name(n, (2, 1)))
-    by_replicaset = sub["attr.k8s.replicaset.name"].map(lambda n: _owner_from_name(n, (1,)))
+    by_replicaset = sub["attr.k8s.replicaset.name"].map(
+        lambda n: _owner_from_name(n, (1,))
+    )
     resolved = by_container.fillna(by_pod).fillna(by_replicaset)
     service.loc[missing] = resolved
     return service
 
 
 def _own_rows(
-    frame: pd.DataFrame, case: RCABenchCase, declared, excluded, label, resolve_owner: bool
+    frame: pd.DataFrame,
+    case: RCABenchCase,
+    declared,
+    excluded,
+    label,
+    resolve_owner: bool,
 ):
     frame = frame[frame["attr.k8s.namespace.name"] == case.namespace]
     if resolve_owner:
         frame = frame.assign(service_name=_resolve_service(frame))
     unknown = set(frame["metric"].unique()) - set(declared) - set(excluded)
     if unknown:
-        raise ValueError(f"{case.case_id}: undeclared {label} metrics {sorted(unknown)}")
+        raise ValueError(
+            f"{case.case_id}: undeclared {label} metrics {sorted(unknown)}"
+        )
     frame = frame[frame["metric"].isin(declared) & frame["service_name"].isin(NODES)]
     rel = (frame["time"].astype("int64") / 1e9) - case.normal_start
     frame = frame.assign(rel=rel, bin=np.floor(rel / STEP_SECONDS).astype(int))
@@ -377,91 +430,223 @@ def _pod_key(frame: pd.DataFrame) -> pd.Series:
     return frame["attr.k8s.pod.name"].fillna("")
 
 
-def _gauge_bins(frame: pd.DataFrame, value: str = "value") -> pd.DataFrame:
-    """[service, metric, bin] -> mean over pods of the per-pod bin mean."""
-    frame = frame.assign(pod=_pod_key(frame))
-    # Rows collapsed by attribute loss share (pod, time): sum them.
-    per_time = frame.groupby(["service_name", "metric", "pod", "rel", "bin"], sort=False)[
-        value
-    ].sum()
-    per_pod = per_time.groupby(level=["service_name", "metric", "pod", "bin"]).mean()
-    return per_pod.groupby(level=["service_name", "metric", "bin"]).mean().rename("v").reset_index()
-
-
-def _counter_bins(frame: pd.DataFrame) -> pd.DataFrame:
-    """[service, metric, bin] -> summed per-second increase over the pods."""
-    frame = frame.assign(pod=_pod_key(frame))
-    per_time = (
-        frame.groupby(["service_name", "metric", "pod", "rel", "bin"], sort=False)["value"]
-        .sum()
-        .reset_index()
-        .sort_values("rel")
+def _step_series(bins, values, hold: int) -> np.ndarray:
+    """Dense [SEQUENCE_STEPS] series: each value (values sharing a bin are
+    averaged) holds from its bin until the next value's bin, and for at most
+    `hold` further steps. NaN where no value holds; a NaN value (unknown)
+    ends the previous value's hold."""
+    per_bin = (
+        pd.Series(np.asarray(values, dtype=float)).groupby(np.asarray(bins)).mean()
     )
-    g = per_time.groupby(["service_name", "metric", "pod"], sort=False)
-    dv = g["value"].diff()
-    dt = g["rel"].diff()
-    rate = dv / dt
-    # A decrease is a counter reset (e.g. a restarted container): no rate.
-    per_time["v"] = rate.where((dv >= 0) & (dt > 0))
-    per_time = per_time.dropna(subset=["v"])
-    per_pod = per_time.groupby(["service_name", "metric", "pod", "bin"])["v"].mean()
-    out = per_pod.groupby(level=["service_name", "metric", "bin"]).sum().reset_index()
-    out["metric"] = out["metric"] + ".rate"
+    out = np.full(SEQUENCE_STEPS, np.nan)
+    starts = per_bin.index.to_numpy()
+    ends = np.minimum(np.r_[starts[1:], SEQUENCE_STEPS], starts + hold + 1)
+    for start, end, value in zip(starts, ends, per_bin.to_numpy()):
+        out[start:end] = value
     return out
 
 
-def _histogram_bins(frame: pd.DataFrame) -> pd.DataFrame:
-    """Delta histograms -> requests/s and mean duration per [service, metric, bin]."""
+def _nan_sum(stack: np.ndarray) -> np.ndarray:
+    """Sum over axis 0 ignoring NaN; NaN where every entry is NaN."""
+    known = ~np.isnan(stack)
+    return np.where(known.any(axis=0), np.where(known, stack, 0.0).sum(axis=0), np.nan)
+
+
+def _nan_mean(stack: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    """(Weighted) mean over axis 0 ignoring NaN; NaN where every entry is NaN."""
+    known = ~np.isnan(stack)
+    w = known.astype(float) if weights is None else np.where(known, weights, 0.0)
+    total = w.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(
+            total > 0, (np.where(known, stack, 0.0) * w).sum(axis=0) / total, np.nan
+        )
+
+
+def _gauge_series(frame: pd.DataFrame) -> dict:
+    """{(service, metric): dense series}: mean over pods of the per-pod bin
+    mean, held until the next export (GAUGE_HOLD_STEPS at most)."""
+    frame = frame.assign(pod=_pod_key(frame))
+    # Rows collapsed by attribute loss share (pod, time): sum them.
+    per_time = frame.groupby(
+        ["service_name", "metric", "pod", "rel", "bin"], sort=False
+    )["value"].sum()
+    per_pod = per_time.groupby(level=["service_name", "metric", "pod", "bin"]).mean()
+    per_bin = per_pod.groupby(level=["service_name", "metric", "bin"]).mean()
+    return {
+        (service, metric): _step_series(
+            grp.index.get_level_values("bin"), grp.to_numpy(), GAUGE_HOLD_STEPS
+        )
+        for (service, metric), grp in per_bin.groupby(
+            level=["service_name", "metric"], sort=False
+        )
+    }
+
+
+def _counter_series(frame: pd.DataFrame) -> dict:
+    """{(service, metric.rate): dense series}: per-second increase summed over pods.
+
+    The kubelet refreshes a counter every KUBELET_REFRESH_SECONDS while the
+    collector exports every 5 s, so the rate is taken between consecutive
+    value changes (dv/dt over the time between them) and held until the next
+    change. A counter unchanged for COUNTER_IDLE_STEPS after its first export
+    is idle: rate 0. A decrease is a counter reset (restarted container): no
+    rate at that point.
+    """
+    frame = frame.assign(pod=_pod_key(frame))
     per_time = (
-        frame.groupby(["service_name", "metric", "rel", "bin"], sort=False)[["count", "sum"]]
+        frame.groupby(["service_name", "metric", "pod", "rel", "bin"], sort=False)[
+            "value"
+        ]
         .sum()
         .reset_index()
         .sort_values("rel")
     )
-    dt = per_time.groupby(["service_name", "metric"], sort=False)["rel"].diff()
-    per_time["rate"] = (per_time["count"] / dt).where(dt > 0)
-    per_time["mean"] = (per_time["sum"] / per_time["count"]).where(per_time["count"] > 0)
-    rows = []
-    for stat in ("rate", "mean"):
-        part = per_time.dropna(subset=[stat])
-        agg = part.groupby(["service_name", "metric", "bin"])[stat].mean().rename("v").reset_index()
-        agg["metric"] = agg["metric"] + f".{stat}"
-        rows.append(agg)
-    return pd.concat(rows, ignore_index=True)
+    steps = np.arange(SEQUENCE_STEPS)
+    out = {}
+    for (service, metric), grp in per_time.groupby(
+        ["service_name", "metric"], sort=False
+    ):
+        pods = []
+        for _, pod in grp.groupby("pod", sort=False):
+            v, t, b = (pod[c].to_numpy() for c in ("value", "rel", "bin"))
+            changed = np.r_[True, np.diff(v) != 0]  # the first export is the baseline
+            v, t, b = v[changed], t[changed], b[changed]
+            dv, dt = np.diff(v), np.diff(t)
+            rate = np.where(dv >= 0, dv / dt, np.nan)
+            dense = (
+                _step_series(b[1:], rate, COUNTER_IDLE_STEPS)
+                if len(rate)
+                else np.full(SEQUENCE_STEPS, np.nan)
+            )
+            idle = steps >= b[0] + COUNTER_IDLE_STEPS
+            pods.append(np.where(np.isnan(dense) & idle, 0.0, dense))
+        out[(service, f"{metric}.rate")] = _nan_sum(np.vstack(pods))
+    return out
 
 
-def _fill_axis(values: pd.DataFrame, features: list[str]):
-    """Long [service, metric, bin, v] -> x [T, N, F] and mask [N, F].
+def _agent_ticks(sums: pd.DataFrame, hists: pd.DataFrame) -> dict:
+    """{(service, pod): sorted export times}. Every Java-agent metric of a pod
+    (jvm.* sums, histograms) is exported on the same tick; jvm.* sums are
+    exported on every tick, histograms only when they recorded events."""
+    agent = sums[sums["metric"].str.startswith("jvm.")]
+    rows = pd.concat(
+        [
+            agent[["service_name", "rel"]].assign(pod=_pod_key(agent)),
+            hists[["service_name", "rel"]].assign(pod=_pod_key(hists)),
+        ],
+        ignore_index=True,
+    )
+    rows["tick"] = rows["rel"].round(3)
+    return {
+        key: np.sort(grp["tick"].unique())
+        for key, grp in rows.groupby(["service_name", "pod"], sort=False)
+    }
 
-    A node/feature is available when it was observed during the normal window.
-    Gaps are forward-filled causally up to FFILL_LIMIT_STEPS; a leading gap is
-    filled with the first observation; anything still missing (e.g. a killed
-    pod that stopped reporting) is 0.
+
+def _tick_intervals(ticks: np.ndarray, case_id: str, key) -> np.ndarray:
+    """Seconds covered by the delta export at each tick; NaN where unknown.
+
+    An export covers the time since the pod's previous tick. The first tick in
+    the window covers AGENT_EXPORT_SECONDS only when the pod was already
+    exporting at the window start (tick within the first interval); a tick
+    after a gap (pod restart) covers an unknown span.
+    """
+    tol = AGENT_TICK_TOLERANCE_SECONDS
+    gaps = np.diff(ticks)
+    if len(gaps) >= 2 and abs(np.median(gaps) - AGENT_EXPORT_SECONDS) > tol:
+        raise ValueError(
+            f"{case_id}: agent ticks of {key} are {np.median(gaps):.1f}s apart, "
+            f"expected {AGENT_EXPORT_SECONDS:.0f}s"
+        )
+    interval = np.full(len(ticks), np.nan)
+    if ticks[0] <= AGENT_EXPORT_SECONDS + tol:
+        interval[0] = AGENT_EXPORT_SECONDS
+    regular = np.abs(gaps - AGENT_EXPORT_SECONDS) <= tol
+    interval[1:][regular] = gaps[regular]
+    return interval
+
+
+def _histogram_series(hists: pd.DataFrame, ticks: dict, case_id: str) -> dict:
+    """{(service, metric.rate|.mean): dense series} from delta histograms.
+
+    Per pod and tick: rate = count / covered seconds (a tick without an export
+    recorded no events: rate 0), mean = sum / count (a tick without events
+    keeps the previous mean). Each tick's value holds until the next tick.
+    Over pods: rates are summed, means weighted by rate.
+    """
+    hists = hists.assign(pod=_pod_key(hists), tick=hists["rel"].round(3))
+    per_tick = hists.groupby(["service_name", "metric", "pod", "tick"], sort=False)[
+        ["count", "sum"]
+    ].sum()
+    out = {}
+    for (service, metric), grp in per_tick.groupby(
+        level=["service_name", "metric"], sort=False
+    ):
+        rates, means = [], []
+        for pod, pod_grp in grp.groupby(level="pod", sort=False):
+            pod_ticks = ticks[(service, pod)]
+            observed = pod_grp.droplevel(["service_name", "metric", "pod"])
+            count = observed["count"].reindex(pod_ticks, fill_value=0.0).to_numpy()
+            total = observed["sum"].reindex(pod_ticks, fill_value=0.0).to_numpy()
+            rate = count / _tick_intervals(pod_ticks, case_id, (service, pod))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mean = (
+                    pd.Series(np.where(count > 0, total / count, np.nan))
+                    .ffill()
+                    .to_numpy()
+                )
+            bins = np.floor(pod_ticks / STEP_SECONDS).astype(int)
+            rates.append(_step_series(bins, rate, GAUGE_HOLD_STEPS))
+            means.append(_step_series(bins, mean, GAUGE_HOLD_STEPS))
+        rates, means = np.vstack(rates), np.vstack(means)
+        out[(service, f"{metric}.rate")] = _nan_sum(rates)
+        weighted = _nan_mean(means, weights=rates)
+        out[(service, f"{metric}.mean")] = np.where(
+            np.isnan(weighted), _nan_mean(means), weighted
+        )
+    return {k: v for k, v in out.items() if k[1] not in EXCLUDED_HISTOGRAM_FEATURES}
+
+
+def _fill_axis(series: dict, features: list[str]):
+    """{(service, feature): dense series} -> x [T, N, F] and mask [N, F].
+
+    A node/feature is available when its first value arrives within the first
+    LEADING_FILL_MAX_STEPS steps (always inside the normal window); the steps
+    before it are filled with that first value. A later NaN (no data, e.g. a
+    killed pod that stopped reporting) is 0.
     """
     x = np.zeros((SEQUENCE_STEPS, len(NODES), len(features)), dtype=np.float32)
     mask = np.zeros((len(NODES), len(features)), dtype=bool)
     node_idx = {n: i for i, n in enumerate(NODES)}
     feat_idx = {f: i for i, f in enumerate(features)}
-    for (service, metric), grp in values.groupby(["service_name", "metric"], sort=False):
-        series = pd.Series(np.nan, index=range(SEQUENCE_STEPS))
-        series.loc[grp["bin"].to_numpy()] = grp["v"].to_numpy()
-        first_valid = series.first_valid_index()
-        if first_valid is None or first_valid >= NORMAL_STEPS:
+    for (service, feature), dense in series.items():
+        valid = np.flatnonzero(~np.isnan(dense))
+        if len(valid) == 0 or valid[0] > LEADING_FILL_MAX_STEPS:
             continue
-        series = series.ffill(limit=FFILL_LIMIT_STEPS)
-        series.iloc[:first_valid] = series.iloc[first_valid]
-        x[:, node_idx[service], feat_idx[metric]] = series.fillna(0.0).to_numpy(dtype=np.float32)
-        mask[node_idx[service], feat_idx[metric]] = True
+        dense = dense.copy()
+        dense[: valid[0]] = dense[valid[0]]
+        x[:, node_idx[service], feat_idx[feature]] = np.where(
+            np.isnan(dense), 0.0, dense
+        )
+        mask[node_idx[service], feat_idx[feature]] = True
     return x, mask
 
 
 def _metric_tensor(case: RCABenchCase):
-    cols = ["time", "metric", "value", "service_name", "attr.k8s.namespace.name", "attr.k8s.pod.name"]
+    cols = [
+        "time",
+        "metric",
+        "value",
+        "service_name",
+        "attr.k8s.namespace.name",
+        "attr.k8s.pod.name",
+    ]
     owner_cols = ["attr.k8s.container.name", "attr.k8s.replicaset.name"]
     gauges = _own_rows(
         _read_both(case, "metrics", cols + owner_cols),
         case,
-        GAUGE_METRICS,
+        GAUGE_METRICS + CUMULATIVE_GAUGE_METRICS,
         EXCLUDED_GAUGE_METRICS,
         "gauge",
         resolve_owner=True,
@@ -474,7 +659,15 @@ def _metric_tensor(case: RCABenchCase):
         "sum",
         resolve_owner=True,
     )
-    hist_cols = ["time", "metric", "count", "sum", "service_name", "attr.k8s.namespace.name"]
+    hist_cols = [
+        "time",
+        "metric",
+        "count",
+        "sum",
+        "service_name",
+        "attr.k8s.namespace.name",
+        "attr.k8s.pod.name",
+    ]
     hists = _own_rows(
         _read_both(case, "metrics_histogram", hist_cols),
         case,
@@ -483,16 +676,15 @@ def _metric_tensor(case: RCABenchCase):
         "histogram",
         resolve_owner=False,
     )
-    values = pd.concat(
-        [
-            _gauge_bins(gauges),
-            _counter_bins(sums[sums["metric"].isin(COUNTER_METRICS)]),
-            _gauge_bins(sums[sums["metric"].isin(SUM_GAUGE_METRICS)]),
-            _histogram_bins(hists),
-        ],
-        ignore_index=True,
+    series = {}
+    series.update(_gauge_series(gauges[gauges["metric"].isin(GAUGE_METRICS)]))
+    series.update(
+        _counter_series(gauges[gauges["metric"].isin(CUMULATIVE_GAUGE_METRICS)])
     )
-    return _fill_axis(values, METRIC_FEATURES)
+    series.update(_counter_series(sums[sums["metric"].isin(COUNTER_METRICS)]))
+    series.update(_gauge_series(sums[sums["metric"].isin(SUM_GAUGE_METRICS)]))
+    series.update(_histogram_series(hists, _agent_ticks(sums, hists), case.case_id))
+    return _fill_axis(series, METRIC_FEATURES)
 
 
 def _log_tensor(case: RCABenchCase):
@@ -518,8 +710,15 @@ def _log_tensor(case: RCABenchCase):
 
 
 def _trace_tensor(case: RCABenchCase):
-    cols = ["time", "trace_id", "span_id", "parent_span_id", "service_name", "duration",
-            "attr.status_code"]
+    cols = [
+        "time",
+        "trace_id",
+        "span_id",
+        "parent_span_id",
+        "service_name",
+        "duration",
+        "attr.status_code",
+    ]
     frame = _read_both(case, "traces", cols)
     frame = frame[frame["service_name"].isin(NODES)].rename(
         columns={
@@ -608,14 +807,18 @@ def build_case(case: RCABenchCase):
         raise ValueError(f"{case.case_id}: non-finite features")
     root = NODES.index(case.root_cause)
     if not mask[root].any():
-        raise ValueError(f"{case.case_id}: root cause {case.root_cause} has no features")
+        raise ValueError(
+            f"{case.case_id}: root cause {case.root_cause} has no features"
+        )
     return x, mask, edges
 
 
 def _write_case(output_root: Path, case: RCABenchCase, overwrite: bool):
     case_dir = output_root / case.fault_type / case.case_id
     if case_dir.exists() and not overwrite:
-        raise FileExistsError(f"RCABench output exists for {case.case_id}; pass --overwrite")
+        raise FileExistsError(
+            f"RCABench output exists for {case.case_id}; pass --overwrite"
+        )
     x, mask, edges = build_case(case)
     timestamps = case.normal_start + np.arange(SEQUENCE_STEPS) * STEP_SECONDS
     labels = np.concatenate(
@@ -657,7 +860,9 @@ def _process(job):
         return case.case_id, None, str(exc)
 
 
-def assign_splits(cases: list[RCABenchCase], start_times: dict[str, str]) -> dict[str, str]:
+def assign_splits(
+    cases: list[RCABenchCase], start_times: dict[str, str]
+) -> dict[str, str]:
     """Chronological split within each fault type (40/30/30 by injection time).
 
     A fault type with fewer than 3 cases cannot populate three splits and is
@@ -679,7 +884,9 @@ def assign_splits(cases: list[RCABenchCase], start_times: dict[str, str]) -> dic
                 n_val = n - n_train - 1
         for i, case in enumerate(group):
             splits[case.case_id] = (
-                "train" if i < n_train else "validation" if i < n_train + n_val else "test"
+                "train"
+                if i < n_train
+                else "validation" if i < n_train + n_val else "test"
             )
     return splits
 
@@ -709,18 +916,26 @@ def preprocess_rcabench(
     start_times = {}
     for path in case_dirs:
         if (path / ".invalid").exists():
-            rejected.append({"case": path.name, "stage": "source", "reason": "marked .invalid"})
+            rejected.append(
+                {"case": path.name, "stage": "source", "reason": "marked .invalid"}
+            )
             continue
         if not (path / ".finished").exists():
-            rejected.append({"case": path.name, "stage": "source", "reason": "no .finished marker"})
+            rejected.append(
+                {"case": path.name, "stage": "source", "reason": "no .finished marker"}
+            )
             continue
         try:
             case = load_case(path)
         except ValueError as exc:
-            rejected.append({"case": path.name, "stage": "metadata", "reason": str(exc)})
+            rejected.append(
+                {"case": path.name, "stage": "metadata", "reason": str(exc)}
+            )
             continue
         cases.append(case)
-        start_times[case.case_id] = json.loads((path / "injection.json").read_text())["start_time"]
+        start_times[case.case_id] = json.loads((path / "injection.json").read_text())[
+            "start_time"
+        ]
     if not cases:
         raise ValueError("RCABench selection produced no valid cases")
 
@@ -730,14 +945,18 @@ def preprocess_rcabench(
     topology: set[tuple[str, str, str]] = set()
     written = set()
     with Pool(num_workers) as pool:
-        for i, (case_id, edges, error) in enumerate(pool.imap_unordered(_process, jobs), 1):
+        for i, (case_id, edges, error) in enumerate(
+            pool.imap_unordered(_process, jobs), 1
+        ):
             if error is not None:
                 rejected.append({"case": case_id, "stage": "features", "reason": error})
             else:
                 topology |= edges
                 written.add(case_id)
             if i % 50 == 0 or i == len(jobs):
-                print(f"RCABench: {i}/{len(jobs)} cases processed ({len(written)} written)")
+                print(
+                    f"RCABench: {i}/{len(jobs)} cases processed ({len(written)} written)"
+                )
     if not written:
         raise ValueError("RCABench preprocessing wrote no cases")
     written_cases = [c for c in cases if c.case_id in written]
@@ -765,13 +984,21 @@ def preprocess_rcabench(
         "metric_rules": {
             "namespace_filter": "rows kept only when attr.k8s.namespace.name == case NAMESPACE",
             "gauges": list(GAUGE_METRICS) + list(SUM_GAUGE_METRICS),
-            "counters_as_rate": list(COUNTER_METRICS),
+            "counters_as_rate": list(CUMULATIVE_GAUGE_METRICS) + list(COUNTER_METRICS),
+            "counter_rate": "dv/dt between value changes (kubelet refresh "
+            f"{KUBELET_REFRESH_SECONDS:.0f}s); unchanged for {COUNTER_IDLE_STEPS} steps = 0",
             "delta_histograms_as_rate_and_mean": list(HISTOGRAM_METRICS),
+            "histogram_rate": "count / seconds since the pod's previous agent tick "
+            f"({AGENT_EXPORT_SECONDS:.0f}s); tick without export = 0; mean held between events",
             "excluded": sorted(
-                EXCLUDED_GAUGE_METRICS | EXCLUDED_SUM_METRICS | EXCLUDED_HISTOGRAM_METRICS
+                EXCLUDED_GAUGE_METRICS
+                | EXCLUDED_SUM_METRICS
+                | EXCLUDED_HISTOGRAM_METRICS
+                | EXCLUDED_HISTOGRAM_FEATURES
             ),
-            "fill": f"causal ffill limit {FFILL_LIMIT_STEPS} steps; leading gap = first "
-            "observation; then 0; feature masked if unobserved in the normal window",
+            "fill": f"value held until the next export (at most {GAUGE_HOLD_STEPS} steps), "
+            "then 0; leading gap = first value when it arrives within "
+            f"{LEADING_FILL_MAX_STEPS} steps, else the feature is masked for the case",
         },
         "fault_types": {str(k): v for k, v in FAULT_TYPES.items()},
         "split_rule": "chronological by injection start_time within each fault type, "
@@ -783,7 +1010,9 @@ def preprocess_rcabench(
                 "event_id": c.case_id,
                 "root_cause": c.root_cause,
                 "fault_type": c.fault_type,
-                "inject_time": pd.Timestamp(c.inject_time, unit="s", tz="UTC").isoformat(),
+                "inject_time": pd.Timestamp(
+                    c.inject_time, unit="s", tz="UTC"
+                ).isoformat(),
                 "split": splits[c.case_id],
             }
             for c in sorted(written_cases, key=lambda c: c.case_id)
