@@ -28,6 +28,7 @@ from preprocess.misc import (
     get_fault_grouped_splits,
     get_fault_type_splits,
     sample_split,
+    cv_fold_split,
     collate_sequence,
     get_split_report,
 )
@@ -45,9 +46,9 @@ warnings.filterwarnings("ignore")
 
 # Datasets whose preprocessor writes the train/validation/test assignment into
 # dataset_manifest.json (instead of a random split at load time).
-MANIFEST_SPLIT_DATASETS = {"GAIA", "RCABENCH-AA"}
+MANIFEST_SPLIT_DATASETS = {"GAIA", "RCABENCH"}
 # Steps immediately before the fault excluded from per_dataset_zscore stats.
-NORMALIZATION_MARGIN_STEPS = {"GAIA": 3, "RCABENCH-AA": 6}
+NORMALIZATION_MARGIN_STEPS = {"GAIA": 3, "RCABENCH": 6}
 
 
 def _manifest_splits(dataset_dir: Path, dataset: FaultsDataset):
@@ -72,7 +73,9 @@ def _manifest_splits(dataset_dir: Path, dataset: FaultsDataset):
     if set(dataset.run_ids) != set(split_by_run):
         missing = sorted(set(dataset.run_ids) - set(split_by_run))
         extra = sorted(set(split_by_run) - set(dataset.run_ids))
-        raise ValueError(f"Manifest/dataset run mismatch; missing={missing}, extra={extra}")
+        raise ValueError(
+            f"Manifest/dataset run mismatch; missing={missing}, extra={extra}"
+        )
     indices = {"train": [], "validation": [], "test": []}
     for idx, run in enumerate(dataset.run_ids):
         indices[split_by_run[run]].append(idx)
@@ -104,10 +107,16 @@ def prepare_datasets(
     normalization_use_run_correction=True,
     normalization_use_train_global=True,
     normalization_use_asinh=True,
+    cv_fold=None,
 ):
     """
     Load, split, and normalise a single dataset directory.
     Returns splitedData = {dataset_name: {"train": ..., "val": ..., "test": ...}}
+
+    cv_fold: None for the regular split; otherwise the cross-validation fold
+    (0..2) — the dataset is partitioned into 3 parts (preprocess.misc.cv_partitions,
+    seeded by `seed`) and this fold trains/validates/tests on one part each.
+    This replaces the manifest split of MANIFEST_SPLIT_DATASETS as well.
     """
     dataset_dir = Path(dataset)
     if not dataset_dir.exists():
@@ -127,7 +136,9 @@ def prepare_datasets(
         print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
         return {}
 
-    if dataset_dir.name in MANIFEST_SPLIT_DATASETS:
+    if cv_fold is not None:
+        train_ds, val_ds, test_ds = cv_fold_split(dataset, seed=seed, fold=cv_fold)
+    elif dataset_dir.name in MANIFEST_SPLIT_DATASETS:
         train_ds, val_ds, test_ds = _manifest_splits(dataset_dir, dataset)
     else:
         train_ds, val_ds, test_ds = sample_split(
@@ -307,9 +318,7 @@ def validate_node_feature_availability(loader, node_feature_indices, split_name)
         mask_np = sample.node_feature_mask.cpu().numpy()
         for name, feat_idx in node_feature_indices.items():
             if name not in sample.node_info:
-                raise ValueError(
-                    f"{split_name} sample {sample.run} has no node {name}"
-                )
+                raise ValueError(f"{split_name} sample {sample.run} has no node {name}")
             node_mask = mask_np[sample.node_info[name][0]]
             missing = [idx for idx in feat_idx if not node_mask[idx]]
             if missing:
@@ -353,9 +362,7 @@ def setup_devices(splited_data, args):
             feature_names = first_seq[-1].feature_names
             for name in node_registry:
                 used = set(node_feature_indices[name])
-                trace_used = sum(
-                    feature_names[idx].startswith("trace") for idx in used
-                )
+                trace_used = sum(feature_names[idx].startswith("trace") for idx in used)
                 print(
                     f"  [{ds}] {name}: {len(used)} features in every training case "
                     f"({trace_used} trace, {len(used) - trace_used} metric)"

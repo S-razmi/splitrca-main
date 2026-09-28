@@ -13,9 +13,21 @@ lr: 0.005
 batch_size: 1
 seed: 123
 num_repeats: 1
+# Cross-validation: split every dataset into 3 partitions and run 3 folds,
+# each training, validating and testing on a different partition; the test
+# results of all folds are averaged. Replaces split_ratio / manifest splits.
+cross_validation: false
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3
+# Baseline-shift augmentation (model/client.py fit_level_offset_distribution): per node,
+# a zero-mean Gaussian is fitted to the differences between the normal levels of all
+# pairs of training runs for the features matching aug_baseline_features. With
+# probability aug_baseline_prob, a random offset from it is added to the whole training
+# sequence (constant over time), so the model tolerates run-to-run level differences.
+aug_baseline_shift: false
+aug_baseline_features: []
+aug_baseline_prob: 0.5
 
 datapath: data
 outbase: outputs
@@ -63,33 +75,24 @@ rca_feature_std_floor: null
 ad_window: 10
 rca_lookback: 0
 
-use_trace_blame: true
-tb_rule: mean_p95_worst_callee
-tb_propagation_share: 0.5
-tb_bucket_sec: 60
-tb_c_min: 5
-tb_sigma_floor: 0.1
-tb_kappa: 3.0
-tb_gamma: 4.0
-tb_e_max: 10.0
-tb_alpha: 0.85
-tb_rounds: 4
-tb_baseline_frac: 1
-tb_common_mode_q: 0.5
-tb_min_edges_common_mode: 3
-tb_use_edge_latency: true
-tb_use_common_mode: true
-tb_use_callee_corroboration: true
-tb_use_edge_cap: true
-tb_use_retention: true
-tb_use_damping: true
+# ── Trace-PageRank RCA (model/trace_pagerank.py) ─────────────────────────
+# Personalized PageRank over the call graph observed in the traces of the RCA
+# window: restart at each node's anomaly evidence, follow caller->callee edges
+# weighted by latency degradation (post mean / pre P95; calls_latency also
+# multiplies by the post-onset call count), plus callee->caller edges at
+# tpr_backward_weight x the forward weight. use_trace_pagerank: false ranks by
+# the node evidence alone.
+# Not yet validated on this dataset; values taken from the RCABench tuning.
+use_trace_pagerank: true
+tpr_alpha: 0.6
+tpr_backward_weight: 0.3
+tpr_weighting: latency
+
 
 ablation_config: null
 experiment_name: null
 use_floor_removal: null
 use_confidence_weighting: null
-use_pagerank: false
-pagerank_alpha: 0.85
 num_probe_channels: null
 disabled_signals: null
 

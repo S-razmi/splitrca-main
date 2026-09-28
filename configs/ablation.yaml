@@ -1,11 +1,10 @@
-# Component ablations for the active trace-blame, detector, and normalization paths.
+# Component ablations for the active trace-PageRank, detector, and normalization paths.
 main_config: configs/default.yaml
 base:
-  use_trace_blame: true
-  tb_rule: mean_p95_worst_callee
-  tb_propagation_share: 0.5
-  use_pagerank: false
-  pagerank_alpha: 0.85
+  use_trace_pagerank: true
+  tpr_alpha: 0.6
+  tpr_backward_weight: 0.3
+  tpr_weighting: calls_latency
   ad_use_log_error: true
   ad_use_std_scale: true
   ad_service_only: true
@@ -17,7 +16,6 @@ base:
   normalization_use_asinh: true
 experiments:
   - {name: full_pipeline, subsystem: baseline}
-  - {name: tb_node_scores_only, subsystem: trace_blame, overrides: {use_trace_blame: false}}
-  - {name: tb_post_median, subsystem: trace_blame, overrides: {tb_rule: median_p95_worst_callee}}
-  - {name: tb_no_worst_callee_reduction, subsystem: trace_blame, overrides: {tb_rule: mean_p95_all_callees}}
-  - {name: simple_pagerank, subsystem: trace_blame, overrides: {use_trace_blame: false, use_pagerank: true}}
+  - {name: tpr_node_scores_only, subsystem: trace_pagerank, overrides: {use_trace_pagerank: false}}
+  - {name: tpr_no_backward_edges, subsystem: trace_pagerank, overrides: {tpr_backward_weight: 0.0}}
+  - {name: tpr_uniform_edges, subsystem: trace_pagerank, overrides: {tpr_weighting: uniform}}

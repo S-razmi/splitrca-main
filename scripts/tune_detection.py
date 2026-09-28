@@ -2,11 +2,15 @@
 tune_detection.py – Tune the *anomaly-detection behaviour* of splitrca with
 Optuna (RandomSampler).
 
-Only these two parameters are searched:
+These parameters are searched:
 
-    z_thresh          the z-score an alarm candidate has to exceed
-    persist_k         consecutive above-threshold steps required for a service
-                      to broadcast an alarm
+    z_thresh             the z-score an alarm candidate has to exceed
+    persist_k            consecutive above-threshold steps required for a service
+                         to broadcast an alarm
+    tpr_backward_weight  backward (callee -> caller) edge weight of the trace
+                         PageRank RCA; searched only with an RCA objective
+                         (rca_avg5 / trig_avg5), because it cannot change
+                         detection
 
 node_alarm_count is fixed at 1: any single service triggers the system alarm
 after its anomaly score stays above z_thresh for persist_k consecutive steps.
@@ -21,12 +25,15 @@ training time, so it stays a config/CLI setting (--local_epoch, pinned to 5 in
 slurm/slurm_tune_detection.sh) and every trial trains equally long before it
 is evaluated.
 
-All calibration, normalization, model, and RCA settings remain fixed at their
-config/CLI values, so every trial differs only in threshold and persistence.
+All calibration, normalization, model, and other RCA settings remain fixed at
+their config/CLI values, so every trial differs only in the searched parameters.
 
 Objective (maximised):
     f1      the timestep-level AD F1 score
     det_fa  det_rate - fa_rate  (detected runs minus the pre-fault alarm rate)
+    rca_avg5   RCA Avg@5 at the ground-truth onset (macro over fault types)
+    trig_avg5  RCA Avg@5 at the detector-triggered onset: depends on both the
+               detection parameters and the RCA ranking
 optionally penalised by --delay_weight * avg_delay_steps / --delay_norm_steps.
 Note that undetected runs contribute no delay at all, so a delay penalty is
 only meaningful on top of an objective that already punishes misses.
@@ -66,6 +73,7 @@ from optuna.samplers import RandomSampler
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from model.ablation import str2bool  # noqa: E402
 from model.setup import prepare_datasets, setup_devices  # noqa: E402
 from utils.utils import discover_dataset_dir  # noqa: E402
 warnings.filterwarnings("ignore")
@@ -73,11 +81,16 @@ warnings.filterwarnings("ignore")
 # Detection parameters owned by Optuna — a CLI/config value for these is
 # reported as ignored when the search starts.
 TUNED_DETECTION = {"z_thresh", "persist_k"}
+# RCA parameters, searched only when the objective measures RCA.
+TUNED_RCA = {"tpr_backward_weight"}
 FIXED_NODE_ALARM_COUNT = 1
 
 # Search bounds for the detection rule itself.
 Z_THRESH_MIN, Z_THRESH_MAX = 1.5, 10.0
 PERSIST_K_MIN, PERSIST_K_MAX = 1, 20
+# Backward-edge weight of the trace PageRank. 0 = no backward edges; accuracy
+# is flat for 0.05-0.5 and first-place accuracy drops above ~0.75.
+TPR_BACKWARD_MIN, TPR_BACKWARD_MAX = 0.0, 1.0
 
 # Flags that are represented as bare switches by the project CLI.
 STORE_TRUE_FLAGS = {
@@ -85,10 +98,17 @@ STORE_TRUE_FLAGS = {
     "eval_train",
     "save_pickles",
     "test",
-    "use_trace_blame",
 }
 
-OBJECTIVES = ("f1", "det_fa")
+RCA_OBJECTIVES = ("rca_avg5", "trig_avg5")
+OBJECTIVES = ("f1", "det_fa") + RCA_OBJECTIVES
+
+
+def tuned_params(objective_name: str) -> set:
+    """Parameters owned by Optuna for this objective."""
+    if objective_name in RCA_OBJECTIVES:
+        return TUNED_DETECTION | TUNED_RCA
+    return set(TUNED_DETECTION)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -96,12 +116,18 @@ OBJECTIVES = ("f1", "det_fa")
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def suggest_detection_hyperparams(trial: optuna.Trial) -> dict:
-    """Tune only the threshold and consecutive-step persistence."""
-    return dict(
+def suggest_detection_hyperparams(trial: optuna.Trial, objective_name: str) -> dict:
+    """Threshold and persistence, plus the trace-PageRank backward-edge weight
+    when the objective measures RCA."""
+    params = dict(
         z_thresh=trial.suggest_float("z_thresh", Z_THRESH_MIN, Z_THRESH_MAX),
         persist_k=trial.suggest_int("persist_k", PERSIST_K_MIN, PERSIST_K_MAX),
     )
+    if objective_name in RCA_OBJECTIVES:
+        params["tpr_backward_weight"] = trial.suggest_float(
+            "tpr_backward_weight", TPR_BACKWARD_MIN, TPR_BACKWARD_MAX
+        )
+    return params
 
 
 def build_args(detection_hp: dict, base_args: argparse.Namespace) -> SimpleNamespace:
@@ -128,6 +154,10 @@ def score(eval_res: dict, base_args: argparse.Namespace) -> float:
         base = eval_res["ad_f1_score"]
     elif base_args.objective == "det_fa":
         base = eval_res["det_rate"] - eval_res["fa_rate"]
+    elif base_args.objective == "rca_avg5":
+        base = eval_res["rca_macro_avg5"]
+    elif base_args.objective == "trig_avg5":
+        base = eval_res["trig_macro_avg5"]
     else:
         raise ValueError(f"Unknown objective: {base_args.objective!r}")
     if base_args.delay_weight == 0.0:
@@ -146,7 +176,7 @@ def score(eval_res: dict, base_args: argparse.Namespace) -> float:
 
 
 def objective(trial: optuna.Trial, base_args: argparse.Namespace) -> float:
-    detection_hp = suggest_detection_hyperparams(trial)
+    detection_hp = suggest_detection_hyperparams(trial, base_args.objective)
     args = build_args(detection_hp, base_args)
 
     random.seed(args.seed)
@@ -273,7 +303,9 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="f1",
         choices=OBJECTIVES,
-        help="f1: timestep AD F1. det_fa: det_rate - fa_rate.",
+        help="f1: timestep AD F1. det_fa: det_rate - fa_rate. rca_avg5 / "
+        "trig_avg5: RCA Avg@5 at the true / triggered onset (also tunes "
+        "tpr_backward_weight).",
     )
     parser.add_argument(
         "--delay_weight",
@@ -307,6 +339,9 @@ def parse_args() -> argparse.Namespace:
             parser.add_argument(f"--{key}", nargs="+", type=str)
         elif value is None:
             parser.add_argument(f"--{key}", type=str)
+        elif isinstance(value, bool):
+            # type=bool would turn any non-empty string, including "false", into True.
+            parser.add_argument(f"--{key}", type=str2bool)
         else:
             parser.add_argument(f"--{key}", type=type(value))
     parser.set_defaults(**config_defaults)
@@ -321,7 +356,7 @@ def parse_args() -> argparse.Namespace:
         with open(params_path) as f:
             model_params = json.load(f)
         for key, value in model_params.items():
-            if key in TUNED_DETECTION:
+            if key in tuned_params(args.objective):
                 print(f"  [model_params_file] ignoring {key}={value} (tuned here)")
                 continue
             if not hasattr(args, key):
@@ -369,7 +404,12 @@ def parse_args() -> argparse.Namespace:
 if __name__ == "__main__":
     cli_args = parse_args()
 
-    tuned = TUNED_DETECTION
+    tuned = tuned_params(cli_args.objective)
+    if cli_args.objective in RCA_OBJECTIVES and not cli_args.use_trace_pagerank:
+        raise ValueError(
+            f"--objective {cli_args.objective} tunes tpr_backward_weight, which is "
+            "unused when use_trace_pagerank is false"
+        )
     print(f"=== tune_detection ({cli_args.config}, CLI overrides applied) ===")
     for key, value in sorted(vars(cli_args).items()):
         tag = "  [tuned by Optuna — value below is ignored]" if key in tuned else ""
@@ -385,7 +425,12 @@ if __name__ == "__main__":
     print(
         f"Detection search space: z_thresh in [{Z_THRESH_MIN}, {Z_THRESH_MAX}], "
         f"persist_k in [{PERSIST_K_MIN}, {PERSIST_K_MAX}], "
-        f"node_alarm_count fixed at {FIXED_NODE_ALARM_COUNT}; "
+        + (
+            f"tpr_backward_weight in [{TPR_BACKWARD_MIN}, {TPR_BACKWARD_MAX}], "
+            if cli_args.objective in RCA_OBJECTIVES
+            else ""
+        )
+        + f"node_alarm_count fixed at {FIXED_NODE_ALARM_COUNT}; "
         f"training fixed at {cli_args.num_rounds} round(s) x {cli_args.local_epoch} "
         "local epoch(s) per trial"
     )
