@@ -9,6 +9,7 @@ from datetime import datetime
 
 from model.ablation import AblationConfig, str2bool
 from model.setup import prepare_datasets, setup_devices
+from preprocess.misc import CV_NUM_PARTITIONS
 from model.training import run_env
 from utils.utils import discover_dataset_dir
 from utils.report import (
@@ -18,7 +19,7 @@ from utils.report import (
 )
 
 
-def process_splitrca(args, parent_dir=None, split_seed=None):
+def process_splitrca(args, parent_dir=None, split_seed=None, cv_fold=None):
     ablation_config = AblationConfig.from_args(args)
     preprocessed_root = Path(args.processed_dir)
     all_dirs = discover_dataset_dir(
@@ -27,8 +28,9 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
 
     # Create output folder — inside parent_dir when running repeats
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fold_tag = f"_fold{cv_fold}" if cv_fold is not None else ""
     if parent_dir is not None:
-        out_dir = os.path.join(parent_dir, f"{timestamp}_seed{args.seed}")
+        out_dir = os.path.join(parent_dir, f"{timestamp}_seed{args.seed}{fold_tag}")
     else:
         out_dir = os.path.join(
             args.outbase,
@@ -65,6 +67,7 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
             normalization_use_run_correction=args.normalization_use_run_correction,
             normalization_use_train_global=args.normalization_use_train_global,
             normalization_use_asinh=args.normalization_use_asinh,
+            cv_fold=cv_fold,
         )
         if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -88,45 +91,64 @@ def process_splitrca(args, parent_dir=None, split_seed=None):
 
 
 def repeat_splitrca(args):
-    """Run process_splitrca num_repeats times with different seeds, then average results."""
+    """Run process_splitrca num_repeats times with different seeds, then average results.
+
+    With args.cross_validation, every repeat runs CV_NUM_PARTITIONS folds: the
+    dataset is split into CV_NUM_PARTITIONS partitions and each fold trains,
+    validates and tests on a different one (see preprocess.misc.cv_fold_split).
+    The test results of all folds (of all repeats) are averaged.
+    """
     num_repeats = args.num_repeats
     base_seed = args.seed
     ablation_config = AblationConfig.from_args(args)
+    if args.cross_validation and not args.test:
+        raise ValueError(
+            "cross_validation averages the per-fold test results; it needs test=true."
+        )
+    folds = list(range(CV_NUM_PARTITIONS)) if args.cross_validation else [None]
 
     # All repeats live under one shared root folder
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    cv_tag = f"_cv{CV_NUM_PARTITIONS}" if args.cross_validation else ""
     repeats_root = os.path.join(
         args.outbase,
         args.data_group_name,
         ablation_config.name(),
-        f"{timestamp}_repeats{num_repeats}_seed{base_seed}",
+        f"{timestamp}_repeats{num_repeats}{cv_tag}_seed{base_seed}",
     )
     os.makedirs(repeats_root, exist_ok=True)
 
     repeat_dirs = []
     for i in range(num_repeats):
         seed = base_seed + i if base_seed is not None else None
-        if seed is not None:
-            args.seed = seed
-            random.seed(seed)
-            np.random.seed(seed)
-            torch.manual_seed(seed)
-            torch.cuda.manual_seed(seed)
+        for fold in folds:
+            # Re-seed before every fold so each fold starts from the same RNG state.
+            if seed is not None:
+                args.seed = seed
+                random.seed(seed)
+                np.random.seed(seed)
+                torch.manual_seed(seed)
+                torch.cuda.manual_seed(seed)
 
-        print(f"\n{'#'*70}")
-        seed_str = f"  (seed={seed})" if seed is not None else ""
-        print(f"  REPEAT {i + 1}/{num_repeats}{seed_str}")
-        print(f"{'#'*70}")
+            print(f"\n{'#'*70}")
+            seed_str = f"  (seed={seed})" if seed is not None else ""
+            fold_str = (
+                f"  FOLD {fold + 1}/{CV_NUM_PARTITIONS}" if fold is not None else ""
+            )
+            print(f"  REPEAT {i + 1}/{num_repeats}{fold_str}{seed_str}")
+            print(f"{'#'*70}")
 
-        out_dir = process_splitrca(args, parent_dir=repeats_root, split_seed=base_seed)
-        if out_dir is not None:
-            repeat_dirs.append(out_dir)
+            out_dir = process_splitrca(
+                args, parent_dir=repeats_root, split_seed=base_seed, cv_fold=fold
+            )
+            if out_dir is not None:
+                repeat_dirs.append(out_dir)
 
     args.seed = base_seed  # restore
 
     if repeat_dirs:
         print(f"\n{'='*70}")
-        print(f"Aggregating results from {len(repeat_dirs)} repeat(s)…")
+        print(f"Aggregating results from {len(repeat_dirs)} run(s)…")
         aggregate_repeat_results(repeat_dirs, repeats_root)
         avg_eval_df = aggregate_eval_details(repeat_dirs, repeats_root)
         generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=avg_eval_df)
@@ -141,7 +163,7 @@ if __name__ == "__main__":
     config_parser.add_argument(
         "--config",
         type=str,
-        default="configs/default.yaml",
+        default="configs/re2-tt.yaml",
         help="Path to a YAML file of default argument values.",
     )
     config_args, _ = config_parser.parse_known_args()

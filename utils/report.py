@@ -290,8 +290,16 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
 
     with open(report_file, "w") as f:
         f.write("=" * 70 + "\n")
-        f.write(f"Average Report — {n} Repeat(s)\n")
-        f.write(f"Seeds : {args.seed} → {args.seed + n - 1}\n")
+        if args.cross_validation:
+            from preprocess.misc import CV_NUM_PARTITIONS
+
+            f.write(
+                f"Average Report — {n} Run(s) = {args.num_repeats} Repeat(s) × "
+                f"{CV_NUM_PARTITIONS} Cross-Validation Fold(s)\n"
+            )
+        else:
+            f.write(f"Average Report — {n} Repeat(s)\n")
+        f.write(f"Seeds : {args.seed} → {args.seed + args.num_repeats - 1}\n")
         f.write(f"Generated : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write("Arguments:\n")
         for k, v in sorted(vars(args).items()):
@@ -307,7 +315,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                 sub = train_df[train_df["dataset"] == ds]
                 cols = [c for c in _TRAIN_NUMERIC if c in sub.columns]
                 avg = sub.groupby("round")[cols].mean()
-                f.write(f"--- {tag}Training Rounds (avg over {n} repeat(s)) ---\n\n")
+                f.write(f"--- {tag}Training Rounds (avg over {n} run(s)) ---\n\n")
                 for rnd, row in avg.iterrows():
                     line = (
                         f"{tag}Round {rnd}: "
@@ -330,7 +338,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         # ---- Per-fault-type test results (averaged across repeats) ----
         if avg_eval_df is not None and not avg_eval_df.empty:
             f.write("=" * 70 + "\n")
-            f.write(f"TEST RESULTS PER FAULT TYPE (avg over {n} repeat(s))\n")
+            f.write(f"TEST RESULTS PER FAULT TYPE (avg over {n} run(s))\n")
             f.write("=" * 70 + "\n")
             for client in sorted(avg_eval_df["Client"].unique()):
                 sub = avg_eval_df[avg_eval_df["Client"] == client].copy()
@@ -363,7 +371,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
             test_df = pd.DataFrame(all_test)
             datasets = sorted(test_df["dataset"].unique())
             f.write("=" * 70 + "\n")
-            f.write(f"TEST RESULTS (avg over {n} repeat(s))\n")
+            f.write(f"TEST RESULTS (avg over {n} run(s))\n")
             f.write("=" * 70 + "\n")
 
             def _fmt_test_line(avg, tag):
