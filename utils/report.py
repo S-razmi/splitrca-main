@@ -11,7 +11,7 @@ _TEST_COLS = [
     "test_ad_f1",
     "test_ad_prec",
     "test_ad_rec",
-    "test_macro_avg5",
+    "test_avg5",
     "test_trig_avg5",
     "test_det_rate",
     "test_fa_rate",
@@ -76,7 +76,7 @@ _TEST_VALUES_RE = re.compile(
     r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
     r"(?:Det=(?P<det_rate>[0-9.eE+\-]+)\s+FA=(?P<fa_rate>[0-9.eE+\-]+)\s+)?"
     r"(?:Avg_Delay=(?P<avg_delay>[0-9.eE+\-]+)steps\s+\([^)]*\)\s+)?"
-    r"RCA_Avg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s*"
+    r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s*"
     r"(?:Trig_Avg5=(?P<trig_avg5>[0-9.eE+\-]+))?"
 )
 
@@ -119,7 +119,7 @@ def _parse_training_log_txt(log_path):
                         "ad_f1": float(g["ad_f1"]),
                         "ad_prec": float(g["ad_prec"]),
                         "ad_rec": float(g["ad_rec"]),
-                        "rca_macro_avg5": float(g["rca_macro_avg5"]),
+                        "rca_avg5": float(g["rca_avg5"]),
                     }
                     for key in ("avg_delay", "det_rate", "fa_rate", "trig_avg5"):
                         if g.get(key) is not None:
@@ -269,7 +269,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "det_rate",
         "fa_rate",
         "avg_delay",
-        "rca_macro_avg5",
+        "rca_avg5",
         "trig_avg5",
     ]
 
@@ -399,7 +399,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f"AD_Rec={avg['ad_rec']:.4f}"
                     f"{det_str}"
                     f"{delay_str}  "
-                    f"RCA_Avg5={avg['rca_macro_avg5']:.4f}"
+                    f"RCA_Avg5={avg['rca_avg5']:.4f}"
                     f"{trig_str}  "
                 )
 

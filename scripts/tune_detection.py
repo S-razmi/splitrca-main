@@ -31,9 +31,9 @@ their config/CLI values, so every trial differs only in the searched parameters.
 Objective (maximised):
     f1      the timestep-level AD F1 score
     det_fa  det_rate - fa_rate  (detected runs minus the pre-fault alarm rate)
-    rca_avg5   RCA Avg@5 at the ground-truth onset (macro over fault types)
-    trig_avg5  RCA Avg@5 at the detector-triggered onset: depends on both the
-               detection parameters and the RCA ranking
+    rca_avg5   RCA Avg@5 at the ground-truth onset (pooled over fault cases)
+    trig_avg5  RCA Avg@5 at the detector-triggered onset, over detected faults:
+               depends on both the detection parameters and the RCA ranking
 optionally penalised by --delay_weight * avg_delay_steps / --delay_norm_steps.
 Note that undetected runs contribute no delay at all, so a delay penalty is
 only meaningful on top of an objective that already punishes misses.
@@ -155,9 +155,12 @@ def score(eval_res: dict, base_args: argparse.Namespace) -> float:
     elif base_args.objective == "det_fa":
         base = eval_res["det_rate"] - eval_res["fa_rate"]
     elif base_args.objective == "rca_avg5":
-        base = eval_res["rca_macro_avg5"]
+        base = eval_res["rca_avg5"]
     elif base_args.objective == "trig_avg5":
-        base = eval_res["trig_macro_avg5"]
+        base = eval_res["trig_avg5"]
+        if np.isnan(base):
+            # Triggered RCA is scored over detected faults only; none was detected.
+            raise optuna.exceptions.TrialPruned("no fault detected: trig_avg5 undefined")
     else:
         raise ValueError(f"Unknown objective: {base_args.objective!r}")
     if base_args.delay_weight == 0.0:

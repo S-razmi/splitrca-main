@@ -223,6 +223,18 @@ def apply_level_offsets(x, offsets, node_info, shift_idx):
     return out
 
 
+TOP_K = 5
+
+
+def hits_at_k(ranked_names, root_cause):
+    """[hit@1, ..., hit@5] (1.0/0.0): is the root cause among the top k?
+
+    RCAEval's per-case evaluation (Evaluator.add_case).
+    """
+    rank = ranked_names.index(root_cause) + 1 if root_cause in ranked_names else None
+    return [1.0 if rank is not None and rank <= k else 0.0 for k in range(1, TOP_K + 1)]
+
+
 class RCAClient:
     def __init__(
         self,
@@ -811,13 +823,9 @@ class RCAClient:
                     "delays": [],
                     "detected": [],
                     "fa_rate": [],
-                    "rca_ac1": [],
-                    "rca_ac3": [],
-                    "rca_ac5": [],
+                    **{f"rca_ac{k}": [] for k in range(1, TOP_K + 1)},
                     "rca_avg5": [],
-                    "trig_ac1": [],
-                    "trig_ac3": [],
-                    "trig_ac5": [],
+                    **{f"trig_ac{k}": [] for k in range(1, TOP_K + 1)},
                     "trig_avg5": [],
                     "sample_nll": [],
                     "count": 0,
@@ -929,14 +937,12 @@ class RCAClient:
             else:
                 order, probs, scores = rank_nodes(z_rca, onset_gt, rca_window, present)
             ranked_names = [self.node_registry[i] for i in order.tolist()]
-            _rca_ac1 = 1.0 if root_cause in ranked_names[:1] else 0.0
-            _rca_ac3 = 1.0 if root_cause in ranked_names[:3] else 0.0
-            _rca_ac5 = 1.0 if root_cause in ranked_names[:5] else 0.0
+            rca_hits = hits_at_k(ranked_names, root_cause)
+            _rca_ac1, _rca_ac3, _rca_ac5 = rca_hits[0], rca_hits[2], rca_hits[4]
 
             # --- RCA (triggered onset: first alarm after injection minus pre-trigger lead) ---
             trig_ranked_names = []
             trig_onset = None
-            _trig_ac1 = _trig_ac3 = _trig_ac5 = 0.0
             if post_alarm is not None:
                 trig_onset = max(warmup, post_alarm - pre_trigger_steps)
                 z_trig = self._rca_node_scores(
@@ -952,22 +958,28 @@ class RCAClient:
                 else:
                     t_order, _, _ = rank_nodes(z_trig, trig_onset, rca_window, present)
                 trig_ranked_names = [self.node_registry[i] for i in t_order.tolist()]
-                _trig_ac1 = 1.0 if root_cause in trig_ranked_names[:1] else 0.0
-                _trig_ac3 = 1.0 if root_cause in trig_ranked_names[:3] else 0.0
-                _trig_ac5 = 1.0 if root_cause in trig_ranked_names[:5] else 0.0
+
+            # Triggered RCA exists only for detected faults; undetected runs are
+            # left out of the triggered metrics (detection rate reports them).
+            if detected:
+                trig_hits = hits_at_k(trig_ranked_names, root_cause)
+                _trig_ac1, _trig_ac3, _trig_ac5 = trig_hits[0], trig_hits[2], trig_hits[4]
+            else:
+                trig_hits = None
+                _trig_ac1 = _trig_ac3 = _trig_ac5 = float("nan")
 
             # --- Bookkeeping ---
             avg_sample_nll = per_step_nll[:, present].mean()
             st = per_fault_stats[fault_type]
             st["sample_nll"].append(avg_sample_nll)
-            st["rca_ac1"].append(_rca_ac1)
-            st["rca_ac3"].append(_rca_ac3)
-            st["rca_ac5"].append(_rca_ac5)
-            st["rca_avg5"].append(np.mean([_rca_ac1, _rca_ac3, _rca_ac5]))
-            st["trig_ac1"].append(_trig_ac1)
-            st["trig_ac3"].append(_trig_ac3)
-            st["trig_ac5"].append(_trig_ac5)
-            st["trig_avg5"].append(np.mean([_trig_ac1, _trig_ac3, _trig_ac5]))
+            # RCAEval Avg@5: mean of hit@1..hit@5 (Evaluator.average).
+            for k in range(1, TOP_K + 1):
+                st[f"rca_ac{k}"].append(rca_hits[k - 1])
+            st["rca_avg5"].append(float(np.mean(rca_hits)))
+            if trig_hits is not None:
+                for k in range(1, TOP_K + 1):
+                    st[f"trig_ac{k}"].append(trig_hits[k - 1])
+                st["trig_avg5"].append(float(np.mean(trig_hits)))
             st["detected"].append(1.0 if detected else 0.0)
             st["fa_rate"].append(fa_rate)
             if detected:
@@ -1060,9 +1072,11 @@ class RCAClient:
                     f"{_rca_ac1:.0f}",
                     f"{_rca_ac3:.0f}",
                     f"{_rca_ac5:.0f}",
-                    f"{_trig_ac1:.0f}",
-                    f"{_trig_ac3:.0f}",
-                    f"{_trig_ac5:.0f}",
+                    *(
+                        [f"{_trig_ac1:.0f}", f"{_trig_ac3:.0f}", f"{_trig_ac5:.0f}"]
+                        if detected
+                        else ["-", "-", "-"]
+                    ),
                 ]
             )
 
@@ -1114,20 +1128,11 @@ class RCAClient:
             "avg_delay_steps": glob["avg_delay_steps"],
             "det_rate": glob["det_rate"],
             "fa_rate": glob["fa_rate"],
-            "rca_acc": [
-                glob["rca_glob_1"],
-                glob["rca_glob_3"],
-                glob["rca_glob_5"],
-                glob["rca_avg"],
-            ],
-            "rca_macro_avg5": glob["rca_macro_avg"],
-            "trig_acc": [
-                glob["trig_glob_1"],
-                glob["trig_glob_3"],
-                glob["trig_glob_5"],
-                glob["trig_avg"],
-            ],
-            "trig_macro_avg5": glob["trig_macro_avg"],
+            # rca_acc / trig_acc: [AC@1, AC@2, AC@3, AC@4, AC@5], pooled over all cases.
+            "rca_acc": glob["rca_ac"],
+            "rca_avg5": glob["rca_avg5"],
+            "trig_acc": glob["trig_ac"],
+            "trig_avg5": glob["trig_avg5"],
             "per_node_val_loss": per_node_val_loss,
         }
 
@@ -1491,9 +1496,10 @@ def generate_report_table(per_fault_stats, train_stats):
         ac1 = np.mean(stats["rca_ac1"]) if stats["rca_ac1"] else 0.0
         ac3 = np.mean(stats["rca_ac3"]) if stats["rca_ac3"] else 0.0
         ac5 = np.mean(stats["rca_ac5"]) if stats["rca_ac5"] else 0.0
-        t1 = np.mean(stats["trig_ac1"]) if stats["trig_ac1"] else 0.0
-        t3 = np.mean(stats["trig_ac3"]) if stats["trig_ac3"] else 0.0
-        t5 = np.mean(stats["trig_ac5"]) if stats["trig_ac5"] else 0.0
+        avg5 = np.mean(stats["rca_avg5"]) if stats["rca_avg5"] else 0.0
+        # Triggered RCA over detected runs only; "-" when none was detected.
+        def _trig(key):
+            return f"{np.mean(stats[key]):.2f}" if stats[key] else "-"
 
         fault_rows.append(
             [
@@ -1516,11 +1522,11 @@ def generate_report_table(per_fault_stats, train_stats):
                 f"{ac1:.2f}",
                 f"{ac3:.2f}",
                 f"{ac5:.2f}",
-                f"{np.mean([ac1, ac3, ac5]):.2f}",
-                f"{t1:.2f}",
-                f"{t3:.2f}",
-                f"{t5:.2f}",
-                f"{np.mean([t1, t3, t5]):.2f}",
+                f"{avg5:.2f}",
+                _trig("trig_ac1"),
+                _trig("trig_ac3"),
+                _trig("trig_ac5"),
+                _trig("trig_avg5"),
             ]
         )
     return normal_rows, fault_rows
@@ -1529,8 +1535,10 @@ def generate_report_table(per_fault_stats, train_stats):
 def generate_global_statistics(
     recon_losses_norm, y_det_true, y_det_pred, per_fault_stats
 ):
-    """Dataset-level summary. RCA AC@k are means over all fault samples;
-    the macro variants average the per-fault-type Avg@5 values."""
+    """Dataset-level summary. RCA AC@k and Avg@5 are pooled over all fault
+    cases, like RCAEval's "all faults" evaluator: AC@k = share of cases with
+    the root cause in the top k, Avg@5 = mean of AC@1..AC@5. Triggered RCA is
+    pooled over the detected fault cases only."""
     avg_rec_val = (
         float(np.mean(recon_losses_norm)) if len(recon_losses_norm) > 0 else 0.0
     )
@@ -1549,26 +1557,15 @@ def generate_global_statistics(
                 vals.extend(stats[key])
         return vals
 
-    def _macro(k1, k3, k5):
-        per_type = []
-        for f_type, stats in per_fault_stats.items():
-            if f_type != "Normal" and stats[k1]:
-                per_type.append(
-                    np.mean(
-                        [np.mean(stats[k1]), np.mean(stats[k3]), np.mean(stats[k5])]
-                    )
-                )
-        return float(np.mean(per_type)) if per_type else 0.0
-
     def _mean(vals):
         return float(np.mean(vals)) if vals else 0.0
 
-    rca_glob_1 = _mean(_pool("rca_ac1"))
-    rca_glob_3 = _mean(_pool("rca_ac3"))
-    rca_glob_5 = _mean(_pool("rca_ac5"))
-    trig_glob_1 = _mean(_pool("trig_ac1"))
-    trig_glob_3 = _mean(_pool("trig_ac3"))
-    trig_glob_5 = _mean(_pool("trig_ac5"))
+    rca_ac = [_mean(_pool(f"rca_ac{k}")) for k in range(1, TOP_K + 1)]
+    # Triggered RCA is pooled over detected faults only; NaN when none was detected.
+    trig_ac = [
+        float(np.mean(_pool(f"trig_ac{k}"))) if _pool(f"trig_ac{k}") else float("nan")
+        for k in range(1, TOP_K + 1)
+    ]
 
     return {
         "avg_rec_val": avg_rec_val,
@@ -1578,14 +1575,8 @@ def generate_global_statistics(
         "avg_delay_steps": _mean(_pool("delays")),
         "det_rate": _mean(_pool("detected")),
         "fa_rate": _mean(_pool("fa_rate")),
-        "rca_glob_1": rca_glob_1,
-        "rca_glob_3": rca_glob_3,
-        "rca_glob_5": rca_glob_5,
-        "rca_avg": float(np.mean([rca_glob_1, rca_glob_3, rca_glob_5])),
-        "rca_macro_avg": _macro("rca_ac1", "rca_ac3", "rca_ac5"),
-        "trig_glob_1": trig_glob_1,
-        "trig_glob_3": trig_glob_3,
-        "trig_glob_5": trig_glob_5,
-        "trig_avg": float(np.mean([trig_glob_1, trig_glob_3, trig_glob_5])),
-        "trig_macro_avg": _macro("trig_ac1", "trig_ac3", "trig_ac5"),
+        "rca_ac": rca_ac,
+        "rca_avg5": float(np.mean(rca_ac)),
+        "trig_ac": trig_ac,
+        "trig_avg5": float(np.mean(trig_ac)),
     }

@@ -207,7 +207,7 @@ def build_args(hp: dict, cli_args: argparse.Namespace) -> SimpleNamespace:
 def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float, float]:
     """
     Multi-objective: minimise avg detection delay, maximise RCA Macro-Avg@5.
-    Returns (avg_delay_steps, rca_macro_avg5).
+    Returns (avg_delay_steps, rca_avg5).
     """
     hp = suggest_hyperparams(trial, cli_args.max_window_sum)
     args = build_args(hp, cli_args)
@@ -301,7 +301,7 @@ def objective(trial: optuna.Trial, cli_args: argparse.Namespace) -> tuple[float,
             )
             ad_f1 = eval_res["ad_f1_score"]
             ad_avg_delay = eval_res["avg_delay_steps"]
-            rca_avg5 = eval_res["rca_macro_avg5"]
+            rca_avg5 = eval_res["rca_avg5"]
 
             window_sum = (
                 hp["window_size"] + hp["normalization_window_size"] + hp["ad_window"]
@@ -486,7 +486,7 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write(f"Objectives : minimize avg_delay_steps, maximize rca_macro_avg5\n\n")
+        f.write(f"Objectives : minimize avg_delay_steps, maximize rca_avg5\n\n")
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             avg_delay, rca5 = t.values

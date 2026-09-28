@@ -302,7 +302,7 @@ def objective(
             )
             avg_delay = eval_res["avg_delay_steps"]
             abs_delay = abs(avg_delay)
-            rca_avg5 = eval_res["rca_macro_avg5"]
+            rca_avg5 = eval_res["rca_avg5"]
 
             print(
                 f"\n[Trial {trial.number}] "
@@ -450,7 +450,7 @@ if __name__ == "__main__":
     results_path = os.path.join(opt_dir, "best_hyperparams.txt")
     with open(results_path, "w") as f:
         f.write(f"Study : {cli_args.study_name}\n")
-        f.write("Objectives : minimize |avg_delay_steps|, maximize rca_macro_avg5\n\n")
+        f.write("Objectives : minimize |avg_delay_steps|, maximize rca_avg5\n\n")
         f.write(f"Pareto-optimal trials ({len(pareto)}):\n\n")
         for t in pareto:
             abs_delay, rca5 = t.values
