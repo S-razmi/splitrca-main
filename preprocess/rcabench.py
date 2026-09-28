@@ -3,10 +3,10 @@
 Converts the per-case OpenTelemetry exports of the RCABench TrainTicket
 benchmark into the SplitRCA case contract:
 
-    <processed_dir>/RCABENCH/RCABENCH-AA/<fault_type>/<case>/sequence.h5
-    <processed_dir>/RCABENCH/RCABENCH-AA/<fault_type>/<case>/trace_edges.parquet
-    <processed_dir>/RCABENCH/RCABENCH-AA/dataset_manifest.json
-    <processed_dir>/RCABENCH/RCABENCH-AA/topology_edges.csv
+    <processed_dir>/RCABENCH/RCABENCH/<fault_type>/<case>/sequence.h5
+    <processed_dir>/RCABENCH/RCABENCH/<fault_type>/<case>/trace_edges.parquet
+    <processed_dir>/RCABENCH/RCABENCH/dataset_manifest.json
+    <processed_dir>/RCABENCH/RCABENCH/topology_edges.csv
 
 Source layout (one directory per injection):
     env.json, injection.json, {normal,abnormal}_{metrics,metrics_sum,

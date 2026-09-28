@@ -16,40 +16,33 @@ def test_sensitivity_manifest_contains_only_active_parameters() -> None:
         "persist_k",
         "rca_window",
         "rca_pre_trigger_sec",
-        "tb_propagation_share",
+        "tpr_alpha",
+        "tpr_backward_weight",
     }
-    assert len(experiments) == 24
+    assert len(experiments) == 27
     for experiment in experiments:
         overrides = experiment["overrides"]
         assert overrides["node_alarm_count"] == 1
-        assert overrides["use_trace_blame"] is True
-        assert overrides["tb_rule"] == "mean_p95_worst_callee"
-        assert overrides["use_pagerank"] is False
+        assert overrides["use_trace_pagerank"] is True
+        assert overrides["tpr_backward_weight"] == 0.3
+        assert overrides["tpr_weighting"] == "calls_latency"
 
 
-def test_ablation_manifest_isolates_new_trace_method_components() -> None:
+def test_ablation_manifest_isolates_trace_pagerank_components() -> None:
     experiments = load_ablations("configs/ablation.yaml")
     by_name = {experiment["experiment_name"]: experiment for experiment in experiments}
 
-    assert len(experiments) == 5
+    assert len(experiments) == 4
     assert set(by_name) == {
         "full_pipeline",
-        "tb_node_scores_only",
-        "tb_post_median",
-        "tb_no_worst_callee_reduction",
-        "simple_pagerank",
+        "tpr_node_scores_only",
+        "tpr_no_backward_edges",
+        "tpr_uniform_edges",
     }
-    assert by_name["full_pipeline"]["overrides"]["tb_rule"] == (
-        "mean_p95_worst_callee"
-    )
-    assert by_name["tb_node_scores_only"]["overrides"]["use_trace_blame"] is False
-    assert by_name["tb_post_median"]["overrides"]["tb_rule"] == (
-        "median_p95_worst_callee"
-    )
-    assert by_name["tb_no_worst_callee_reduction"]["overrides"]["tb_rule"] == (
-        "mean_p95_all_callees"
-    )
-    pagerank = by_name["simple_pagerank"]["overrides"]
-    assert pagerank["use_trace_blame"] is False
-    assert pagerank["use_pagerank"] is True
-    assert pagerank["pagerank_alpha"] == 0.85
+    full = by_name["full_pipeline"]["overrides"]
+    assert full["use_trace_pagerank"] is True
+    assert full["tpr_alpha"] == 0.6
+    assert full["tpr_backward_weight"] == 0.3
+    assert by_name["tpr_node_scores_only"]["overrides"]["use_trace_pagerank"] is False
+    assert by_name["tpr_no_backward_edges"]["overrides"]["tpr_backward_weight"] == 0.0
+    assert by_name["tpr_uniform_edges"]["overrides"]["tpr_weighting"] == "uniform"

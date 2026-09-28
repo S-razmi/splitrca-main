@@ -34,10 +34,11 @@ MODEL_PARAMS = [
     "window_size", "warmup_steps", "z_std_floor", "z_thresh", "persist_k",
     "rca_window", "rca_pre_trigger_sec",
 ]
-TRACE_BLAME_PARAMS = [
-    "tb_propagation_share",
+TRACE_PAGERANK_PARAMS = [
+    "tpr_alpha",
+    "tpr_backward_weight",
 ]
-ALL_PARAMS = MODEL_PARAMS + TRACE_BLAME_PARAMS
+ALL_PARAMS = MODEL_PARAMS + TRACE_PAGERANK_PARAMS
 
 PARAM_LABELS = {param: param for param in ALL_PARAMS}
 
@@ -303,9 +304,9 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
         ("model", MODEL_PARAMS, "avg5", "Avg@5"),
         ("model", MODEL_PARAMS, "f1", "Anomaly-detection F1"),
         ("model", MODEL_PARAMS, "delay", "Avg Delay"),
-        ("trace_blame", TRACE_BLAME_PARAMS, "avg5", "Avg@5"),
-        ("trace_blame", TRACE_BLAME_PARAMS, "f1", "Anomaly-detection F1"),
-        ("trace_blame", TRACE_BLAME_PARAMS, "delay", "Avg Delay"),
+        ("trace_pagerank", TRACE_PAGERANK_PARAMS, "avg5", "Avg@5"),
+        ("trace_pagerank", TRACE_PAGERANK_PARAMS, "f1", "Anomaly-detection F1"),
+        ("trace_pagerank", TRACE_PAGERANK_PARAMS, "delay", "Avg Delay"),
     ]:
         sub = df[df["subsystem"] == subsystem]
         for dataset in sorted(sub["dataset"].unique()):
