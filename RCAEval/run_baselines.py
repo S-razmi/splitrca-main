@@ -42,14 +42,15 @@ _OB_SERVICE_BASE = {n.rsplit("-", 1)[0] for n in OB_BUSINESS_SERVICES}
 
 
 # ── Replicate the train/val/test split from the main training pipeline ─────────
-# Mirrors get_fault_type_splits() in utils/misc.py (without the torch dependency).
+# Mirrors sample_split() in preprocess/misc.py (without the torch dependency).
 # fault_id = basename two levels above the data file (e.g. "ts-auth-service_cpu").
-# All cases under the same fault_id are assigned to the same split bucket,
+# Repeated runs within every fault_id are distributed across train/val/test,
 # matching the behaviour of the main project.
 
 SPLIT_SEED = 123
-SPLIT_TRAIN_RATIO = 0.2
-SPLIT_MIN_TRAIN = 2
+SPLIT_TRAIN_RATIO = 0.4
+SPLIT_MIN_TRAIN = 5
+BASELINE_LOGIC_VERSION = 2
 
 
 _PROJECT_ROOT = dirname(dirname(abspath(__file__)))
@@ -72,10 +73,6 @@ DATASET_MAP = {
 }
 
 
-def _fault_type(fault_id: str) -> str:
-    return fault_id.rsplit("_", 1)[-1]
-
-
 def _split_data_paths(
     data_paths,
     seed=SPLIT_SEED,
@@ -83,7 +80,7 @@ def _split_data_paths(
     min_train_size=SPLIT_MIN_TRAIN,
 ):
     """Return (train_paths, val_paths, test_paths) using the same algorithm as
-    get_fault_type_splits() in utils/misc.py."""
+    sample_split() in preprocess/misc.py."""
     rng = random.Random(seed)
 
     exp_to_paths = defaultdict(list)
@@ -91,54 +88,35 @@ def _split_data_paths(
         fid = basename(dirname(dirname(p)))
         exp_to_paths[fid].append(p)
 
-    all_experiments = list(exp_to_paths.keys())
-    total_exps = len(all_experiments)
-    val_ratio = (1 - train_ratio) / 2
-    target_train = round(total_exps * train_ratio)
-    target_val = round(total_exps * val_ratio)
-    target_test = total_exps - target_train - target_val
+    train_paths, val_paths, test_paths = [], [], []
 
-    remaining = defaultdict(list)
-    for exp in all_experiments:
-        remaining[_fault_type(exp)].append(exp)
+    for paths in exp_to_paths.values():
+        shuffled = paths[:]
+        rng.shuffle(shuffled)
+        n = len(shuffled)
 
-    train_exps, val_exps, test_exps = [], [], []
+        if n >= 3:
+            n_train = max(1, min(round(n * train_ratio), n - 2))
+            n_remaining = n - n_train
+            n_test = n_remaining // 2
+            n_val = n_remaining - n_test
 
-    for _ in range(min_train_size):
-        priority = [ft for ft, exps in remaining.items() if len(exps) > 2]
-        pool = priority if priority else [ft for ft, exps in remaining.items() if exps]
-        if not pool:
-            break
-        ft = rng.choice(pool)
-        exp = rng.choice(remaining[ft])
-        train_exps.append(exp)
-        remaining[ft].remove(exp)
+            train_paths.extend(shuffled[:n_train])
+            test_paths.extend(shuffled[n_train : n_train + n_test])
+            val_paths.extend(shuffled[n_train + n_test :])
+        elif n == 2:
+            train_paths.append(shuffled[0])
+            test_paths.append(shuffled[1])
+        elif n == 1:
+            train_paths.append(shuffled[0])
 
-    for ft, exps in remaining.items():
-        rng.shuffle(exps)
-        if len(exps) >= 2:
-            test_exps.append(exps.pop())
-            val_exps.append(exps.pop())
-        elif len(exps) == 1:
-            test_exps.append(exps.pop())
-
-    leftovers = [exp for exps in remaining.values() for exp in exps]
-    rng.shuffle(leftovers)
-    for exp in leftovers:
-        defns = [
-            ("train", target_train - len(train_exps)),
-            ("val", target_val - len(val_exps)),
-            ("test", target_test - len(test_exps)),
-        ]
-        defns.sort(key=lambda x: x[1], reverse=True)
-        {"train": train_exps, "val": val_exps, "test": test_exps}[defns[0][0]].append(
-            exp
+    if len(train_paths) < min_train_size:
+        print(
+            f"[WARNING] _split_data_paths: train set has only "
+            f"{len(train_paths)} samples, below min_train_size={min_train_size}"
         )
 
-    def _collect(exps):
-        return [p for exp in exps for p in exp_to_paths[exp]]
-
-    return _collect(train_exps), _collect(val_exps), _collect(test_exps)
+    return train_paths, val_paths, test_paths
 
 
 from rca_eval.io.time_series import drop_constant, drop_time, preprocess
@@ -204,18 +182,6 @@ except ImportError:
     pass
 
 
-def _ad_from_ground_truth(inject_time):
-    """For methods that have no built-in anomaly detection, treat the ground-truth
-    inject_time as the detection time (zero-delay oracle).  This allows every
-    method to produce the same unified output schema as baro / pdiagnose."""
-    return {
-        "ad_detected": True,
-        "ad_detected_time": float(inject_time),
-        "ad_detected_steps": 0,
-        "_ad_source": "ground_truth",
-    }
-
-
 # ── Multiprocessing worker initialiser ────────────────────────────────────────
 # On Linux, multiprocessing uses fork so globals are inherited from the parent
 # process at fork time.  The initialiser is still needed to guarantee that
@@ -242,6 +208,10 @@ def _init_worker(_args, _result_path, _log_path):
 
 # Methods that require a multi-modal dict input instead of a plain metrics DataFrame
 _MM_METHODS = frozenset({"mmbaro"})
+_MM_DATASET_ALIASES = {
+    "re2-ob": "mm-ob",
+    "re2-tt": "mm-tt",
+}
 
 
 def parse_args():
@@ -392,11 +362,10 @@ def parse_args():
     if args.method not in globals():
         raise ValueError(f"{args.method=} not defined. Please check imported methods.")
 
-    _MM_SS_DATASETS = {"sock-shop-1", "sock-shop-2", "re1-ss", "re2-ss", "re3-ss"}
-    if args.method in _MM_METHODS and args.dataset in _MM_SS_DATASETS:
+    if args.method in _MM_METHODS and args.dataset not in _MM_DATASET_ALIASES:
         parser.error(
-            f"'{args.method}' requires multi-modal data (logs/traces) which is not "
-            f"available for sock-shop datasets. Use an OB or TT dataset instead."
+            f"'{args.method}' requires one of the supported multi-modal datasets: "
+            f"{sorted(_MM_DATASET_ALIASES)}"
         )
 
     return args
@@ -427,11 +396,6 @@ def _acc_at_k(ranks, gt, k):
 
 def _avg_at_5(ranks, gt):
     return float(np.mean([_acc_at_k(ranks, gt, k) for k in range(1, 6)]))
-
-
-# baro and pdiagnose self-detect; all other methods fall back to ground-truth
-# inject_time via _ad_from_ground_truth().  The set is kept for documentation.
-_AD_METHODS = {"baro", "pdiagnose"}  # noqa: F841 – informational only
 
 
 def _col_to_service(col):
@@ -469,6 +433,7 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
             "run": "Run",
             "model": "Model",
             "split": "Split",
+            "baseline_logic_version": "Logic Version",
         }
     )
 
@@ -491,7 +456,10 @@ def save_results(all_rows, base_out_dir, dataset_names, logger, args=None):
                 + ["AC@1", "AC@3", "AC@5", "Avg@5"]
                 + ad_cols
             )
-            sub[csv_cols].to_csv(combo_dir / "detailed.csv", index=False)
+            csv_cols.insert(2, "Logic Version")
+            sub[csv_cols].to_csv(
+                combo_dir / "detailed.csv", index=False, na_rep="N/A"
+            )
 
             # summary.txt
             def _split_section(label, sdf):
@@ -619,7 +587,7 @@ def process(data_path):
 
     # convert length from minutes to seconds
     if args.length is None:
-        args.length = 10
+        raise ValueError("--length must be provided")
     data_length = args.length * 60 // 2
 
     data_dir = dirname(data_path)
@@ -758,12 +726,15 @@ def process(data_path):
 
     # == PROCESS ==
     func = globals()[args.method]
+    method_dataset = args.dataset
+    if args.method in _MM_METHODS:
+        method_dataset = _MM_DATASET_ALIASES[args.dataset]
 
     try:
         out = func(
             data,
             inject_time,
-            dataset=args.dataset,
+            dataset=method_dataset,
             anomalies=None,
             dk_select_useful=False,
             sli=sli,
@@ -772,7 +743,13 @@ def process(data_path):
             args=run_args,
             **args.params,
         )
-        root_causes = out.get("ranks") or []
+        if not isinstance(out, dict) or "ranks" not in out:
+            raise ValueError(
+                f"{args.method} returned an invalid result; expected a dict with 'ranks'"
+            )
+        root_causes = out["ranks"]
+        if root_causes is None:
+            raise ValueError(f"{args.method} returned ranks=None")
         ranks = _normalise_ranks(root_causes, known_svcs)
         row = {
             "dataset": args.dataset,
@@ -781,38 +758,35 @@ def process(data_path):
             "root_cause": service,
             "split": args.split,
             "model": args.method,
+            "baseline_logic_version": BASELINE_LOGIC_VERSION,
             "ac1": _acc_at_k(ranks, service, 1),
             "ac3": _acc_at_k(ranks, service, 3),
             "ac5": _acc_at_k(ranks, service, 5),
             "avg5": _avg_at_5(ranks, service),
+            "ad_delay_ts": float("nan"),
         }
         for i in range(1, 11):
             row[f"pred_{i}"] = ranks[i - 1] if len(ranks) >= i else ""
 
-        # ── Anomaly-detection metrics (all methods) ───────────────────────────
-        # Methods in _AD_METHODS supply ad_detected / ad_detected_time themselves.
-        # All other methods fall back to the ground-truth inject_time (oracle,
-        # zero detection delay) so the output schema is uniform across methods.
-        if "ad_detected" not in out:
-            out.update(_ad_from_ground_truth(inject_time))
+        # Only report AD metrics for a method that actually implements AD.
+        # Ground-truth injection time must not be presented as a prediction.
+        if "ad_detected" in out:
+            ad_detected = bool(out["ad_detected"])
+            ad_detected_time = out.get("ad_detected_time")
+            row["ad_detected"] = int(ad_detected)
+            row["ad_delay_s"] = (
+                abs(float(ad_detected_time) - float(inject_time))
+                if ad_detected and ad_detected_time is not None
+                else float("nan")
+            )
+            row["ad_delay_ts"] = (
+                float(out["ad_detected_steps"])
+                if ad_detected and out.get("ad_detected_steps") is not None
+                else float("nan")
+            )
 
-        ad_detected = out.get("ad_detected", False)
-        ad_detected_time = out.get("ad_detected_time")
-        ad_delay_s = (
-            abs(float(ad_detected_time) - float(inject_time))
-            if (ad_detected and ad_detected_time is not None)
-            else float("nan")
-        )
-        row["ad_detected"] = int(ad_detected)
-        row["ad_delay_s"] = ad_delay_s
-        row["ad_delay_ts"] = (
-            float(out["ad_detected_steps"])
-            if (ad_detected and out.get("ad_detected_steps") is not None)
-            else float("nan")
-        )
-
-        # Per-timestep binary-classification metrics (precision / recall / F1)
-        if "time" in _metric_df.columns:
+            if "time" not in _metric_df.columns:
+                raise ValueError("AD reporting requires a time column")
             t = _metric_df["time"].values.astype(float)
             y_true = (t >= float(inject_time)).astype(int)
             if ad_detected and ad_detected_time is not None:
@@ -881,8 +855,8 @@ def run_once(run_args, out_dir):
         )
 
     # ── Chunk slicing (for Slurm array parallelism within one seed/dataset) ───
-    n_chunks = getattr(args, "n_chunks", 1)
-    chunk_id = getattr(args, "chunk_id", 0)
+    n_chunks = args.n_chunks
+    chunk_id = args.chunk_id
     if n_chunks > 1:
         data_paths = sorted(data_paths)
         chunk_size = -(-len(data_paths) // n_chunks)  # ceiling division
@@ -906,6 +880,7 @@ def run_once(run_args, out_dir):
     _completed_keys: set[str] = set()
     all_rows: list[dict] = []
     _prev_failed = 0
+    _stale_checkpoints = 0
     for _rp in sorted(glob.glob(join(result_path, "*.json"))):
         if _rp.endswith("_failed.json"):
             _prev_failed += 1
@@ -914,11 +889,18 @@ def run_once(run_args, out_dir):
             _r = load_json(_rp)
             # New format: full row dict with "fault_type" key.
             # Old format ({0: [ranks]}) is ignored and the experiment re-runs.
-            if isinstance(_r, dict) and "fault_type" in _r:
+            if (
+                isinstance(_r, dict)
+                and "fault_type" in _r
+                and "baseline_logic_version" in _r
+                and _r["baseline_logic_version"] == BASELINE_LOGIC_VERSION
+            ):
                 all_rows.append(_r)
                 _completed_keys.add(f"{_r['fault_type']}_{_r['run']}")
-        except Exception:
-            pass
+            else:
+                _stale_checkpoints += 1
+        except Exception as exc:
+            _logger.warning(f"Ignoring unreadable checkpoint {_rp}: {exc}")
 
     if all_rows:
         _logger.info(
@@ -927,6 +909,11 @@ def run_once(run_args, out_dir):
         )
     else:
         _logger.info("Starting fresh — no completed results found in results/.")
+    if _stale_checkpoints:
+        _logger.warning(
+            f"Ignoring {_stale_checkpoints} checkpoints from an older baseline "
+            f"logic version; those cases will be rerun."
+        )
 
     _logger.info(f"Output directory : {out_dir}")
     _logger.info(f"Dataset          : {args.dataset}")
@@ -937,7 +924,7 @@ def run_once(run_args, out_dir):
     )
 
     # Cap workers to the number of pending paths to avoid spawning idle processes
-    n_workers = min(getattr(args, "workers", 1), max(len(data_paths), 1))
+    n_workers = min(args.workers, max(len(data_paths), 1))
     _logger.info(f"Workers          : {n_workers}")
 
     start_time = datetime.now()
@@ -1024,7 +1011,7 @@ def aggregate_repeat_results(repeat_dirs, repeats_root, run_args, parent_logger)
     numeric_cols = ["AC@1", "AC@3", "AC@5", "Avg@5"]
     ad_cols = [
         c for c in ["ad_precision", "ad_recall", "ad_f1", "ad_detected", "ad_delay_s", "ad_delay_ts"]
-        if c in combined.columns
+        if c in combined.columns and combined[c].notna().any()
     ]
 
     # Averaged detailed CSV (grouped by fault type + run, averaged over repeats)

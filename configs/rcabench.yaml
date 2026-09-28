@@ -1,0 +1,126 @@
+# RCABench absolute_anomaly (TrainTicket, 1,339 valid cases).
+# Each case: 48 normal + 45 fault steps at 5 s (preprocess/rcabench.py).
+# With window_size 6 the fault starts at evaluable step 42; warmup_steps 20
+# leaves 22 pre-fault steps for detection. Detection values are starting
+# points that still need validation tuning.
+model: lstm
+device: gpu
+enable_fl: false
+hidden: 64
+
+num_rounds: 1
+local_epoch: 3
+lr: 0.002
+batch_size: 1
+seed: 123
+num_repeats: 1
+# Cross-validation: split every dataset into 3 partitions and run 3 folds,
+# each training, validating and testing on a different partition; the test
+# results of all folds are averaged. Replaces split_ratio / manifest splits.
+cross_validation: true
+weight_decay: 0.0001
+lr_factor: 0.2
+lr_patience: 3
+# Baseline-shift augmentation (model/client.py fit_level_offset_distribution): per node,
+# a zero-mean Gaussian is fitted to the differences between the normal levels of all
+# pairs of training runs for the features matching aug_baseline_features. With
+# probability aug_baseline_prob, a random offset from it is added to the whole training
+# sequence (constant over time), so the model tolerates run-to-run level differences.
+aug_baseline_shift: false
+aug_baseline_features: []
+aug_baseline_prob: 0.5
+
+datapath: data
+outbase: outputs
+processed_dir: processed_data
+repeat: null
+data_group: [RCABENCH]
+window_size: 6
+horizon: 1
+split_ratio: 0.4
+use_logs: true
+use_metrics: true
+use_traces: true
+from_cache: true
+input_freq: 5s
+# OpenTelemetry Java-agent metrics, exported on a 60 s tick: at 5 s input they
+# are step functions that change only every 12 steps (median gap between value
+# changes = 12 steps, >= 97% of gaps on the 12-step grid, measured over
+# processed_data/RCABENCH). Kubelet metrics (container.*, k8s.*) refresh every
+# 15 s and trace/log features every step, so they are kept. Patterns are
+# substring matches on the feature name.
+exclude_features:
+  - jvm.
+  - db.client.connections.
+  - http.client.request.duration.
+  - http.server.request.duration.
+  - queueSize
+
+normalization_window_size: 12
+baseline_window: 30
+normalization: per_dataset_zscore
+spread_floor_frac: 0.05
+normalization_use_run_correction: true
+normalization_use_train_global: true
+normalization_use_asinh: true
+
+warmup_steps: 20
+min_normal_eval_steps: 10
+z_std_floor: 0.001
+z_thresh: 3.0
+persist_k: 2
+node_alarm_count: 1
+ad_use_log_error: true
+ad_use_std_scale: true
+ad_service_only: true
+ad_use_persistence: true
+ad_use_quorum: true
+ad_latch_broadcasts: true
+rca_window: 45
+rca_pre_trigger_sec: 30
+# Mean of each node's top-k per-feature error z-scores; each feature is
+# standardized against the run's own steps before the RCA onset.
+rca_score: feature_topk
+rca_feature_topk: 5
+rca_feature_std_floor: 0.01
+ad_window: 3
+rca_lookback: 0
+
+# ── Trace-PageRank RCA (model/trace_pagerank.py) ─────────────────────────
+# Personalized PageRank over the call graph observed in the traces of the RCA
+# window: restart at each node's anomaly evidence, follow caller->callee edges
+# weighted by latency degradation (post mean / pre P95; calls_latency also
+# multiplies by the post-onset call count), plus callee->caller edges at
+# tpr_backward_weight x the forward weight. use_trace_pagerank: false ranks by
+# the node evidence alone.
+# Tuned on RE2/RCABench validation runs (alpha 0.5-0.7 and backward 0.1-0.5 are flat).
+use_trace_pagerank: true
+tpr_alpha: 0.6
+tpr_backward_weight: 0.3
+tpr_weighting: latency
+
+
+ablation_config: null
+experiment_name: null
+use_floor_removal: null
+use_confidence_weighting: null
+num_probe_channels: null
+disabled_signals: null
+
+eval_mode: full
+save_weights: false
+eval_train: true
+save_pickles: true
+test: true
+load_weights: null
+
+tcn_levels: 3
+tcn_kernel: 3
+tcn_dropout: 0.1
+gru_layers: 1
+gru_dropout: 0.1
+lstm_layers: 1
+lstm_dropout: 0.2
+transformer_layers: 1
+transformer_nhead: 4
+transformer_dropout: 0.1

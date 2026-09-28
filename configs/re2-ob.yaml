@@ -1,0 +1,180 @@
+# Default values for main.py's CLI arguments.
+#
+# Every key here matches a `--<key>` flag in main.py. Edit this file to
+# change the defaults for local runs; any flag passed on the command line
+# still overrides the value set here (so existing slurm scripts that pass
+# explicit flags keep working unchanged).
+#
+# Point at a different file with `--config path/to/other.yaml` to switch
+# between experiment presets without retyping flags.
+
+# ── Model ────────────────────────────────────────────────────────────────
+model: lstm
+device: gpu
+enable_fl: false
+hidden: 64
+
+# ── Training ─────────────────────────────────────────────────────────────
+num_rounds:  1
+local_epoch: 5
+lr: 0.005
+batch_size: 1
+seed: 123
+num_repeats: 1
+# Cross-validation: split every dataset into 3 partitions and run 3 folds,
+# each training, validating and testing on a different partition; the test
+# results of all folds are averaged. Replaces split_ratio / manifest splits.
+cross_validation: false
+weight_decay: 0.0001
+lr_factor: 0.2
+lr_patience: 3
+# Baseline-shift augmentation (model/client.py fit_level_offset_distribution): per node,
+# a zero-mean Gaussian is fitted to the differences between the normal levels of all
+# pairs of training runs for the features matching aug_baseline_features. With
+# probability aug_baseline_prob, a random offset from it is added to the whole training
+# sequence (constant over time), so the model tolerates run-to-run level differences.
+aug_baseline_shift: false
+aug_baseline_features:
+  - container-memory-cache
+  - container-memory-rss
+  - container-memory-usage-bytes
+  - container-memory-working-set-bytes
+aug_baseline_prob: 0.5
+
+# ── Data ─────────────────────────────────────────────────────────────────
+datapath: data
+outbase: outputs
+processed_dir: processed_data
+repeat: null
+data_group: [RE2-OB]
+window_size: 200
+horizon: 1
+split_ratio: 0.4
+use_logs: true
+use_metrics: true
+use_traces: true
+from_cache: true
+input_freq: 1s
+exclude_features: 
+  # - trace-in-edge-cv
+  # - trace-out-edge-reqcount
+  # - trace-in-edge-reqcount
+  # - trace-in-edge-p95
+  # - trace-cp-ratio
+  # - trace-out-edge-cv
+  # - trace-cp-contribution
+  # - trace-out-edge-p95
+  # # Constant across all RE2-TT runs and fault samples.
+  - container-memory-max-usage-bytes
+  - container-memory-swap
+  - container-network-receive-errors-total
+  - container-network-receive-packets-dropped-total
+  - container-network-transmit-errors-total
+  - container-network-transmit-packets-dropped-total
+  # - node-network-receive-drop-total
+  # - node-network-receive-errs-total
+  # - node-network-transmit-drop-total
+  # - node-network-transmit-errs-total
+  # # Constant over time within every individual node/run series.
+  - container-spec-cpu-quota
+  - container-spec-memory-limit-bytes
+
+# ── Normalization ────────────────────────────────────────────────────────
+normalization_window_size: 100
+baseline_window: 371
+normalization: per_dataset_zscore
+# per_dataset_zscore: each run's early-window IQR is floored at this fraction
+# of the feature's pooled raw std over normal training data, and the final
+# values are asinh-compressed instead of clamped.
+spread_floor_frac: 0.05
+normalization_use_run_correction: false
+normalization_use_train_global: true
+normalization_use_asinh: true
+
+# ── Anomaly detection / RCA ──────────────────────────────────────────────
+# Per-run self-calibration: the first `warmup_steps` evaluable steps of every
+# run are assumed fault-free and give each node its own error mean/std.
+warmup_steps: 182
+# Every run must keep at least this many pre-fault steps AFTER the input
+# window and the warm-up for detection to be evaluated on
+# (t_fault - window_size - warmup_steps >= min_normal_eval_steps).
+# evaluate() raises otherwise; the tuner derives its search ranges from it.
+min_normal_eval_steps: 300
+z_std_floor: 0.001
+# Detection runs independently on each service node. A service broadcasts an
+# alarm after its own log-error z-score exceeds z_thresh for persist_k
+# consecutive steps. RCA starts after node_alarm_count distinct services have
+# broadcast. Database and other non-service nodes do not perform detection.
+z_thresh: 3.59
+persist_k: 4
+node_alarm_count: 1
+ad_use_log_error: true
+ad_use_std_scale: true
+ad_service_only: true
+ad_use_persistence: true
+ad_use_quorum: true
+ad_latch_broadcasts: true
+# RCA: mean raw-error z-score over `rca_window` steps starting at the onset.
+# Oracle onset = ground-truth injection; triggered onset = first alarm minus
+# `rca_pre_trigger_sec` (converted to steps with input_freq).
+rca_window: 300
+rca_pre_trigger_sec: 60
+# RCA node evidence: node_mean = z-score of the all-feature mean error;
+# feature_topk = mean of each node's top-k per-feature error z-scores, each
+# feature standardized against the run's steps before the RCA onset.
+rca_score: node_mean
+rca_feature_topk: null
+rca_feature_std_floor: null
+ad_window: 10
+rca_lookback: 0
+
+# ── Trace-PageRank RCA (model/trace_pagerank.py) ─────────────────────────
+# Personalized PageRank over the call graph observed in the traces of the RCA
+# window: restart at each node's anomaly evidence, follow caller->callee edges
+# weighted by latency degradation (post mean / pre P95; calls_latency also
+# multiplies by the post-onset call count), plus callee->caller edges at
+# tpr_backward_weight x the forward weight. use_trace_pagerank: false ranks by
+# the node evidence alone.
+# Tuned on RE2/RCABench validation runs (alpha 0.5-0.7 and backward 0.1-0.5 are flat).
+use_trace_pagerank: true
+tpr_alpha: 0.6
+tpr_backward_weight: 0.3
+tpr_weighting: calls_latency
+
+# ── Ablation ─────────────────────────────────────────────────────────────
+ablation_config: null
+experiment_name: null
+use_floor_removal: null
+use_confidence_weighting: null
+num_probe_channels: null
+disabled_signals: null
+
+# ── Output / evaluation ──────────────────────────────────────────────────
+# full  : every round runs detection + RCA on val (and train if eval_train)
+# recon : per-round evaluation only computes the reconstruction loss
+#         (model inference, no detection/RCA) — use for model tuning.
+#         The final best-weights evaluation and --test still run the full pipeline.
+eval_mode: full
+save_weights: false
+eval_train: true
+save_pickles: true
+test: true
+load_weights: null
+
+# ── TCN ──────────────────────────────────────────────────────────────────
+tcn_levels: 3
+tcn_kernel: 3
+tcn_dropout: 0.1
+
+# ── GRU ──────────────────────────────────────────────────────────────────
+gru_layers: 1
+gru_dropout: 0.1
+
+# ── LSTM (also used by --model problstm) ────────────────────────────────
+lstm_layers: 1
+lstm_dropout: 0.2
+
+# ── Transformer ──────────────────────────────────────────────────────────
+transformer_layers: 1
+transformer_nhead: 4
+transformer_dropout: 0.1

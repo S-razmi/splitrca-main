@@ -4,20 +4,20 @@ aggregate_sensitivity.py
 
 Reads completed sensitivity runs and produces two split tables:
 
-  Localization table  (metric: mean Avg@5 across datasets)
-    Rows: rca_lookback, ad_window, hidden
-    Cols: 0.5x, 1x, 2x, spread
+  Localization/model table  (metric: mean triggered Avg@5)
+    Rows: active model, detector, RCA-window, and trace-propagation parameters
+    Cols: low, base, high, spread
 
-  Detection table  (metric: mean detection delay across datasets)
-    Rows: normalization_window_size, theta_multiplier, signal_vote_window
-    Cols: 0.5x, 1x, 2x, spread
+  Detection tables  (metrics: mean anomaly-detection F1 and detection delay)
+    Rows: the same active OFAT parameters, where applicable
+    Cols: low, base, high, spread
 
 The rhetorical target is small spread: a large spread flags knife-edge tuning.
 
 Usage
 -----
 python aggregate_sensitivity.py
-python aggregate_sensitivity.py --root outputs/sensitivity_study --out results/sensitivity/
+python aggregate_sensitivity.py --root outputs/sensitivity_study_mean_p95 --out results/sensitivity/
 """
 
 import argparse
@@ -30,19 +30,19 @@ import pandas as pd
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
-LOCALIZATION_PARAMS = ["rca_lookback", "ad_window", "hidden"]
-DETECTION_PARAMS = ["normalization_window_size", "theta_multiplier", "signal_vote_window"]
+MODEL_PARAMS = [
+    "window_size", "warmup_steps", "z_std_floor", "z_thresh", "persist_k",
+    "rca_window", "rca_pre_trigger_sec",
+]
+TRACE_PAGERANK_PARAMS = [
+    "tpr_alpha",
+    "tpr_backward_weight",
+]
+ALL_PARAMS = MODEL_PARAMS + TRACE_PAGERANK_PARAMS
 
-PARAM_LABELS = {
-    "rca_lookback": "l  (RCA lookback)",
-    "ad_window": "D  (probe history)",
-    "hidden": "d_h  (xLSTM capacity)",
-    "normalization_window_size": "W_b  (baseline window)",
-    "theta_multiplier": "θ  (deviation thresholds)",
-    "signal_vote_window": "W_V  (vote window)",
-}
+PARAM_LABELS = {param: param for param in ALL_PARAMS}
 
-SCALES = ["0.5x", "1x", "2x"]
+SCALES = ["low", "mid", "base", "high"]
 _SEP = "=" * 72
 _THIN = "-" * 72
 
@@ -111,6 +111,26 @@ def _mean_delay(run_dir: Path) -> float | None:
     return float(vals.mean()) if not vals.empty else None
 
 
+def _mean_f1(run_dir: Path) -> float:
+    """Mean anomaly-detection F1 over fault types from the repeat summary."""
+    p = run_dir / "repeats_avg_eval_details.csv"
+    if not p.exists():
+        raise FileNotFoundError(f"Missing repeat evaluation summary: {p}")
+    df = pd.read_csv(p)
+    col = "F1"
+    if col not in df.columns:
+        raise KeyError(f"Missing required anomaly-detection column {col!r} in {p}")
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+    fault_type_col = "Fault Type" if "Fault Type" in df.columns else "fault_type"
+    if fault_type_col not in df.columns:
+        raise KeyError(f"Missing fault-type column in {p}")
+    non_overall = df[df[fault_type_col] != "all"]
+    vals = non_overall[col].dropna() if not non_overall.empty else df[col].dropna()
+    if vals.empty:
+        raise ValueError(f"No numeric anomaly-detection F1 values in {p}")
+    return float(vals.mean())
+
+
 # ── Scan directory ───────────────────────────────────────────────────────────
 
 
@@ -135,8 +155,14 @@ def collect_rows(root: Path) -> list[dict]:
                 cfg = _read_sens_config(run_dir)
                 # Fall back to parsing the experiment name for metadata
                 exp_name = cfg.get("experiment_name", variant_dir.name)
-                param = cfg.get("param", "unknown")
-                scale_label = cfg.get("scale_label", "?")
+                param = cfg.get("param")
+                scale_label = cfg.get("scale_label")
+                if param is None or scale_label is None:
+                    matches = [p for p in ALL_PARAMS if f"_{p}_" in exp_name]
+                    if len(matches) != 1:
+                        raise ValueError(f"Cannot derive sensitivity parameter from {exp_name!r}")
+                    param = matches[0]
+                    scale_label = exp_name.rsplit("_", 1)[1]
                 row = {
                     "subsystem": cfg.get("subsystem", subsystem),
                     "dataset": cfg.get("dataset", dataset),
@@ -147,6 +173,7 @@ def collect_rows(root: Path) -> list[dict]:
                     "experiment_name": exp_name,
                     "run_dir": str(run_dir),
                     "avg5": _mean_avg5(run_dir),
+                    "f1": _mean_f1(run_dir),
                     "delay": _mean_delay(run_dir),
                 }
                 rows.append(row)
@@ -203,11 +230,14 @@ def _fmt_pivot(pivot: pd.DataFrame, title: str) -> list[str]:
 
 
 def print_report(df: pd.DataFrame) -> None:
-    loc_avg5 = _build_pivot(df, LOCALIZATION_PARAMS, "avg5")
-    det_delay = _build_pivot(df, DETECTION_PARAMS, "delay")
+    loc_avg5 = _build_pivot(df, ALL_PARAMS, "avg5")
+    det_f1 = _build_pivot(df, ALL_PARAMS, "f1")
+    det_delay = _build_pivot(df, ALL_PARAMS, "delay")
 
     lines = [_SEP, "  SENSITIVITY ANALYSIS — Summary", _SEP, ""]
     lines += _fmt_pivot(loc_avg5, "LOCALIZATION  — mean Avg@5  (higher is better)")
+    lines += [""]
+    lines += _fmt_pivot(det_f1, "DETECTION     — mean anomaly-detection F1 (higher is better)")
     lines += [""]
     lines += _fmt_pivot(det_delay, "DETECTION     — mean detection delay (steps, lower is better)")
     lines += ["", _SEP]
@@ -225,14 +255,18 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
     print(f"Raw results  : {raw_path}  ({len(df)} rows)")
 
     # Pivot tables
-    loc_avg5 = _build_pivot(df, LOCALIZATION_PARAMS, "avg5")
-    det_delay = _build_pivot(df, DETECTION_PARAMS, "delay")
+    loc_avg5 = _build_pivot(df, ALL_PARAMS, "avg5")
+    det_f1 = _build_pivot(df, ALL_PARAMS, "f1")
+    det_delay = _build_pivot(df, ALL_PARAMS, "delay")
 
     pivot_loc_path = out_dir / "sensitivity_localization_avg5.csv"
+    pivot_f1_path = out_dir / "sensitivity_detection_f1.csv"
     pivot_det_path = out_dir / "sensitivity_detection_delay.csv"
     loc_avg5.to_csv(pivot_loc_path)
+    det_f1.to_csv(pivot_f1_path)
     det_delay.to_csv(pivot_det_path)
     print(f"Loc. pivot   : {pivot_loc_path}")
+    print(f"F1 pivot     : {pivot_f1_path}")
     print(f"Det. pivot   : {pivot_det_path}")
 
     # Text report
@@ -245,13 +279,18 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
         f"  Runs found : {len(df)}",
         _SEP,
         "",
-        "Design: one-factor-at-a-time (OFAT) at 0.5×, 1×, 2× of the tuned",
+        "Design: one-factor-at-a-time (OFAT) at low, base, and high values",
         "operating point.  Small spread = the fixed config is not knife-edge tuned.",
         "",
     ]
     lines += _fmt_pivot(
         loc_avg5,
         "LOCALIZATION — mean Avg@5 (averaged over datasets and fault types)"
+    )
+    lines += [""]
+    lines += _fmt_pivot(
+        det_f1,
+        "DETECTION — mean anomaly-detection F1 (averaged over datasets and fault types)"
     )
     lines += [""]
     lines += _fmt_pivot(
@@ -262,8 +301,12 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
     # Per-dataset breakdown
     lines += ["", _SEP, "  PER-DATASET BREAKDOWN", _SEP]
     for subsystem, params, metric, metric_label in [
-        ("localization", LOCALIZATION_PARAMS, "avg5", "Avg@5"),
-        ("detection", DETECTION_PARAMS, "delay", "Avg Delay"),
+        ("model", MODEL_PARAMS, "avg5", "Avg@5"),
+        ("model", MODEL_PARAMS, "f1", "Anomaly-detection F1"),
+        ("model", MODEL_PARAMS, "delay", "Avg Delay"),
+        ("trace_pagerank", TRACE_PAGERANK_PARAMS, "avg5", "Avg@5"),
+        ("trace_pagerank", TRACE_PAGERANK_PARAMS, "f1", "Anomaly-detection F1"),
+        ("trace_pagerank", TRACE_PAGERANK_PARAMS, "delay", "Avg Delay"),
     ]:
         sub = df[df["subsystem"] == subsystem]
         for dataset in sorted(sub["dataset"].unique()):
@@ -284,6 +327,8 @@ def save_outputs(df: pd.DataFrame, out_dir: Path, root: Path) -> None:
             df.to_excel(writer, sheet_name="Raw", index=False)
             if not loc_avg5.empty:
                 loc_avg5.reset_index().to_excel(writer, sheet_name="Localization_Avg5", index=False)
+            if not det_f1.empty:
+                det_f1.reset_index().to_excel(writer, sheet_name="Detection_F1", index=False)
             if not det_delay.empty:
                 det_delay.reset_index().to_excel(writer, sheet_name="Detection_Delay", index=False)
         print(f"Excel        : {excel_path}")
@@ -301,8 +346,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=str,
-        default="outputs/sensitivity_study",
-        help="Root directory of the sensitivity study (default: outputs/sensitivity_study).",
+        default="outputs/sensitivity_study_mean_p95",
+        help="Root directory of the mean-P95 sensitivity study.",
     )
     parser.add_argument(
         "--out",

@@ -14,10 +14,13 @@ is derived from spans recorded by `i`.
 """
 
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.csv as pa_csv
 
 TRACE_COLS = [
     "traceID",
@@ -47,6 +50,22 @@ EDGE_COLUMNS = [
     "errors",
 ]
 
+WINDOW_EDGE_COLUMNS = [
+    "caller",
+    "callee",
+    "kind",
+    "pre_calls",
+    "post_calls",
+    "pre_latency_mean",
+    "post_latency_mean",
+    "pre_latency_median",
+    "pre_latency_p95",
+    "post_latency_median",
+    "post_latency_p95",
+    "latency_ratio",
+    "calls_ratio",
+]
+
 
 def read_inject_time(case_dir: Path) -> int:
     txt = (case_dir / "inject_time.txt").read_text().strip()
@@ -67,8 +86,39 @@ def datastore_of(service: str, known_nodes: set[str]) -> str | None:
 
 
 def _load_spans(trace_csv: Path) -> pd.DataFrame:
-    # engine="pyarrow": the default C parser segfaults on some RE2-TT trace files
-    df = pd.read_csv(trace_csv, usecols=TRACE_COLS, engine="pyarrow")
+    """Read raw spans without Arrow threads or Arrow-to-pandas block wrapping.
+
+    RE2-TT trace files are large enough that pandas' PyArrow adapter can fail in
+    ``Table.to_pandas`` when many sensitivity jobs parse traces concurrently.
+    Reading bounded record batches and materialising their Python columns avoids
+    that conversion path.  This is a direct raw-file read; it does not create or
+    consume a cache.
+    """
+    if not trace_csv.is_file():
+        raise FileNotFoundError(f"trace CSV not found: {trace_csv}")
+
+    column_types = {
+        "traceID": pa.string(),
+        "spanID": pa.string(),
+        "serviceName": pa.string(),
+        "operationName": pa.string(),
+        "startTimeMillis": pa.int64(),
+        "duration": pa.float64(),
+        "statusCode": pa.float64(),
+        "parentSpanID": pa.string(),
+    }
+    reader = pa_csv.open_csv(
+        trace_csv,
+        read_options=pa_csv.ReadOptions(use_threads=False, block_size=16 << 20),
+        convert_options=pa_csv.ConvertOptions(
+            include_columns=TRACE_COLS,
+            column_types=column_types,
+        ),
+    )
+    batches = [pd.DataFrame(batch.to_pydict()) for batch in reader]
+    if not batches:
+        raise ValueError(f"{trace_csv}: trace CSV contains no data rows")
+    df = pd.concat(batches, ignore_index=True)
     df = df.dropna(subset=["spanID", "serviceName"])
     if df["spanID"].duplicated().any():
         df = df.drop_duplicates(subset="spanID", keep="first")
@@ -99,11 +149,14 @@ def build_run_edge_table(
     n_children = cross.groupby("parentSpanID")["spanID"].transform("size")
     fanout = cross[n_children > 1]
     if len(fanout):
-        raise ValueError(
-            f"{trace_csv}: {len(fanout)} cross-service spans share a parent span, so the "
-            "parent's duration is not the latency of a single call; caller-side timing is "
-            "not well defined for them"
+        ambiguous_parent_ids = set(fanout["parentSpanID"])
+        warnings.warn(
+            f"{trace_csv}: dropping {len(fanout)} cross-service spans whose "
+            f"{len(ambiguous_parent_ids)} parent span(s) each contain multiple calls; "
+            "caller-side latency cannot be assigned to one callee",
+            RuntimeWarning,
         )
+        cross = cross[~cross["parentSpanID"].isin(ambiguous_parent_ids)].copy()
     cross["lat"] = cross["parentSpanID"].map(span_duration)
     if cross["lat"].isna().any():
         missing = int(cross["lat"].isna().sum())
@@ -149,30 +202,200 @@ def build_run_edge_table(
     )
 
 
-def edge_table_path(
-    cache_dir: Path, dataset: str, case: str, run: str, bucket_sec: int
-) -> Path:
-    return cache_dir / dataset / f"{case}_{run}_b{bucket_sec}.csv"
-
-
-def load_or_build_edge_table(
-    datapath: Path,
-    cache_dir: Path,
-    dataset: str,
-    case: str,
-    run: str,
-    bucket_sec: int,
+def build_window_edge_summary(
+    trace_csv: Path,
+    inject_time: int,
+    onset_offset_sec: int,
+    window_sec: int,
     known_nodes: set[str],
-    rebuild: bool = True,
 ) -> pd.DataFrame:
-    """Cached wrapper around build_run_edge_table."""
-    path = edge_table_path(cache_dir, dataset, case, run, bucket_sec)
-    if path.exists() and not rebuild:
-        return pd.read_csv(path)
-    case_dir = datapath / dataset / case / run
-    table = build_run_edge_table(
-        case_dir / "traces.csv", read_inject_time(case_dir), bucket_sec, known_nodes
+    """Summarize individual calls in exact windows around an RCA onset.
+
+    The two equal-duration half-open windows are ``[onset-window, onset)`` and
+    ``[onset, onset+window)`` in seconds relative to fault injection.  No time
+    buckets or statistical tests are used. The output records the pre-window
+    latency mean and P95 for both windows, plus direct post/pre ratios of
+    median latency and call count.
+    """
+    return build_window_edge_summaries(
+        trace_csv=trace_csv,
+        inject_time=inject_time,
+        onset_offsets_sec=[onset_offset_sec],
+        window_sec=window_sec,
+        known_nodes=known_nodes,
+    )[onset_offset_sec]
+
+
+def build_window_edge_summaries(
+    trace_csv: Path,
+    inject_time: int,
+    onset_offsets_sec: list[int],
+    window_sec: int,
+    known_nodes: set[str],
+) -> dict[int, pd.DataFrame]:
+    """Build several exact-window summaries while reading a trace file once."""
+    if window_sec < 1:
+        raise ValueError(f"window_sec must be >= 1, got {window_sec}")
+    if not onset_offsets_sec:
+        raise ValueError("onset_offsets_sec must contain at least one onset")
+    if len(onset_offsets_sec) != len(set(onset_offsets_sec)):
+        raise ValueError("onset_offsets_sec contains duplicates")
+    df = _load_spans(trace_csv)
+
+    span_service = df.set_index("spanID")["serviceName"]
+    span_duration = df.set_index("spanID")["duration"]
+    span_start = df.set_index("spanID")["startTimeMillis"]
+    df["caller"] = df["parentSpanID"].map(span_service)
+
+    cross = df[df["caller"].notna() & (df["caller"] != df["serviceName"])].copy()
+    n_children = cross.groupby("parentSpanID")["spanID"].transform("size")
+    fanout = cross[n_children > 1]
+    if len(fanout):
+        ambiguous_parent_ids = set(fanout["parentSpanID"])
+        warnings.warn(
+            f"{trace_csv}: dropping {len(fanout)} cross-service spans whose "
+            f"{len(ambiguous_parent_ids)} parent span(s) each contain multiple calls; "
+            "caller-side latency cannot be assigned to one callee",
+            RuntimeWarning,
+        )
+        cross = cross[~cross["parentSpanID"].isin(ambiguous_parent_ids)].copy()
+    cross["lat"] = cross["parentSpanID"].map(span_duration)
+    cross["t"] = cross["parentSpanID"].map(span_start) // 1000 - inject_time
+    if cross[["lat", "t"]].isna().any().any():
+        missing = int(cross[["lat", "t"]].isna().any(axis=1).sum())
+        raise ValueError(
+            f"{trace_csv}: {missing} cross-service spans have an unresolved parent span"
+        )
+    cross["callee"] = cross["serviceName"]
+    cross["kind"] = "call"
+
+    db = df[df["operationName"].str.match(DB_OP_RE, na=False)].copy()
+    db["callee"] = db["serviceName"].map(lambda s: datastore_of(s, known_nodes))
+    db = db[db["callee"].notna()]
+    db["caller"] = db["serviceName"]
+    db["lat"] = db["duration"]
+    db["kind"] = "db"
+    db["t"] = db["startTimeMillis"] // 1000 - inject_time
+
+    edges = pd.concat(
+        [
+            cross[["caller", "callee", "kind", "t", "lat"]],
+            db[["caller", "callee", "kind", "t", "lat"]],
+        ],
+        ignore_index=True,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    table.to_csv(path, index=False)
-    return table
+    edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
+    return _summarize_edge_windows(
+        edges,
+        source_label=str(trace_csv),
+        onset_offsets_sec=onset_offsets_sec,
+        window_sec=window_sec,
+    )
+
+
+def build_window_edge_summaries_from_parquet(
+    edge_parquet: Path,
+    onset_offsets_sec: list[int],
+    window_sec: int,
+    known_nodes: set[str],
+) -> dict[int, pd.DataFrame]:
+    """Summarize a precomputed per-call edge artifact.
+
+    The parquet table must use seconds relative to injection in ``t`` and
+    contain ``caller``, ``callee``, ``kind``, and ``lat`` columns.
+    """
+    edge_parquet = Path(edge_parquet)
+    if not edge_parquet.is_file():
+        raise FileNotFoundError(f"trace edge parquet not found: {edge_parquet}")
+    if window_sec < 1:
+        raise ValueError(f"window_sec must be >= 1, got {window_sec}")
+    if not onset_offsets_sec:
+        raise ValueError("onset_offsets_sec must contain at least one onset")
+    if len(onset_offsets_sec) != len(set(onset_offsets_sec)):
+        raise ValueError("onset_offsets_sec contains duplicates")
+    columns = ["t", "caller", "callee", "kind", "lat"]
+    required = set(columns)
+    edges = pd.read_parquet(edge_parquet)
+    missing = required - set(edges.columns)
+    if missing:
+        raise ValueError(
+            f"{edge_parquet}: edge table is missing columns {sorted(missing)}"
+        )
+    edges = edges[columns].copy()
+    edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
+    return _summarize_edge_windows(
+        edges,
+        source_label=str(edge_parquet),
+        onset_offsets_sec=onset_offsets_sec,
+        window_sec=window_sec,
+    )
+
+
+def _summarize_edge_windows(
+    edges: pd.DataFrame,
+    source_label: str,
+    onset_offsets_sec: list[int],
+    window_sec: int,
+) -> dict[int, pd.DataFrame]:
+    summaries = {}
+    for onset_offset_sec in onset_offsets_sec:
+        start = onset_offset_sec - window_sec
+        stop = onset_offset_sec + window_sec
+        window_edges = edges[(edges["t"] >= start) & (edges["t"] < stop)].copy()
+        if window_edges.empty:
+            raise ValueError(
+                f"{source_label}: no known call edges in relative-time window [{start}, {stop})"
+            )
+        window_edges["period"] = np.where(
+            window_edges["t"] < onset_offset_sec, "pre", "post"
+        )
+
+        rows = []
+        for (caller, callee, kind), group in window_edges.groupby(
+            ["caller", "callee", "kind"], sort=True
+        ):
+            pre = group.loc[group["period"] == "pre", "lat"].to_numpy(dtype=float)
+            post = group.loc[group["period"] == "post", "lat"].to_numpy(dtype=float)
+            pre_calls = int(pre.size)
+            post_calls = int(post.size)
+            pre_p95 = float(np.quantile(pre, 0.95)) if pre_calls else float("nan")
+            post_p95 = float(np.quantile(post, 0.95)) if post_calls else float("nan")
+            if pre_calls and post_calls:
+                pre_mean = float(pre.mean())
+                post_mean = float(post.mean())
+                pre_median = float(np.median(pre))
+                post_median = float(np.median(post))
+                if pre_median <= 0.0 or post_median <= 0.0:
+                    # raise ValueError(
+                    #     f"{source_label}: non-positive median latency for {caller}->{callee}"
+                    # )
+                    latency_ratio = 1
+                else:
+                    latency_ratio = float(post_median / pre_median)
+            else:
+                pre_mean = float(pre.mean()) if pre_calls else float("nan")
+                post_mean = float(post.mean()) if post_calls else float("nan")
+                pre_median = float(np.median(pre)) if pre_calls else float("nan")
+                post_median = float(np.median(post)) if post_calls else float("nan")
+                latency_ratio = float("nan")
+
+            calls_ratio = float(post_calls / pre_calls) if pre_calls else float("inf")
+            rows.append(
+                {
+                    "caller": caller,
+                    "callee": callee,
+                    "kind": kind,
+                    "pre_calls": pre_calls,
+                    "post_calls": post_calls,
+                    "pre_latency_mean": pre_mean,
+                    "post_latency_mean": post_mean,
+                    "pre_latency_median": pre_median,
+                    "pre_latency_p95": pre_p95,
+                    "post_latency_median": post_median,
+                    "post_latency_p95": post_p95,
+                    "latency_ratio": latency_ratio,
+                    "calls_ratio": calls_ratio,
+                }
+            )
+        summaries[onset_offset_sec] = pd.DataFrame(rows)[WINDOW_EDGE_COLUMNS]
+    return summaries

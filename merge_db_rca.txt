@@ -1,0 +1,10 @@
+RCA accuracy with database nodes counted as their owning service
+(first occurrence of each service kept in the ranking; saved oracle/triggered rankings)
+
+outputs/RE2-TT/trace_blame/20260928_110247_repeats1_cv3_seed123/20260928_110247_seed123_fold0/node_loss_map_RE2-TT_test.h5
+  30 runs; database -> service mappings: ts-assurance-mongo -> ts-assurance-service, ts-auth-mongo -> ts-auth-service, ts-config-mongo -> ts-config-service, ts-consign-mongo -> ts-consign-service, ts-consign-price-mongo -> ts-consign-price-service, ts-contacts-mongo -> ts-contacts-service, ts-food-map-mongo -> ts-food-map-service, ts-food-mongo -> ts-food-service, ts-food-mysql -> ts-food-service, ts-inside-payment-mongo -> ts-inside-payment-service, ts-notification-mongo -> ts-notification-service, ts-order-mongo -> ts-order-service, ts-order-other-mongo -> ts-order-other-service, ts-payment-mongo -> ts-payment-service, ts-preserve-mongo -> ts-preserve-service, ts-preserve-other-mongo -> ts-preserve-other-service, ts-price-mongo -> ts-price-service, ts-route-mongo -> ts-route-service, ts-security-mongo -> ts-security-service, ts-station-mongo -> ts-station-service, ts-ticket-office-mongo -> ts-ticket-office-service, ts-train-mongo -> ts-train-service, ts-travel-mongo -> ts-travel-service, ts-travel2-mongo -> ts-travel2-service, ts-user-mongo -> ts-user-service, ts-voucher-mysql -> ts-voucher-service
+  onset     ranking      AC@1   AC@3   AC@5   Avg@5  runs ranked higher
+  oracle    orig        0.900  0.967  0.967   0.944
+  oracle    merged      0.900  0.967  0.967   0.944  2
+  triggered orig        0.833  0.967  0.967   0.922
+  triggered merged      0.833  0.967  0.967   0.922  0

@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-83          # 28 methods × 3 datasets = 84 tasks (0-indexed)
+#SBATCH --array=0-27         # 28 methods × 1 dataset = 28 tasks (0-indexed)
 #SBATCH --output=slurm_logs/baselines.%A_%a.out
 #SBATCH --error=slurm_logs/baselines.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -63,10 +63,10 @@ METHODS=(
     tracerca
 )
 
-# 3 datasets (index 0-2)
-DATASETS=(re2-ob re2-ss re2-tt)
+# 1 dataset (index 0)
+DATASETS=(re2-tt)
 
-N_DATASETS=${#DATASETS[@]}   # 3
+N_DATASETS=${#DATASETS[@]}   # 1
 METHOD_IDX=$(( SLURM_ARRAY_TASK_ID / N_DATASETS ))
 DATASET_IDX=$(( SLURM_ARRAY_TASK_ID % N_DATASETS ))
 

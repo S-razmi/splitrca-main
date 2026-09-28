@@ -120,18 +120,6 @@ def baro(
     anomalies=None,
     **kwargs,
 ):
-    # BOCPD-based anomaly detection temporarily disabled — using original split logic.
-    # detected = bocpd(data)
-    # bocpd_detected = bool(detected)
-    # if detected:
-    #     anomalies = detected
-    # else:
-    #     anomalies = [len(data) // 2]
-    # ad_detected_time = None
-    # if "time" in data.columns and anomalies:
-    #     idx = min(anomalies[0], len(data) - 1)
-    #     ad_detected_time = float(data["time"].iloc[idx])
-
     if anomalies is None:
         normal_df = data[data["time"] < inject_time]
         anomal_df = data[data["time"] >= inject_time]
@@ -173,13 +161,7 @@ def baro(
     return {
         "node_names": normal_df.columns.to_list(),
         "ranks": ranks,
-        "ad_detected": False,
-        "ad_detected_time": None,
     }
-
-
-# Datasets that carry trace modalities (tracets_err, tracets_lat).
-_MM_TRACE_DATASETS = frozenset({"mm-ob", "mm-tt", "re2-ob", "re2-tt"})
 
 
 def mmnsigma(
@@ -228,7 +210,7 @@ def mmnsigma(
     anomal_logts = logts[logts["time"] >= inject_time].drop(columns=["time"])
 
     # == traces_err ==
-    if dataset in _MM_TRACE_DATASETS:
+    if dataset == "mm-tt" or dataset == "mm-ob":
         traces_err = traces_err.ffill()
         traces_err = traces_err.fillna(0)
         traces_err = drop_constant(traces_err)
@@ -241,7 +223,7 @@ def mmnsigma(
         )
 
     # == traces_lat ==
-    if dataset in _MM_TRACE_DATASETS:
+    if dataset == "mm-tt" or dataset == "mm-ob":
         traces_lat = traces_lat.ffill()
         traces_lat = traces_lat.fillna(0)
         traces_lat = drop_constant(traces_lat)
@@ -278,7 +260,7 @@ def mmnsigma(
         ranks.append((col, score))
 
     # == traces_err ==
-    if dataset in _MM_TRACE_DATASETS:
+    if dataset == "mm-tt" or dataset == "mm-ob":
         for col in normal_traces_err.columns:
             a = normal_traces_err[col].to_numpy()[:-2]
             b = anomal_traces_err[col].to_numpy()
@@ -289,7 +271,7 @@ def mmnsigma(
             ranks.append((col, score))
 
     # == traces_lat ==
-    if dataset in _MM_TRACE_DATASETS:
+    if dataset == "mm-tt" or dataset == "mm-ob":
         for col in normal_traces_lat.columns:
             a = normal_traces_lat[col].to_numpy()
             b = anomal_traces_lat[col].to_numpy()
@@ -320,16 +302,7 @@ def mmbaro(
     anomalies=None,
     **kwargs,
 ):
-    # BOCPD-based anomaly detection temporarily disabled.
-    # metric_df = data["metric"]
-    # bocpd_result = bocpd(metric_df)
-    # bocpd_detected = bool(bocpd_result)
-    # ad_detected_time = None
-    # if bocpd_result and "time" in metric_df.columns:
-    #     idx = min(bocpd_result[0], len(metric_df) - 1)
-    #     ad_detected_time = float(metric_df["time"].iloc[idx])
-
-    result = mmnsigma(
+    return mmnsigma(
         data=data,
         inject_time=inject_time,
         dataset=dataset,
@@ -337,6 +310,3 @@ def mmbaro(
         scaler_function=RobustScaler,
         **kwargs,
     )
-    result["ad_detected"] = False
-    result["ad_detected_time"] = None
-    return result

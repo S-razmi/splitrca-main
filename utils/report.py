@@ -11,7 +11,7 @@ _TEST_COLS = [
     "test_ad_f1",
     "test_ad_prec",
     "test_ad_rec",
-    "test_macro_avg5",
+    "test_avg5",
     "test_trig_avg5",
     "test_det_rate",
     "test_fa_rate",
@@ -76,7 +76,7 @@ _TEST_VALUES_RE = re.compile(
     r"AD_Rec=(?P<ad_rec>[0-9.eE+\-]+)\s+"
     r"(?:Det=(?P<det_rate>[0-9.eE+\-]+)\s+FA=(?P<fa_rate>[0-9.eE+\-]+)\s+)?"
     r"(?:Avg_Delay=(?P<avg_delay>[0-9.eE+\-]+)steps\s+\([^)]*\)\s+)?"
-    r"RCA_Avg5=(?P<rca_macro_avg5>[0-9.eE+\-]+)\s*"
+    r"RCA_Avg5=(?P<rca_avg5>[0-9.eE+\-]+)\s*"
     r"(?:Trig_Avg5=(?P<trig_avg5>[0-9.eE+\-]+))?"
 )
 
@@ -119,7 +119,7 @@ def _parse_training_log_txt(log_path):
                         "ad_f1": float(g["ad_f1"]),
                         "ad_prec": float(g["ad_prec"]),
                         "ad_rec": float(g["ad_rec"]),
-                        "rca_macro_avg5": float(g["rca_macro_avg5"]),
+                        "rca_avg5": float(g["rca_avg5"]),
                     }
                     for key in ("avg_delay", "det_rate", "fa_rate", "trig_avg5"):
                         if g.get(key) is not None:
@@ -269,7 +269,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         "det_rate",
         "fa_rate",
         "avg_delay",
-        "rca_macro_avg5",
+        "rca_avg5",
         "trig_avg5",
     ]
 
@@ -290,8 +290,16 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
 
     with open(report_file, "w") as f:
         f.write("=" * 70 + "\n")
-        f.write(f"Average Report — {n} Repeat(s)\n")
-        f.write(f"Seeds : {args.seed} → {args.seed + n - 1}\n")
+        if args.cross_validation:
+            from preprocess.misc import CV_NUM_PARTITIONS
+
+            f.write(
+                f"Average Report — {n} Run(s) = {args.num_repeats} Repeat(s) × "
+                f"{CV_NUM_PARTITIONS} Cross-Validation Fold(s)\n"
+            )
+        else:
+            f.write(f"Average Report — {n} Repeat(s)\n")
+        f.write(f"Seeds : {args.seed} → {args.seed + args.num_repeats - 1}\n")
         f.write(f"Generated : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
         f.write("Arguments:\n")
         for k, v in sorted(vars(args).items()):
@@ -307,7 +315,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                 sub = train_df[train_df["dataset"] == ds]
                 cols = [c for c in _TRAIN_NUMERIC if c in sub.columns]
                 avg = sub.groupby("round")[cols].mean()
-                f.write(f"--- {tag}Training Rounds (avg over {n} repeat(s)) ---\n\n")
+                f.write(f"--- {tag}Training Rounds (avg over {n} run(s)) ---\n\n")
                 for rnd, row in avg.iterrows():
                     line = (
                         f"{tag}Round {rnd}: "
@@ -330,7 +338,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
         # ---- Per-fault-type test results (averaged across repeats) ----
         if avg_eval_df is not None and not avg_eval_df.empty:
             f.write("=" * 70 + "\n")
-            f.write(f"TEST RESULTS PER FAULT TYPE (avg over {n} repeat(s))\n")
+            f.write(f"TEST RESULTS PER FAULT TYPE (avg over {n} run(s))\n")
             f.write("=" * 70 + "\n")
             for client in sorted(avg_eval_df["Client"].unique()):
                 sub = avg_eval_df[avg_eval_df["Client"] == client].copy()
@@ -363,7 +371,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
             test_df = pd.DataFrame(all_test)
             datasets = sorted(test_df["dataset"].unique())
             f.write("=" * 70 + "\n")
-            f.write(f"TEST RESULTS (avg over {n} repeat(s))\n")
+            f.write(f"TEST RESULTS (avg over {n} run(s))\n")
             f.write("=" * 70 + "\n")
 
             def _fmt_test_line(avg, tag):
@@ -391,7 +399,7 @@ def generate_avg_report(repeat_dirs, args, repeats_root, avg_eval_df=None):
                     f"AD_Rec={avg['ad_rec']:.4f}"
                     f"{det_str}"
                     f"{delay_str}  "
-                    f"RCA_Avg5={avg['rca_macro_avg5']:.4f}"
+                    f"RCA_Avg5={avg['rca_avg5']:.4f}"
                     f"{trig_str}  "
                 )
 

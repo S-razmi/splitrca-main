@@ -16,14 +16,30 @@ hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
 num_rounds:  1
-local_epoch: 1
+local_epoch: 10
 lr: 0.005
 batch_size: 1
 seed: 123
 num_repeats: 1
+# Cross-validation: split every dataset into 3 partitions and run 3 folds,
+# each training, validating and testing on a different partition; the test
+# results of all folds are averaged. Replaces split_ratio / manifest splits.
+cross_validation: false
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3
+# Baseline-shift augmentation (model/client.py fit_level_offset_distribution): per node,
+# a zero-mean Gaussian is fitted to the differences between the normal levels of all
+# pairs of training runs for the features matching aug_baseline_features. With
+# probability aug_baseline_prob, a random offset from it is added to the whole training
+# sequence (constant over time), so the model tolerates run-to-run level differences.
+aug_baseline_shift: false
+aug_baseline_features:
+  - container-memory-cache
+  - container-memory-rss
+  - container-memory-usage-bytes
+  - container-memory-working-set-bytes
+aug_baseline_prob: 0.5
 
 # ── Data ─────────────────────────────────────────────────────────────────
 datapath: data
@@ -36,30 +52,30 @@ horizon: 1
 split_ratio: 0.4
 use_logs: false
 use_metrics: true
-use_traces: false
+use_traces: true
 from_cache: true
 input_freq: 1s
 exclude_features:
-  - trace-in-edge-cv
-  - trace-out-edge-reqcount
-  - trace-in-edge-reqcount
-  - trace-in-edge-p95
-  - trace-cp-ratio
-  - trace-out-edge-cv
-  - trace-cp-contribution
-  - trace-out-edge-p95
-  # Constant across all RE2-TT runs and fault samples.
+  # - trace-in-edge-cv
+  # - trace-out-edge-reqcount
+  # - trace-in-edge-reqcount
+  # - trace-in-edge-p95
+  # - trace-cp-ratio
+  # - trace-out-edge-cv
+  # - trace-cp-contribution
+  # - trace-out-edge-p95
+  # # Constant across all RE2-TT runs and fault samples.
   - container-memory-max-usage-bytes
   - container-memory-swap
-  - container-network-receive-errors-total
-  - container-network-receive-packets-dropped-total
-  - container-network-transmit-errors-total
-  - container-network-transmit-packets-dropped-total
-  - node-network-receive-drop-total
-  - node-network-receive-errs-total
-  - node-network-transmit-drop-total
-  - node-network-transmit-errs-total
-  # Constant over time within every individual node/run series.
+  # - container-network-receive-errors-total
+  # - container-network-receive-packets-dropped-total
+  # - container-network-transmit-errors-total
+  # - container-network-transmit-packets-dropped-total
+  # - node-network-receive-drop-total
+  # - node-network-receive-errs-total
+  # - node-network-transmit-drop-total
+  # - node-network-transmit-errs-total
+  # # Constant over time within every individual node/run series.
   - container-spec-cpu-quota
   - container-spec-memory-limit-bytes
 
@@ -71,6 +87,9 @@ normalization: per_dataset_zscore
 # of the feature's pooled raw std over normal training data, and the final
 # values are asinh-compressed instead of clamped.
 spread_floor_frac: 0.05
+normalization_use_run_correction: false
+normalization_use_train_global: true
+normalization_use_asinh: true
 
 # ── Anomaly detection / RCA ──────────────────────────────────────────────
 # Per-run self-calibration: the first `warmup_steps` evaluable steps of every
@@ -86,50 +105,47 @@ z_std_floor: 0.001
 # alarm after its own log-error z-score exceeds z_thresh for persist_k
 # consecutive steps. RCA starts after node_alarm_count distinct services have
 # broadcast. Database and other non-service nodes do not perform detection.
-z_thresh: 3.93
-persist_k: 7
-node_alarm_count: 3
+z_thresh: 3.59
+persist_k: 4
+node_alarm_count: 1
+ad_use_log_error: true
+ad_use_std_scale: true
+ad_service_only: true
+ad_use_persistence: true
+ad_use_quorum: true
+ad_latch_broadcasts: true
 # RCA: mean raw-error z-score over `rca_window` steps starting at the onset.
 # Oracle onset = ground-truth injection; triggered onset = first alarm minus
 # `rca_pre_trigger_sec` (converted to steps with input_freq).
 rca_window: 300
 rca_pre_trigger_sec: 60
+# RCA node evidence: node_mean = z-score of the all-feature mean error;
+# feature_topk = mean of each node's top-k per-feature error z-scores, each
+# feature standardized against the run's steps before the RCA onset.
+rca_score: node_mean
+rca_feature_topk: null
+rca_feature_std_floor: null
 ad_window: 10
 rca_lookback: 0
 
-# ── Trace-blame RCA (model/trace_blame.py) ───────────────────────────────
-# Distributed ranking: each node scores only the calls it made itself, then
-# blame is propagated caller -> callee. Needs raw traces under
-# <datapath>/<dataset>/<root_cause>_<fault_type>/<run>/traces.csv; the derived
-# edge tables are cached under `trace_edge_cache` after the first run.
-use_trace_blame: true
-trace_edge_cache: cache/trace_edges
-# Bucket width for the trace edge statistics. The number of buckets aggregated
-# from the onset is derived from rca_window (rca_window / tb_bucket_sec).
-tb_bucket_sec: 60
-tb_c_min: 5
-tb_sigma_floor: 0.1
-# Blame-transfer softness, in log-latency z units.
-tb_kappa: 3.0
-# Callee-corroboration softness, in node-score z units. A callee only takes blame
-# in proportion to z_callee / (z_callee + z_caller + tb_gamma).
-tb_gamma: 4.0
-tb_e_max: 10.0
-tb_alpha: 0.85
-tb_rounds: 4
-# Share of the PRE-FAULT buckets used to fit each edge's latency baseline.
-# Capped at 0.5 so a calibration window never covers more than half the normal
-# period; TraceBlameConfig raises if a larger value is passed.
-tb_baseline_frac: 0.5
-tb_common_mode_q: 0.5
-tb_min_edges_common_mode: 3
+# ── Trace-PageRank RCA (model/trace_pagerank.py) ─────────────────────────
+# Personalized PageRank over the call graph observed in the traces of the RCA
+# window: restart at each node's anomaly evidence, follow caller->callee edges
+# weighted by latency degradation (post mean / pre P95; calls_latency also
+# multiplies by the post-onset call count), plus callee->caller edges at
+# tpr_backward_weight x the forward weight. use_trace_pagerank: false ranks by
+# the node evidence alone.
+# Tuned on RE2/RCABench validation runs (alpha 0.5-0.7 and backward 0.1-0.5 are flat).
+use_trace_pagerank: true
+tpr_alpha: 0.6
+tpr_backward_weight: 0.3
+tpr_weighting: calls_latency
 
 # ── Ablation ─────────────────────────────────────────────────────────────
 ablation_config: null
 experiment_name: null
 use_floor_removal: null
 use_confidence_weighting: null
-use_pagerank: null
 num_probe_channels: null
 disabled_signals: null
 

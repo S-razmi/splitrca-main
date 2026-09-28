@@ -39,6 +39,7 @@ _TABLE_FIELDS = [
 ]
 
 _SKIP_DIRS = {"run"}
+BASELINE_LOGIC_VERSION = 2
 
 
 def _load_results(dataset_dir: Path) -> tuple[pd.DataFrame, list[str]]:
@@ -49,23 +50,44 @@ def _load_results(dataset_dir: Path) -> tuple[pd.DataFrame, list[str]]:
     """
     rows = []
     seed_names = set()
+    stale_count = 0
+    unreadable_count = 0
     for seed_dir in sorted(dataset_dir.glob("seed*")):
         results_dir = seed_dir / "results"
         if not results_dir.is_dir():
             continue
-        seed_names.add(seed_dir.name)
         for json_file in sorted(results_dir.glob("*.json")):
             if json_file.stem.endswith("_failed"):
                 continue
             try:
                 with open(json_file) as f:
                     data = json.load(f)
-                if "fault_type" not in data:
+                if (
+                    not isinstance(data, dict)
+                    or "fault_type" not in data
+                    or "baseline_logic_version" not in data
+                    or data["baseline_logic_version"] != BASELINE_LOGIC_VERSION
+                ):
+                    stale_count += 1
                     continue
                 data["_seed"] = seed_dir.name
                 rows.append(data)
-            except Exception:
-                pass
+                seed_names.add(seed_dir.name)
+            except Exception as exc:
+                unreadable_count += 1
+                print(f"  [WARNING] Cannot read {json_file}: {exc}", flush=True)
+    if stale_count:
+        print(
+            f"  [WARNING] Ignored {stale_count} result(s) from an older baseline "
+            f"logic version under {dataset_dir}",
+            flush=True,
+        )
+    if unreadable_count:
+        print(
+            f"  [WARNING] Ignored {unreadable_count} unreadable result(s) under "
+            f"{dataset_dir}",
+            flush=True,
+        )
     if not rows:
         return pd.DataFrame(), []
     df = pd.DataFrame(rows)
@@ -108,7 +130,7 @@ def _row_for_kind(kind: str, sub: pd.DataFrame, n_seeds: int) -> list:
     delay_str = (
         _fmt_ms(delay_vals.mean(), per_run_std.get("ad_delay_ts", float("nan")))
         if len(delay_vals) > 0
-        else "—"
+        else "N/A"
     )
 
     m = per_run.mean()
@@ -116,17 +138,17 @@ def _row_for_kind(kind: str, sub: pd.DataFrame, n_seeds: int) -> list:
     return [
         kind,
         f"{samples}",
-        "—",
-        "—",
-        "—",
-        "—",
+        "N/A",
+        "N/A",
+        "N/A",
+        "N/A",
         delay_str,
-        "—",
+        "N/A",
         _fmt_ms(m["AC@1"], s.get("AC@1", float("nan"))),
         _fmt_ms(m["AC@3"], s.get("AC@3", float("nan"))),
         _fmt_ms(m["AC@5"], s.get("AC@5", float("nan"))),
         _fmt_ms(m["Avg@5"], s.get("Avg@5", float("nan"))),
-        "—",
+        "N/A",
     ]
 
 
@@ -162,7 +184,21 @@ def _overall_row(combined: pd.DataFrame) -> list:
 
     total = sum(g["samples"] for g in kind_stats)
     if total == 0:
-        return ["all", "0", "—", "—", "—", "—", "—", "—", "—", "—", "—", "—", "—"]
+        return [
+            "all",
+            "0",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+        ]
 
     def wavg(key):
         return sum(g[key] * g["samples"] for g in kind_stats) / total
@@ -184,22 +220,22 @@ def _overall_row(combined: pd.DataFrame) -> list:
         d_std = wpstd("delay", "delay_s")
         delay_str = _fmt_ms(d_mean, d_std)
     else:
-        delay_str = "—"
+        delay_str = "N/A"
 
     return [
         "all",
         f"{int(total)}",
-        "—",
-        "—",
-        "—",
-        "—",
+        "N/A",
+        "N/A",
+        "N/A",
+        "N/A",
         delay_str,
-        "—",
+        "N/A",
         _fmt_ms(wavg("ac1"), wpstd("ac1", "ac1_s")),
         _fmt_ms(wavg("ac3"), wpstd("ac3", "ac3_s")),
         _fmt_ms(wavg("ac5"), wpstd("ac5", "ac5_s")),
         _fmt_ms(wavg("avg5"), wpstd("avg5", "avg5_s")),
-        "—",
+        "N/A",
     ]
 
 
@@ -279,7 +315,10 @@ def aggregate_method(
 
 
 def write_master_report(
-    summary_rows: list[dict], out_dir: Path, method_dir_map: dict[str, Path]
+    summary_rows: list[dict],
+    out_dir: Path,
+    method_dir_map: dict[str, Path],
+    only_dataset: str | None,
 ) -> None:
     if not summary_rows:
         print("No results to aggregate into master report.", flush=True)
@@ -307,6 +346,8 @@ def write_master_report(
                 continue
             for ds_dir in sorted(m_dir.iterdir()):
                 if not ds_dir.is_dir():
+                    continue
+                if only_dataset is not None and ds_dir.name != only_dataset:
                     continue
                 ds_df, _ = _load_results(ds_dir)
                 if ds_df.empty:
@@ -355,7 +396,9 @@ def write_master_report(
             for method in sorted(df["method"].unique()):
                 ds_stats = method_ds_stats.get(method, {}).get(dataset)
                 if ds_stats is None:
-                    t_ds.add_row([method.upper(), "—", "—", "—", "—", "—"])
+                    t_ds.add_row(
+                        [method.upper(), "N/A", "N/A", "N/A", "N/A", "N/A"]
+                    )
                 else:
                     t_ds.add_row(
                         [
@@ -380,6 +423,8 @@ def write_master_report(
                 for ds_dir in sorted(method_dir.iterdir()):
                     if not ds_dir.is_dir():
                         continue
+                    if only_dataset is not None and ds_dir.name != only_dataset:
+                        continue
                     ds_df, _ = _load_results(ds_dir)
                     if not ds_df.empty:
                         dataset_dfs[ds_dir.name] = ds_df
@@ -391,8 +436,8 @@ def write_master_report(
             row = df[df["method"] == method].iloc[0]
             delay_str = (
                 f"{row['avg_delay_ts']:.2f}"
-                if pd.notna(row.get("avg_delay_ts"))
-                else "—"
+                if pd.notna(row["avg_delay_ts"])
+                else "N/A"
             )
             t = PrettyTable()
             t.field_names = [
@@ -468,7 +513,7 @@ def main():
             summary_rows.append(row)
             method_dir_map[method] = method_dir
 
-    write_master_report(summary_rows, base_dir, method_dir_map)
+    write_master_report(summary_rows, base_dir, method_dir_map, args.dataset)
 
 
 if __name__ == "__main__":

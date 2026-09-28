@@ -1,5 +1,6 @@
 import os
 import warnings
+from functools import wraps
 
 warnings.filterwarnings("ignore")
 
@@ -20,19 +21,14 @@ from rca_eval.utility import is_py310, is_py312
 
 
 def rca(func):
-    """RCA Wrapper to tolerate the case when the RCA algorithm fails."""
+    """Add method context to failures without fabricating an RCA ranking."""
 
+    @wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except Exception as e:
-            from rca_eval.io.time_series import preprocess
-
-            data = preprocess(
-                data=args[0], dataset=kwargs.get("dataset"), dk_select_useful=False
-            )
-            dummy = data.columns.to_list()
-            return {"adj": [], "node_names": dummy, "ranks": dummy}
+            raise RuntimeError(f"{func.__name__} failed: {e}") from e
 
     return wrapper
 

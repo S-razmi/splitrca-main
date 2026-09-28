@@ -7,7 +7,7 @@ evaluate() computes (model/scoring.py) for any set of scoring parameters.
 
 Usage:
     python scripts/rescore_node_loss_map.py <file.h5> [--config configs/default.yaml]
-        [--warmup_steps N] [--z_thresh X] [--persist_k K] [--persist_w W]
+        [--warmup_steps N] [--z_thresh X] [--persist_k K] [--node_alarm_count N]
         [--rca_window N] [--rca_pre_trigger_sec S] [--z_std_floor F]
         [--sweep]   # additionally sweep z_thresh and print a detection curve
 """
@@ -27,7 +27,7 @@ from prettytable import PrettyTable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from model.client import balance_sample_labels, compute_classification_stats  # noqa: E402
-from model.scoring import detect, first_true, rank_nodes, zscore_hist  # noqa: E402
+from model.scoring import detect, first_true, rank_nodes, step_alarms, zscore_hist  # noqa: E402
 from utils.utils import freq_to_seconds  # noqa: E402
 
 SCORING_KEYS = [
@@ -35,7 +35,7 @@ SCORING_KEYS = [
     "z_std_floor",
     "z_thresh",
     "persist_k",
-    "persist_w",
+    "node_alarm_count",
     "rca_window",
     "rca_pre_trigger_sec",
     "input_freq",
@@ -62,6 +62,7 @@ def load_samples(path):
                 "root_cause": str(g.attrs["root_cause"]),
                 "err": err,
                 "present": present,
+                "node_info": node_info,
                 "onset_gt": int(g.attrs["t_fault"]) - window,
                 "window": window,
                 "registry": registry,
@@ -76,26 +77,38 @@ def score_sample(s, p):
         )
     z_log = zscore_hist(s["err"], warmup, s["present"], log=True, std_floor=p["z_std_floor"])
     z_raw = zscore_hist(s["err"], warmup, s["present"], log=False, std_floor=p["z_std_floor"])
-    alarm, _ = detect(z_log, warmup, p["z_thresh"], p["persist_k"], p["persist_w"], s["present"])
-    first_alarm = first_true(alarm)
-    post_alarm = first_true(alarm, s["onset_gt"])
-    pre = alarm[warmup : s["onset_gt"]]
+    service = torch.tensor(
+        [bool(s["node_info"][name][1]) if name in s["node_info"] else False for name in s["registry"]]
+    )
+    # Same as RCAClient.evaluate: per-step predictions (z > z_thresh) for the
+    # timestep metrics; the alarm fires after persist_k consecutive hot steps,
+    # and its first firing at or after injection is the detection and the
+    # triggered-RCA onset. Earlier firings are false alarms.
+    step_pred, _ = step_alarms(
+        z_log, warmup, p["z_thresh"], s["present"], service, p["node_alarm_count"]
+    )
+    trigger, _ = detect(
+        z_log, warmup, p["z_thresh"], p["persist_k"], s["present"], service,
+        p["node_alarm_count"], latch_broadcasts=False,
+    )
+    first_alarm = first_true(trigger)
+    post_alarm = first_true(trigger, s["onset_gt"])
+    pre = step_pred[warmup : s["onset_gt"]]
 
     def hits(onset):
         order, _, _ = rank_nodes(z_raw, onset, int(p["rca_window"]), s["present"])
         names = [s["registry"][i] for i in order.tolist()]
-        return [1.0 if s["root_cause"] in names[:k] else 0.0 for k in (1, 3, 5)]
+        # RCAEval per-case hits at k = 1..5; Avg@5 is their mean.
+        return [1.0 if s["root_cause"] in names[:k] else 0.0 for k in range(1, 6)]
 
     oracle = hits(s["onset_gt"])
     lead = int(np.ceil(float(p["rca_pre_trigger_sec"]) / freq_to_seconds(p["input_freq"])))
-    trig = hits(max(warmup, first_alarm - lead)) if first_alarm is not None else [0.0, 0.0, 0.0]
-    T = alarm.shape[0]
-    latched = torch.zeros_like(alarm)
-    if first_alarm is not None:
-        latched[first_alarm:] = True
+    # Triggered RCA exists only for detected faults (None otherwise).
+    trig = hits(max(warmup, post_alarm - lead)) if post_alarm is not None else None
+    T = step_pred.shape[0]
     y_true, y_pred = balance_sample_labels(
         (torch.arange(T) >= s["onset_gt"]).long().tolist(),
-        latched.long().tolist(),
+        step_pred.long().tolist(),
         warmup,
         s["onset_gt"],
     )
@@ -131,12 +144,17 @@ def summarize(results, title):
         delays = [r["delay"] for r in rs if r["delay"] is not None]
         dl = np.mean(delays) if delays else float("nan")
         o = np.mean([r["oracle"] for r in rs], axis=0)
-        tr = np.mean([r["trig"] for r in rs], axis=0)
+        trig_rows = [r["trig"] for r in rs if r["trig"] is not None]
+        if trig_rows:
+            tr = np.mean(trig_rows, axis=0)
+            trig_cells = [*(f"{tr[k]:.2f}" for k in (0, 2, 4)), f"{tr.mean():.2f}"]
+        else:
+            trig_cells = ["-"] * 4
         t.add_row([
             name, len(rs), f"{mcc:.3f}", f"{f1:.3f}", f"{prec:.3f}", f"{rec:.3f}",
             f"{det:.2f}", f"{fa:.3f}", f"{fab:.2f}", f"{dl:.0f}",
-            *(f"{v:.2f}" for v in o), f"{o.mean():.2f}",
-            *(f"{v:.2f}" for v in tr), f"{tr.mean():.2f}",
+            *(f"{o[k]:.2f}" for k in (0, 2, 4)), f"{o.mean():.2f}",
+            *trig_cells,
         ])
 
     for ft in sorted(by):
@@ -165,7 +183,7 @@ def main():
             v = cfg[k]
         if k == "input_freq":
             p[k] = v
-        elif k in ("warmup_steps", "persist_k", "persist_w", "rca_window"):
+        elif k in ("warmup_steps", "persist_k", "node_alarm_count", "rca_window"):
             p[k] = int(v)
         else:
             p[k] = float(v)
@@ -189,7 +207,8 @@ def main():
                 f"{np.mean([r['detected'] for r in rs]):.2f}",
                 f"{np.mean([r['fa_rate'] for r in rs]):.3f}",
                 f"{np.mean(delays) if delays else float('nan'):.0f}",
-                f"{np.mean([np.mean(r['trig']) for r in rs]):.2f}",
+                (f"{np.mean([np.mean(r['trig']) for r in rs if r['trig'] is not None]):.2f}"
+                 if any(r["trig"] is not None for r in rs) else "-"),
             ])
         print(f"\nThreshold sweep\n{t}")
 

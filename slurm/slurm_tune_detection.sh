@@ -33,12 +33,12 @@ export PYTHONPATH="$REPO_DIR"
 mkdir -p slurm_logs
 
 # ── One job per dataset ───────────────────────────────────────────────────
-# Only the anomaly-detection behaviour is searched:
-#   warmup_steps + baseline_window  (the two calibration windows)
-#   z_thresh                        (anomaly threshold)
-#   persist_k                       (consecutive hot steps per service)
-#   node_alarm_count                (distinct service alarms needed for RCA)
-# Model family, hidden size, lr, window_size, ... stay fixed at whatever
+# Only two anomaly-detection parameters are searched:
+#   z_thresh   anomaly-score threshold
+#   persist_k  consecutive above-threshold steps required from one service
+# node_alarm_count is forced to 1, so any one service satisfying that rule
+# triggers the system anomaly. All calibration, model, normalization and RCA
+# settings stay fixed at whatever
 # CONFIG says — point MODEL_PARAMS at a tune_model.py result to pin a tuned
 # architecture instead (leave empty to use the config's model settings).
 #
@@ -70,6 +70,7 @@ echo " Dataset          : $DATA_GROUP"
 echo " Config           : $CONFIG"
 echo " Model params     : ${MODEL_PARAMS:-<from config>}"
 echo " Objective        : $OBJECTIVE"
+echo " Node alarm count : 1 (fixed by tune_detection.py)"
 echo " Study name       : $STUDY_NAME"
 echo " Storage          : sqlite:///$DB_PATH"
 echo " Training         : 1 round x 5 local epochs"

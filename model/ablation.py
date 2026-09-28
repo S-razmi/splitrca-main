@@ -22,9 +22,7 @@ def str2bool(value):
 class AblationConfig:
     use_floor_removal: bool = True
     use_confidence_weighting: bool = True
-    use_pagerank: bool = False
-    pagerank_alpha: float = 0.85
-    use_trace_blame: bool = False
+    use_trace_pagerank: bool = False
     num_probe_channels: int = 4
     use_gs_rca: bool = True
     enabled_signals: dict[str, bool] = field(
@@ -134,10 +132,8 @@ class AblationConfig:
             parts.append("no_floor")
         if not self.use_confidence_weighting:
             parts.append("no_confidence")
-        if self.use_pagerank:
-            parts.append(f"pagerank_alpha_{str(self.pagerank_alpha).replace('.', '')}")
-        if self.use_trace_blame:
-            parts.append("trace_blame")
+        if self.use_trace_pagerank:
+            parts.append("trace_pagerank")
         if self.num_probe_channels == 1:
             parts.append("one_scalar")
         disabled = [sig for sig, enabled in self.enabled_signals.items() if not enabled]

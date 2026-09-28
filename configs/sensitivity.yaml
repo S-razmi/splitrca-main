@@ -1,0 +1,29 @@
+# OFAT sensitivity matrix for active production parameters only.
+main_config: configs/default.yaml
+dataset: RE2-TT
+base:
+  window_size: 200
+  normalization_window_size: 100
+  baseline_window: 371
+  warmup_steps: 182
+  spread_floor_frac: 0.05
+  z_std_floor: 0.001
+  z_thresh: 3.93
+  persist_k: 7
+  node_alarm_count: 1
+  rca_window: 300
+  rca_pre_trigger_sec: 60
+  use_trace_pagerank: true
+  tpr_alpha: 0.6
+  tpr_backward_weight: 0.3
+  tpr_weighting: calls_latency
+parameters:
+  window_size: {subsystem: model, label: input window, values: {low: 100, mid: 150, base: 200}}
+  warmup_steps: {subsystem: model, label: score calibration window, values: {low: 91, mid: 136, base: 182}}
+  z_std_floor: {subsystem: model, label: score standard-deviation floor, values: {low: 0.0005, base: 0.001, high: 0.002}}
+  z_thresh: {subsystem: model, label: service z-score threshold, values: {low: 2.0, base: 3.93, high: 6.0}}
+  persist_k: {subsystem: model, label: consecutive exceedances, values: {low: 3, base: 7, high: 14}}
+  rca_window: {subsystem: model, label: RCA scoring and exact trace window, values: {low: 150, base: 300, high: 600}}
+  rca_pre_trigger_sec: {subsystem: model, label: triggered-RCA lookback seconds, values: {low: 30, base: 60, high: 120}}
+  tpr_alpha: {subsystem: trace_pagerank, label: PageRank edge-following probability, values: {low: 0.4, base: 0.6, high: 0.8}}
+  tpr_backward_weight: {subsystem: trace_pagerank, label: PageRank backward edge weight, values: {low: 0.1, base: 0.3, high: 1.0}}

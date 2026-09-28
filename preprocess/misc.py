@@ -278,7 +278,13 @@ def get_fault_type_splits(ds, seed=42, train_ratio=0.2, min_train_size=2):
     )
 
 
-def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
+def sample_split(
+    ds,
+    seed=42,
+    train_ratio=0.6,
+    min_train_size=5,
+    test_gets_remainder=False,
+):
     """
     Run-level split: for each experiment (fault_id), its repeated runs are
     individually shuffled and distributed across train / val / test
@@ -312,8 +318,12 @@ def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
             # the rest to train, so train_ratio can never starve either split.
             n_train = max(1, min(round(n * train_ratio), n - 2))
             n_remaining = n - n_train
-            n_test = n_remaining // 2
-            n_val = n_remaining - n_test
+            if test_gets_remainder:
+                n_val = n_remaining // 2
+                n_test = n_remaining - n_val
+            else:
+                n_test = n_remaining // 2
+                n_val = n_remaining - n_test
 
             train_idx.extend(shuffled[:n_train])
             test_idx.extend(shuffled[n_train : n_train + n_test])
@@ -334,6 +344,66 @@ def sample_split(ds, seed=42, train_ratio=0.6, min_train_size=5):
         Subset(ds, train_idx),
         Subset(ds, val_idx),
         Subset(ds, test_idx),
+    )
+
+
+CV_NUM_PARTITIONS = 3
+# Fold k trains on partition (k + TRAIN) % 3, validates on (k + VAL) % 3 and
+# tests on (k + TEST) % 3, so over the three folds every partition is used
+# exactly once for each role.
+_CV_ROLE_OFFSETS = {"train": 0, "val": 1, "test": 2}
+
+
+def cv_partitions(ds, seed):
+    """
+    Split the dataset into CV_NUM_PARTITIONS disjoint partitions of run
+    indices, stratified by experiment (fault_id): the runs of every
+    experiment are shuffled and dealt round-robin over the partitions. The
+    dealing position carries over from one experiment to the next, so
+    experiments with fewer runs than partitions still leave the partition
+    sizes balanced overall.
+    """
+    import random
+
+    if seed is None:
+        raise ValueError("cv_partitions requires a seed so every fold sees the same partitions")
+    rng = random.Random(seed)
+
+    exp_to_indices = defaultdict(list)
+    for i, fid in enumerate(ds.fault_ids):
+        exp_to_indices[fid].append(i)
+
+    partitions = [[] for _ in range(CV_NUM_PARTITIONS)]
+    position = 0
+    for exp in sorted(exp_to_indices):
+        shuffled = exp_to_indices[exp][:]
+        rng.shuffle(shuffled)
+        for idx in shuffled:
+            partitions[position % CV_NUM_PARTITIONS].append(idx)
+            position += 1
+
+    empty = [p for p, idxs in enumerate(partitions) if not idxs]
+    if empty:
+        raise ValueError(
+            f"cv_partitions: dataset has {len(ds.fault_ids)} runs, too few to "
+            f"fill {CV_NUM_PARTITIONS} partitions (empty: {empty})"
+        )
+    return partitions
+
+
+def cv_fold_split(ds, seed, fold):
+    """Train/val/test Subsets for cross-validation fold `fold` (0..2)."""
+    if fold not in range(CV_NUM_PARTITIONS):
+        raise ValueError(f"fold must be in 0..{CV_NUM_PARTITIONS - 1}, got {fold}")
+    partitions = cv_partitions(ds, seed)
+    roles = {
+        role: partitions[(fold + offset) % CV_NUM_PARTITIONS]
+        for role, offset in _CV_ROLE_OFFSETS.items()
+    }
+    return (
+        Subset(ds, roles["train"]),
+        Subset(ds, roles["val"]),
+        Subset(ds, roles["test"]),
     )
 
 
