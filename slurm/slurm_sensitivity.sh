@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-26
+#SBATCH --array=0-80
 #SBATCH --output=slurm_logs/sensitivity.%A_%a.out
 #SBATCH --error=slurm_logs/sensitivity.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -33,6 +33,9 @@ cd "$REPO_DIR"
 export PYTHONPATH="$REPO_DIR"
 echo "Using repository: $REPO_DIR"
 mkdir -p slurm_logs sensitivity_job_configs
+
+# Fail before training if the RE2 trace edge cache is incomplete.
+python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
 
 N_EXPERIMENTS=$(python scripts/sensitivity_experiments.py --print_count)
 if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
@@ -82,7 +85,7 @@ python main.py \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
     --outbase "outputs/sensitivity_study_tpr/$SUBSYSTEM" \
-    --num_repeats 3 \
+    --num_repeats 1 \
     "${OVERRIDE_ARGS[@]}" \
     --test \
     --no_save_pickles \

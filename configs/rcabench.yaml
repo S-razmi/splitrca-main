@@ -9,8 +9,8 @@ enable_fl: false
 hidden: 64
 
 num_rounds: 1
-local_epoch: 3
-lr: 0.002
+local_epoch: 5
+lr: 0.005
 batch_size: 1
 seed: 123
 num_repeats: 1

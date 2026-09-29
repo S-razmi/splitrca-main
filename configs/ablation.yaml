@@ -1,10 +1,13 @@
 # Component ablations for the active trace-PageRank, detector, and normalization paths.
-main_config: configs/re2-tt.yaml
-base:
+# Every experiment runs on every dataset below (unless it lists `datasets`), with
+# that dataset's own main config; `common` is applied to every job.
+datasets:
+  RE2-OB: configs/re2-ob.yaml
+  RE2-TT: configs/re2-tt.yaml
+  RCABENCH: configs/rcabench.yaml
+common:
+  cross_validation: true
   use_trace_pagerank: true
-  tpr_alpha: 0.6
-  tpr_backward_weight: 0.3
-  tpr_weighting: calls_latency
   ad_service_only: true
   ad_use_persistence: true
   ad_use_quorum: true
@@ -16,4 +19,13 @@ experiments:
   - {name: full_pipeline, subsystem: baseline}
   - {name: tpr_node_scores_only, subsystem: trace_pagerank, overrides: {use_trace_pagerank: false}}
   - {name: tpr_no_backward_edges, subsystem: trace_pagerank, overrides: {tpr_backward_weight: 0.0}}
-  - {name: tpr_uniform_edges, subsystem: trace_pagerank, overrides: {tpr_weighting: uniform}}
+  # Drop the latency term: RE2 keeps the call-count weight; RCABench weights by latency only,
+  # so without it every edge gets weight 1.
+  - name: tpr_no_latency
+    subsystem: trace_pagerank
+    dataset_overrides:
+      RE2-OB: {tpr_weighting: calls}
+      RE2-TT: {tpr_weighting: calls}
+      RCABENCH: {tpr_weighting: uniform}
+  # Topology only (no calls, no latency); on RCABench this equals tpr_no_latency.
+  - {name: tpr_uniform_edges, subsystem: trace_pagerank, datasets: [RE2-OB, RE2-TT], overrides: {tpr_weighting: uniform}}

@@ -1,5 +1,4 @@
 import math
-import re
 import torch
 import numpy as np
 import torch.nn.functional as F
@@ -621,14 +620,10 @@ class RCAClient:
     # Full evaluation: inference + detection + RCA + reporting
     # ------------------------------------------------------------------
     def _trace_edge_summaries(self, sample, t_fault, onsets):
-        """Read one raw trace and summarize all requested RCA onsets."""
+        """Summarize the run's cached trace edges for all requested RCA onsets."""
         from pathlib import Path
 
-        from preprocess.trace_edges import (
-            build_window_edge_summaries,
-            build_window_edge_summaries_from_parquet,
-            read_inject_time,
-        )
+        from preprocess.trace_edges import build_window_edge_summaries_from_parquet
 
         if not onsets:
             raise ValueError("onsets must contain at least one RCA onset")
@@ -642,27 +637,20 @@ class RCAClient:
             int((int(onset) + step_offset - int(t_fault)) * step_sec) for onset in onsets
         ]
         window_sec = int(self.args.rca_window) * step_sec
-        if self.name in {"AIOPS-2020", "GAIA", "RCABENCH"}:
-            by_offset = build_window_edge_summaries_from_parquet(
-                edge_parquet=Path(sample.artifact_dir) / "trace_edges.parquet",
-                onset_offsets_sec=onset_offsets,
-                window_sec=window_sec,
-                known_nodes=set(self.node_registry),
+        # Every dataset reads the precomputed per-run edge cache; raw traces are
+        # never parsed during evaluation (RE2: preprocess/build_re2_trace_edges.py).
+        edge_parquet = Path(sample.artifact_dir) / "trace_edges.parquet"
+        if not edge_parquet.is_file():
+            raise FileNotFoundError(
+                f"{edge_parquet} missing; build the trace edge cache first "
+                "(RE2: python preprocess/build_re2_trace_edges.py --datasets <names>)"
             )
-        elif re.fullmatch(r"RE\d+-(TT|OB|SS)", self.name):
-            case = f"{sample.root_cause}_{sample.fault_type}"
-            case_dir = Path(self.args.datapath) / self.name / case / str(sample.run)
-            by_offset = build_window_edge_summaries(
-                trace_csv=case_dir / "traces.csv",
-                inject_time=read_inject_time(case_dir),
-                onset_offsets_sec=onset_offsets,
-                window_sec=window_sec,
-                known_nodes=set(self.node_registry),
-            )
-        else:
-            raise ValueError(
-                f"No trace-edge source is registered for dataset {self.name!r}"
-            )
+        by_offset = build_window_edge_summaries_from_parquet(
+            edge_parquet=edge_parquet,
+            onset_offsets_sec=onset_offsets,
+            window_sec=window_sec,
+            known_nodes=set(self.node_registry),
+        )
         return {
             int(onset): by_offset[offset]
             for onset, offset in zip(onsets, onset_offsets)

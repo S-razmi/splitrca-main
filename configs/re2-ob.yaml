@@ -24,7 +24,7 @@ num_repeats: 1
 # Cross-validation: split every dataset into 3 partitions and run 3 folds,
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
-cross_validation: false
+cross_validation: true
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3

@@ -2,7 +2,7 @@
 #SBATCH --job-name=splitrca_ablation
 #SBATCH --partition=zen2_0256_a40x2
 #SBATCH --qos=zen2_0256_a40x2
-#SBATCH --array=0-3
+#SBATCH --array=0-13
 #SBATCH --time=0-72:00:00
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:1

@@ -244,6 +244,19 @@ def build_window_edge_summaries(
         raise ValueError("onset_offsets_sec must contain at least one onset")
     if len(onset_offsets_sec) != len(set(onset_offsets_sec)):
         raise ValueError("onset_offsets_sec contains duplicates")
+    return _summarize_edge_windows(
+        extract_call_edges(trace_csv, inject_time, known_nodes),
+        source_label=str(trace_csv),
+        onset_offsets_sec=onset_offsets_sec,
+        window_sec=window_sec,
+    )
+
+
+def extract_call_edges(
+    trace_csv: Path, inject_time: int, known_nodes: set[str]
+) -> pd.DataFrame:
+    """One row per call between known nodes: ``t`` (seconds relative to injection),
+    caller, callee, kind and caller-side ``lat`` — the trace_edges.parquet schema."""
     df = _load_spans(trace_csv)
 
     span_service = df.set_index("spanID")["serviceName"]
@@ -289,11 +302,8 @@ def build_window_edge_summaries(
         ignore_index=True,
     )
     edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
-    return _summarize_edge_windows(
-        edges,
-        source_label=str(trace_csv),
-        onset_offsets_sec=onset_offsets_sec,
-        window_sec=window_sec,
+    return edges[["t", "caller", "callee", "kind", "lat"]].sort_values(
+        ["t", "caller", "callee"], ignore_index=True
     )
 
 

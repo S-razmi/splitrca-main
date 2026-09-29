@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-3
+#SBATCH --array=0-13
 #SBATCH --output=slurm_logs/ablation.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -34,25 +34,24 @@ export PYTHONPATH="$REPO_DIR"
 echo "Using repository: $REPO_DIR"
 mkdir -p slurm_logs ablation_job_configs
 
-DATASETS=("RE2-TT")
+# Fail before training if the RE2 trace edge cache is incomplete.
+python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
+
+# Each array task is one (dataset, experiment) pair from configs/ablation.yaml.
 N_EXPERIMENTS=$(python scripts/ablation_experiments.py --print_count)
 if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
     echo "Invalid ablation experiment count: $N_EXPERIMENTS" >&2
     exit 1
 fi
-TOTAL_TASKS=$(( ${#DATASETS[@]} * N_EXPERIMENTS ))
-if (( SLURM_ARRAY_TASK_ID < 0 || SLURM_ARRAY_TASK_ID >= TOTAL_TASKS )); then
-    echo "Array task $SLURM_ARRAY_TASK_ID is outside the valid range 0-$((TOTAL_TASKS - 1))" >&2
+if (( SLURM_ARRAY_TASK_ID < 0 || SLURM_ARRAY_TASK_ID >= N_EXPERIMENTS )); then
+    echo "Array task $SLURM_ARRAY_TASK_ID is outside the valid range 0-$((N_EXPERIMENTS - 1))" >&2
     exit 1
 fi
 
-DATASET_IDX=$(( SLURM_ARRAY_TASK_ID / N_EXPERIMENTS ))
-EXP_IDX=$(( SLURM_ARRAY_TASK_ID % N_EXPERIMENTS ))
-
-DATASET="${DATASETS[$DATASET_IDX]}"
 CONFIG_PATH="ablation_job_configs/ablation_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.json"
 
-python scripts/ablation_experiments.py --index "$EXP_IDX" --write_config "$CONFIG_PATH"
+python scripts/ablation_experiments.py --index "$SLURM_ARRAY_TASK_ID" --write_config "$CONFIG_PATH"
+DATASET=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['dataset'])")
 EXP_NAME=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['experiment_name'])")
 SUBSYSTEM=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['subsystem'])")
 MAIN_CONFIG=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['main_config'])")
@@ -60,7 +59,7 @@ MAIN_CONFIG=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['mai
 echo "=========================================="
 echo " Array task                 : $SLURM_ARRAY_TASK_ID"
 echo " Dataset                    : $DATASET"
-echo " Experiment index           : $EXP_IDX / $N_EXPERIMENTS"
+echo " Experiment index           : $SLURM_ARRAY_TASK_ID / $N_EXPERIMENTS"
 echo " Experiment name            : $EXP_NAME"
 echo " Subsystem                  : $SUBSYSTEM"
 echo " Main config                : $MAIN_CONFIG"
@@ -80,7 +79,7 @@ python main.py \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
     --outbase "outputs/ablation_study_tpr/$SUBSYSTEM" \
-    --num_repeats 5 \
+    --num_repeats 1 \
     "${OVERRIDE_ARGS[@]}" \
     --test \
     --no_save_pickles \

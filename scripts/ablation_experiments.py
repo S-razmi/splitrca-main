@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit one active-pipeline component ablation for the SLURM launcher."""
+"""Emit one active-pipeline component ablation (dataset x experiment) for the SLURM launcher."""
 import argparse
 import json
 from pathlib import Path
@@ -9,28 +9,38 @@ import yaml
 def load_experiments(path: str) -> list[dict]:
     with open(path) as f:
         spec = yaml.safe_load(f)
-    required = {"main_config", "base", "experiments"}
+    required = {"datasets", "common", "experiments"}
     missing = required - set(spec)
     if missing:
         raise ValueError(f"{path}: missing required keys: {sorted(missing)}")
-    with open(spec["main_config"]) as f:
-        api_keys = set(yaml.safe_load(f))
     experiments = []
-    for entry in spec["experiments"]:
-        missing_entry = {"name", "subsystem"} - set(entry)
-        if missing_entry:
-            raise ValueError(f"{path}: experiment missing {sorted(missing_entry)}")
-        overrides = dict(spec["base"])
-        overrides.update(entry.get("overrides", {}))
-        unknown = set(overrides) - api_keys
-        if unknown:
-            raise ValueError(f"{entry['name']}: unknown main config keys: {sorted(unknown)}")
-        experiments.append({
-            "experiment_name": entry["name"],
-            "main_config": spec["main_config"],
-            "subsystem": entry["subsystem"],
-            "overrides": overrides,
-        })
+    for dataset, main_config in spec["datasets"].items():
+        with open(main_config) as f:
+            api_keys = set(yaml.safe_load(f))
+        for entry in spec["experiments"]:
+            missing_entry = {"name", "subsystem"} - set(entry)
+            if missing_entry:
+                raise ValueError(f"{path}: experiment missing {sorted(missing_entry)}")
+            if dataset not in entry.get("datasets", spec["datasets"]):
+                continue
+            overrides = dict(spec["common"])
+            overrides.update(entry.get("overrides", {}))
+            if "dataset_overrides" in entry:
+                if dataset not in entry["dataset_overrides"]:
+                    raise ValueError(f"{entry['name']}: no dataset_overrides for {dataset}")
+                overrides.update(entry["dataset_overrides"][dataset])
+            unknown = set(overrides) - api_keys
+            if unknown:
+                raise ValueError(
+                    f"{entry['name']}/{dataset}: unknown main config keys: {sorted(unknown)}"
+                )
+            experiments.append({
+                "experiment_name": entry["name"],
+                "dataset": dataset,
+                "main_config": main_config,
+                "subsystem": entry["subsystem"],
+                "overrides": overrides,
+            })
     return experiments
 
 
@@ -47,7 +57,7 @@ def main() -> None:
         print(len(experiments)); return
     if args.list:
         for i, cfg in enumerate(experiments):
-            print(f"{i}\t{cfg['subsystem']}\t{cfg['experiment_name']}")
+            print(f"{i}\t{cfg['dataset']}\t{cfg['subsystem']}\t{cfg['experiment_name']}")
         return
     if args.index is None:
         raise ValueError("--index is required unless --print_count or --list is used")
