@@ -34,7 +34,7 @@ mkdir -p slurm_logs
 
 # ── One job per dataset ───────────────────────────────────────────────────
 # Only two anomaly-detection parameters are searched:
-#   z_thresh   anomaly-score threshold
+#   ad_fa_target  false-alarm target that sets the anomaly-score threshold
 #   persist_k  consecutive above-threshold steps required from one service
 # node_alarm_count is forced to 1, so any one service satisfying that rule
 # triggers the system anomaly. All calibration, model, normalization and RCA

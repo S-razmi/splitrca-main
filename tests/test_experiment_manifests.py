@@ -15,7 +15,7 @@ def test_sensitivity_manifest_contains_only_active_parameters() -> None:
         "window_size",
         "warmup_steps",
         "z_std_floor",
-        "z_thresh",
+        "ad_fa_target",
         "persist_k",
         "rca_window",
         "rca_pre_trigger_sec",

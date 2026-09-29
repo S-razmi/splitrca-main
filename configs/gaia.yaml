@@ -100,11 +100,17 @@ normalization_use_asinh: true
 warmup_steps: 8
 min_normal_eval_steps: 7
 z_std_floor: 0.001
-z_thresh: 3.93
+# Detection runs on each monitored service node. Node score = max over its
+# features of |forecast error| minus the feature's mean over the run's warm-up.
+# The threshold is the (1 - ad_fa_target) quantile of the max-over-services
+# score on the normal steps of the calibration runs: a fixed random
+# ad_calib_fraction of the validation runs. A service broadcasts an alarm after
+# its score exceeds the threshold for persist_k consecutive steps; RCA starts
+# after node_alarm_count distinct services have broadcast.
+ad_fa_target: 0.05
+ad_calib_fraction: 0.25
 persist_k: 2
 node_alarm_count: 1
-ad_use_log_error: true
-ad_use_std_scale: true
 ad_service_only: true
 ad_use_persistence: true
 ad_use_quorum: true

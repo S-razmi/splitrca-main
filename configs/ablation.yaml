@@ -5,8 +5,6 @@ base:
   tpr_alpha: 0.6
   tpr_backward_weight: 0.3
   tpr_weighting: calls_latency
-  ad_use_log_error: true
-  ad_use_std_scale: true
   ad_service_only: true
   ad_use_persistence: true
   ad_use_quorum: true

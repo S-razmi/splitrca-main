@@ -19,6 +19,16 @@ import math
 import torch
 
 
+def mean_scaled_node_score(abs_err, feature_mask, warmup):
+    """[T, N] detection score: max over each node's features of |error| minus that
+    feature's mean over the run's first `warmup` steps (-inf for nodes without features)."""
+    if not 0 < warmup < abs_err.shape[0]:
+        raise ValueError(f"warmup must be in (0, T={abs_err.shape[0]}), got {warmup}")
+    scaled = abs_err - abs_err[:warmup].mean(dim=0, keepdim=True)
+    scaled = scaled.masked_fill(~feature_mask.unsqueeze(0), -math.inf)
+    return scaled.max(dim=2).values
+
+
 def zscore_hist(
     err: torch.Tensor,
     warmup: int,

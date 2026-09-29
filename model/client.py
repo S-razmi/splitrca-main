@@ -17,6 +17,7 @@ from model.scoring import (
     first_true,
     rank_nodes,
     feature_topk_zscore,
+    mean_scaled_node_score,
     step_alarms,
 )
 from utils.utils import freq_to_seconds
@@ -477,7 +478,7 @@ class RCAClient:
     # ------------------------------------------------------------------
     # Inference (model only) — no detection, no RCA
     # ------------------------------------------------------------------
-    def infer(self, loader_name="val"):
+    def infer(self, loader_name="val", sample_indices=None):
         """Run every node model over every sample of `loader_name` and yield
         one record per sample with the forecasts and per-step errors.
 
@@ -492,6 +493,7 @@ class RCAClient:
             into the evaluable axis), node_info, present [N] bool,
             per_step_nll [T, N] (cpu), mu_h [T, N, F], mu_full [T, N, H, F]
             (every horizon step; mu_h is its h=0 slice), extra_h {name: [T, N, F]}
+        sample_indices: if given, only these samples are run (the others are skipped).
         """
         for m in self.node_models.values():
             m.eval()
@@ -503,6 +505,8 @@ class RCAClient:
         with torch.no_grad():
             for sample_idx, sample in enumerate(loader):
                 if not sample:
+                    continue
+                if sample_indices is not None and sample_idx not in sample_indices:
                     continue
                 sample = sample[0]
                 seq = sample.x.to(device)
@@ -742,6 +746,45 @@ class RCAClient:
             std_floor=float(self.args.rca_feature_std_floor),
         )
 
+    def _monitored_nodes(self, node_info, present):
+        """(service [N], monitored [N]) bool masks: detection runs on the monitored nodes."""
+        service = torch.tensor(
+            [bool(node_info[name][1]) if name in node_info else False for name in self.node_registry],
+            dtype=torch.bool,
+        )
+        monitored = service & present if self.args.ad_service_only else present.clone()
+        return service, monitored
+
+    def _detection_threshold(self):
+        """(1 - ad_fa_target) quantile of the max-over-monitored-nodes score on the normal
+        steps of the calibration runs: a fixed random ad_calib_fraction of the val runs."""
+        fa_target = float(self.args.ad_fa_target)
+        fraction = float(self.args.ad_calib_fraction)
+        if not 0.0 < fa_target < 1.0:
+            raise ValueError(f"ad_fa_target must be in (0, 1), got {fa_target}")
+        if not 0.0 < fraction <= 1.0:
+            raise ValueError(f"ad_calib_fraction must be in (0, 1], got {fraction}")
+        warmup = int(self.args.warmup_steps)
+        n_val = len(self.dataLoader["val"])
+        n_calib = round(fraction * n_val)
+        if n_calib < 1:
+            raise ValueError(f"ad_calib_fraction={fraction} selects no run out of {n_val} val runs")
+        rng = np.random.default_rng(int(self.args.seed))
+        calib = set(rng.choice(n_val, size=n_calib, replace=False).tolist())
+
+        normal_stats = []
+        for rec in self.infer("val", sample_indices=calib):
+            feature_err, feature_mask = self._registry_feature_error(
+                rec["seq"], rec["mu_h"], rec["node_info"], rec["present"], rec["per_step_nll"].shape[0]
+            )
+            score = mean_scaled_node_score(feature_err.sqrt(), feature_mask, warmup)
+            _, monitored = self._monitored_nodes(rec["node_info"], rec["present"])
+            normal_stats.append(score[warmup:rec["onset_gt"]][:, monitored].max(dim=1).values)
+        threshold = float(torch.quantile(torch.cat(normal_stats), 1.0 - fa_target))
+        print(f"  Detection threshold {threshold:.4f} ({fa_target:.0%} FA on normal steps "
+              f"of {n_calib}/{n_val} val runs)")
+        return threshold
+
     def evaluate(
         self,
         loader_name="val",
@@ -752,11 +795,12 @@ class RCAClient:
         """
         Per-sample evaluation on top of infer().
 
-        The per-step forecast error [T, N] is standardised per node against
-        the run's own first `warmup_steps` steps (model/scoring.py).
+        Detection score (model/scoring.py mean_scaled_node_score): per node, the max
+        over its features of |error| minus the feature's mean over the run's first
+        `warmup_steps` steps. The threshold comes from _detection_threshold().
           * Per-step prediction: after warm-up, each step is 1 iff at least
-            node_alarm_count monitored services have log-error z > z_thresh
-            at that step, else 0. These give MCC/F1/precision/recall and the
+            node_alarm_count monitored services score above the threshold at
+            that step, else 0. These give MCC/F1/precision/recall and the
             FA rate.
           * Alarm: fires after persist_k consecutive above-threshold steps and
             latches. The first firing at or after injection is the detection
@@ -775,7 +819,6 @@ class RCAClient:
         window_size = self.args.window_size
         warmup = int(self.args.warmup_steps)
         min_normal = int(self.args.min_normal_eval_steps)
-        z_thresh = float(self.args.z_thresh)
         persist_k = int(self.args.persist_k)
         node_alarm_count = int(self.args.node_alarm_count)
         std_floor = float(self.args.z_std_floor)
@@ -799,6 +842,8 @@ class RCAClient:
         pre_trigger_steps = int(
             math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s)
         )
+
+        ad_threshold = self._detection_threshold()
 
         per_fault_stats = {}
         y_det_true = []  # per-timestep ground truth (1 = fault period)
@@ -854,46 +899,28 @@ class RCAClient:
                 if present[reg_idx]:
                     node_nll_norm[_nn].append(per_step_nll[:onset_gt, reg_idx])
 
-            # --- Per-run self-calibrated scores ---
-            z_log = zscore_hist(
-                per_step_nll,
-                warmup,
-                present,
-                log=self.args.ad_use_log_error,
-                std_floor=std_floor,
-                standardize_scale=self.args.ad_use_std_scale,
+            # --- Scores: detection (mean-scaled feature error) and RCA (raw-error z) ---
+            feature_err, feature_mask = self._registry_feature_error(
+                seq, mu_h, node_info, present, usable_len
             )
+            ad_score = mean_scaled_node_score(feature_err.sqrt(), feature_mask, warmup)
             z_raw = zscore_hist(
                 per_step_nll, warmup, present, log=False, std_floor=std_floor
             )
-            feature_err = None
-            feature_mask = None
-            if rca_score == "feature_topk":
-                feature_err, feature_mask = self._registry_feature_error(
-                    seq, mu_h, node_info, present, usable_len
-                )
             z_rca = self._rca_node_scores(
                 z_raw, feature_err, feature_mask, present, onset_gt
             )
 
             # --- Detection ---
-            service = torch.tensor(
-                [
-                    bool(node_info[name][1]) if name in node_info else False
-                    for name in self.node_registry
-                ],
-                dtype=torch.bool,
-                device=z_log.device,
-            )
-            # Per-step prediction: after warm-up calibration every step is
-            # compared with z_thresh as it arrives (1 above, 0 otherwise).
+            service, monitored = self._monitored_nodes(node_info, present)
+            # Per-step prediction: every step after the warm-up is compared with
+            # the threshold as it arrives (1 above, 0 otherwise).
             # These drive MCC/F1/precision/recall and the FA rate.
-            monitored = service if self.args.ad_service_only else present.to(z_log.device)
             step_pred, stat = step_alarms(
-                z_log,
+                ad_score,
                 warmup,
-                z_thresh,
-                present.to(z_log.device),
+                ad_threshold,
+                present,
                 monitored,
                 node_alarm_count,
             )
@@ -909,12 +936,12 @@ class RCAClient:
                 use_quorum=self.args.ad_use_quorum,
             )
             alarm, _ = detect(
-                z_log, warmup, z_thresh, persist_k, present.to(z_log.device),
+                ad_score, warmup, ad_threshold, persist_k, present,
                 service, node_alarm_count,
                 latch_broadcasts=self.args.ad_latch_broadcasts, **detect_kwargs,
             )
             trigger, _ = detect(
-                z_log, warmup, z_thresh, persist_k, present.to(z_log.device),
+                ad_score, warmup, ad_threshold, persist_k, present,
                 service, node_alarm_count, latch_broadcasts=False, **detect_kwargs,
             )
             first_alarm = first_true(trigger)
@@ -1038,7 +1065,7 @@ class RCAClient:
                     "mu_h": mu_h.detach().cpu().numpy(),
                     "mu_full": mu_full.detach().cpu().numpy(),
                     "per_step_nll": per_step_nll.numpy(),
-                    "z_log_hist": z_log.numpy(),
+                    "ad_score_hist": ad_score.numpy(),
                     "z_raw_hist": z_raw.numpy(),
                     "z_rca_hist": z_rca.numpy(),
                     "alarm": alarm.numpy(),
@@ -1143,6 +1170,7 @@ class RCAClient:
             "rca_avg5": glob["rca_avg5"],
             "trig_acc": glob["trig_ac"],
             "trig_avg5": glob["trig_avg5"],
+            "ad_threshold": ad_threshold,
             "per_node_val_loss": per_node_val_loss,
         }
 
@@ -1281,7 +1309,7 @@ def save_node_loss_map(
     horizon=1,
 ):
     """Write the per-sample reporting data (mu_h, std_h, per_step_nll,
-    z_log_hist, z_raw_hist, alarm, RCA ranking, ...) to a single HDF5 file, grouped
+    ad_score_hist, z_raw_hist, alarm, RCA ranking, ...) to a single HDF5 file, grouped
     /{fault_type}/{sample_idx}/. Arrays are stored as datasets; everything
     else (run id, ground truth, ranking order, ...) as JSON-encoded attrs.
 
@@ -1296,7 +1324,7 @@ def save_node_loss_map(
 
     Two index spaces coexist in this file and are NOT interchangeable:
       - registry index (0..len(node_registry)-1): axis 1 of mu_h/std_h/
-        per_step_nll/z_log_hist/z_raw_hist. Position of a node
+        per_step_nll/ad_score_hist/z_raw_hist. Position of a node
         in the sorted,
         SERVICE-nodes-only `node_registry` (this is the "node_names" attr
         already written per sample, and is also written once at the file
@@ -1332,7 +1360,7 @@ def save_node_loss_map(
         "mu_full",
         "input_data",
         "per_step_nll",
-        "z_log_hist",
+        "ad_score_hist",
         "z_raw_hist",
         "z_rca_hist",
         "alarm",

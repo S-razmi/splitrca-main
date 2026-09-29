@@ -107,15 +107,19 @@ def _load_spans(trace_csv: Path) -> pd.DataFrame:
         "statusCode": pa.float64(),
         "parentSpanID": pa.string(),
     }
-    reader = pa_csv.open_csv(
-        trace_csv,
-        read_options=pa_csv.ReadOptions(use_threads=False, block_size=16 << 20),
-        convert_options=pa_csv.ConvertOptions(
-            include_columns=TRACE_COLS,
-            column_types=column_types,
-        ),
-    )
-    batches = [pd.DataFrame(batch.to_pydict()) for batch in reader]
+    try:
+        reader = pa_csv.open_csv(
+            trace_csv,
+            read_options=pa_csv.ReadOptions(use_threads=False, block_size=16 << 20),
+            convert_options=pa_csv.ConvertOptions(
+                include_columns=TRACE_COLS,
+                column_types=column_types,
+            ),
+        )
+        batches = [pd.DataFrame(batch.to_pydict()) for batch in reader]
+    except pa.ArrowInvalid as exc:
+        # A malformed row usually means a truncated or partially copied file.
+        raise ValueError(f"{trace_csv}: {exc}") from exc
     if not batches:
         raise ValueError(f"{trace_csv}: trace CSV contains no data rows")
     df = pd.concat(batches, ignore_index=True)
