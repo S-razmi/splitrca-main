@@ -1,5 +1,5 @@
 # Component ablations for the active trace-PageRank, detector, and normalization paths.
-main_config: configs/default.yaml
+main_config: configs/re2-tt.yaml
 base:
   use_trace_pagerank: true
   tpr_alpha: 0.6
@@ -11,7 +11,7 @@ base:
   ad_use_persistence: true
   ad_use_quorum: true
   ad_latch_broadcasts: true
-  normalization_use_run_correction: false
+  normalization_use_run_correction: true
   normalization_use_train_global: true
   normalization_use_asinh: true
 experiments:

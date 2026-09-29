@@ -38,6 +38,7 @@ def load_experiments(path: str) -> list[dict]:
             overrides[param] = value
             experiments.append({
                 "experiment_name": f"sens_{definition['subsystem']}_{param}_{label}",
+                "main_config": spec["main_config"],
                 "dataset": spec["dataset"], "subsystem": definition["subsystem"],
                 "param": param, "param_label": definition["label"],
                 "scale_label": label, "overrides": overrides,

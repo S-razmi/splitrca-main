@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-4
+#SBATCH --array=0-3
 #SBATCH --output=slurm_logs/ablation.%A_%a.out
 #SBATCH --error=slurm_logs/ablation.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -55,6 +55,7 @@ CONFIG_PATH="ablation_job_configs/ablation_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_T
 python scripts/ablation_experiments.py --index "$EXP_IDX" --write_config "$CONFIG_PATH"
 EXP_NAME=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['experiment_name'])")
 SUBSYSTEM=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['subsystem'])")
+MAIN_CONFIG=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['main_config'])")
 
 echo "=========================================="
 echo " Array task                 : $SLURM_ARRAY_TASK_ID"
@@ -62,6 +63,7 @@ echo " Dataset                    : $DATASET"
 echo " Experiment index           : $EXP_IDX / $N_EXPERIMENTS"
 echo " Experiment name            : $EXP_NAME"
 echo " Subsystem                  : $SUBSYSTEM"
+echo " Main config                : $MAIN_CONFIG"
 echo " Config                     : $CONFIG_PATH"
 echo "=========================================="
 
@@ -74,13 +76,11 @@ for key, value in p.items():
 ' "$CONFIG_PATH")
 
 python main.py \
-    --config configs/default.yaml \
+    --config "$MAIN_CONFIG" \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
-    --outbase "outputs/ablation_study_mean_p95/$SUBSYSTEM" \
+    --outbase "outputs/ablation_study_tpr/$SUBSYSTEM" \
     --num_repeats 5 \
-    --num_rounds 1 \
-    --local_epoch 10 \
     "${OVERRIDE_ARGS[@]}" \
     --test \
     --no_save_pickles \

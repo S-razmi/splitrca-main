@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-23
+#SBATCH --array=0-26
 #SBATCH --output=slurm_logs/sensitivity.%A_%a.out
 #SBATCH --error=slurm_logs/sensitivity.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -53,6 +53,7 @@ _jq() { python -c "import json,sys; print(json.load(open('$CONFIG_PATH'))$1)"; }
 
 DATASET=$(_jq "['dataset']")
 SUBSYSTEM=$(_jq "['subsystem']")
+MAIN_CONFIG=$(_jq "['main_config']")
 EXP_NAME=$(_jq "['experiment_name']")
 PARAM=$(_jq "['param']")
 SCALE=$(_jq "['scale_label']")
@@ -61,6 +62,7 @@ echo "=========================================="
 echo " Array task          : $SLURM_ARRAY_TASK_ID"
 echo " Dataset             : $DATASET"
 echo " Subsystem           : $SUBSYSTEM"
+echo " Main config         : $MAIN_CONFIG"
 echo " Parameter           : $PARAM"
 echo " Scale               : $SCALE"
 echo " Experiment name     : $EXP_NAME"
@@ -76,13 +78,11 @@ for key, value in p.items():
 ' "$CONFIG_PATH")
 
 python main.py \
-    --config configs/default.yaml \
+    --config "$MAIN_CONFIG" \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
-    --outbase "outputs/sensitivity_study_mean_p95/$SUBSYSTEM" \
+    --outbase "outputs/sensitivity_study_tpr/$SUBSYSTEM" \
     --num_repeats 3 \
-    --num_rounds 1 \
-    --local_epoch 10 \
     "${OVERRIDE_ARGS[@]}" \
     --test \
     --no_save_pickles \

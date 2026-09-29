@@ -27,6 +27,7 @@ def load_experiments(path: str) -> list[dict]:
             raise ValueError(f"{entry['name']}: unknown main config keys: {sorted(unknown)}")
         experiments.append({
             "experiment_name": entry["name"],
+            "main_config": spec["main_config"],
             "subsystem": entry["subsystem"],
             "overrides": overrides,
         })

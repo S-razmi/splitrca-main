@@ -112,9 +112,24 @@ def test_personalized_pagerank_follows_edges_and_preserves_mass() -> None:
     assert ranks[2] > 0.0
 
 
-def test_personalized_pagerank_excludes_absent_nodes() -> None:
-    with pytest.raises(ValueError, match="no edges"):
-        ppr([[0, 1], [1, 0]], [1, 4], [True, False])
+def test_personalized_pagerank_without_edges_returns_node_evidence() -> None:
+    # The only edges touch an absent node: the walk has no edges, so the result
+    # is exactly the personalization and the absent node gets nothing.
+    ranks = ppr([[0, 1], [1, 0]], [1, 4], [True, False])
+
+    assert ranks.tolist() == pytest.approx([1.0, 0.0])
+
+
+def test_empty_trace_window_ranks_by_node_evidence() -> None:
+    empty = pd.DataFrame(columns=["caller", "callee", "pre_calls", "post_calls", "pre_latency_p95", "post_latency_mean"])
+
+    result = rank_by_trace_pagerank(
+        node_names=NODES, z=np.asarray([[1.0, 3.0, 2.0]]), present=np.ones(3, dtype=bool),
+        edge_stats=empty, onset_index=0, cfg=config("latency", 0.3),
+    )
+
+    assert result["walk_edges"] == 0
+    assert result["ranked_nodes"] == ["root", "other", "caller"]
 
 
 def test_self_dangling_keeps_mass_on_leaf() -> None:

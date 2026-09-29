@@ -17,7 +17,7 @@ The rhetorical target is small spread: a large spread flags knife-edge tuning.
 Usage
 -----
 python aggregate_sensitivity.py
-python aggregate_sensitivity.py --root outputs/sensitivity_study_mean_p95 --out results/sensitivity/
+python aggregate_sensitivity.py --root outputs/sensitivity_study_tpr --out results/sensitivity/
 """
 
 import argparse
@@ -346,7 +346,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=str,
-        default="outputs/sensitivity_study_mean_p95",
+        default="outputs/sensitivity_study_tpr",
         help="Root directory of the mean-P95 sensitivity study.",
     )
     parser.add_argument(
