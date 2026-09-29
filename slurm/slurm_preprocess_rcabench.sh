@@ -18,9 +18,10 @@
 # Reads   <repo>/data/rcabench/<case>/
 # Writes  <repo>/processed_data/RCABENCH/RCABENCH/
 #
+# Existing processed cases are always overwritten.
+#
 # Submit from the repository root:
-#   OVERWRITE=1 sbatch slurm/slurm_preprocess_rcabench.sh   # replace existing cases
-#   OVERWRITE=0 sbatch slurm/slurm_preprocess_rcabench.sh   # fail if a case exists
+#   sbatch slurm/slurm_preprocess_rcabench.sh
 # Optional: NUM_WORKERS (default: the allocated CPUs),
 #           CASE_IDS="case_a case_b" to preprocess only those case directories.
 
@@ -43,15 +44,6 @@ if [[ ! -d data/rcabench ]]; then
     exit 1
 fi
 
-: "${OVERWRITE:?set OVERWRITE=1 to replace existing processed cases or OVERWRITE=0 to fail on them}"
-OVERWRITE_ARGS=()
-if [[ "$OVERWRITE" == "1" ]]; then
-    OVERWRITE_ARGS=(--overwrite)
-elif [[ "$OVERWRITE" != "0" ]]; then
-    echo "OVERWRITE must be 0 or 1, got: $OVERWRITE" >&2
-    exit 2
-fi
-
 NUM_WORKERS="${NUM_WORKERS:-$SLURM_CPUS_PER_TASK}"
 CASE_ARGS=()
 if [[ -n "${CASE_IDS:-}" ]]; then
@@ -72,7 +64,6 @@ echo " Repository   : $REPO_DIR"
 echo " Source cases : $(find data/rcabench/ -mindepth 1 -maxdepth 1 -type d | wc -l)"
 echo " Selected     : ${CASE_IDS:-all}"
 echo " Workers      : $NUM_WORKERS"
-echo " Overwrite    : $OVERWRITE"
 echo " Output       : processed_data/RCABENCH/RCABENCH"
 echo "=========================================="
 
@@ -84,7 +75,7 @@ python run_preprocess.py \
     --datapath data \
     --processed_dir processed_data \
     --num_workers "$NUM_WORKERS" \
-    ${CASE_ARGS[@]+"${CASE_ARGS[@]}"} \
-    ${OVERWRITE_ARGS[@]+"${OVERWRITE_ARGS[@]}"}
+    --overwrite \
+    ${CASE_ARGS[@]+"${CASE_ARGS[@]}"}
 
 echo "=== RCABench preprocess completed at $(date) ==="
