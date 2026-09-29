@@ -664,7 +664,7 @@ class RCAClient:
             for onset, offset in zip(onsets, onset_offsets)
         }
 
-    def _rank_nodes_trace_pagerank(self, z_rca, onset, present, edges):
+    def _rank_nodes_trace_pagerank(self, z_rca, onset, present, edges, label):
         """Rank with personalized PageRank on the trace call graph of the RCA
         window (model/trace_pagerank.py), with backward callee->caller edges.
 
@@ -691,6 +691,14 @@ class RCAClient:
             onset_index=int(onset),
             cfg=cfg,
         )
+        if out["walk_edges"] == 0:
+            # No call edge has traffic in both the pre- and post-onset windows
+            # (e.g. tracing stopped during the fault): the walk has no edges and
+            # the ranking is the node-evidence ranking.
+            print(
+                f"  [trace PageRank] {label}: no usable trace edges in the RCA "
+                f"window at step {int(onset)}; ranked by node evidence only"
+            )
         idx_of = {n: i for i, n in enumerate(self.node_registry)}
         order = torch.tensor([idx_of[n] for n in out["ranked_nodes"]], dtype=torch.long)
         probs = torch.tensor(out["probabilities"], dtype=torch.float32)
@@ -932,7 +940,8 @@ class RCAClient:
             root_cause = sample.root_cause
             if use_tpr:
                 order, probs, scores = self._rank_nodes_trace_pagerank(
-                    z_rca, onset_gt, present, trace_edges_by_onset[onset_gt]
+                    z_rca, onset_gt, present, trace_edges_by_onset[onset_gt],
+                    label=f"{sample.root_cause}_{fault_type}/{sample.run} oracle",
                 )
             else:
                 order, probs, scores = rank_nodes(z_rca, onset_gt, rca_window, present)
@@ -954,6 +963,7 @@ class RCAClient:
                         trig_onset,
                         present,
                         trace_edges_by_onset[trig_onset],
+                        label=f"{sample.root_cause}_{fault_type}/{sample.run} triggered",
                     )
                 else:
                     t_order, _, _ = rank_nodes(z_trig, trig_onset, rca_window, present)

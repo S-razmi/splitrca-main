@@ -338,14 +338,17 @@ def _summarize_edge_windows(
     window_sec: int,
 ) -> dict[int, pd.DataFrame]:
     summaries = {}
+    empty_windows = []
     for onset_offset_sec in onset_offsets_sec:
         start = onset_offset_sec - window_sec
         stop = onset_offset_sec + window_sec
         window_edges = edges[(edges["t"] >= start) & (edges["t"] < stop)].copy()
         if window_edges.empty:
-            raise ValueError(
-                f"{source_label}: no known call edges in relative-time window [{start}, {stop})"
-            )
+            # No traffic in this window (e.g. tracing stopped during the fault):
+            # an empty edge table. Callers decide what an empty graph means.
+            empty_windows.append((start, stop))
+            summaries[onset_offset_sec] = pd.DataFrame(columns=WINDOW_EDGE_COLUMNS)
+            continue
         window_edges["period"] = np.where(
             window_edges["t"] < onset_offset_sec, "pre", "post"
         )
@@ -398,4 +401,10 @@ def _summarize_edge_windows(
                 }
             )
         summaries[onset_offset_sec] = pd.DataFrame(rows)[WINDOW_EDGE_COLUMNS]
+    if len(empty_windows) == len(onset_offsets_sec):
+        # Every requested window empty points to misaligned times or units.
+        raise ValueError(
+            f"{source_label}: no known call edges in any requested relative-time "
+            f"window {empty_windows}"
+        )
     return summaries

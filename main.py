@@ -19,7 +19,9 @@ from utils.report import (
 )
 
 
-def process_splitrca(args, parent_dir=None, split_seed=None, cv_fold=None):
+def process_splitrca(
+    args, parent_dir=None, split_seed=None, cv_fold=None, setup_fn=setup_devices
+):
     ablation_config = AblationConfig.from_args(args)
     preprocessed_root = Path(args.processed_dir)
     all_dirs = discover_dataset_dir(
@@ -74,7 +76,7 @@ def process_splitrca(args, parent_dir=None, split_seed=None, cv_fold=None):
             continue
 
         # 2. Build per-node models + server for this dataset
-        clients, server, _ = setup_devices(dataset, args)
+        clients, server, _ = setup_fn(dataset, args)
 
         # 3. Train + evaluate (shared output folder, tagged with dataset name)
         run_env(
@@ -90,13 +92,16 @@ def process_splitrca(args, parent_dir=None, split_seed=None, cv_fold=None):
     return out_dir
 
 
-def repeat_splitrca(args):
+def repeat_splitrca(args, setup_fn=setup_devices):
     """Run process_splitrca num_repeats times with different seeds, then average results.
 
     With args.cross_validation, every repeat runs CV_NUM_PARTITIONS folds: the
     dataset is split into CV_NUM_PARTITIONS partitions and each fold trains,
     validates and tests on a different one (see preprocess.misc.cv_fold_split).
     The test results of all folds (of all repeats) are averaged.
+
+    setup_fn(splited_data, args) -> (clients, server, idx_clients) builds the
+    models for one dataset; baselines (e.g. baseline/centralized) swap it.
     """
     num_repeats = args.num_repeats
     base_seed = args.seed
@@ -139,7 +144,11 @@ def repeat_splitrca(args):
             print(f"{'#'*70}")
 
             out_dir = process_splitrca(
-                args, parent_dir=repeats_root, split_seed=base_seed, cv_fold=fold
+                args,
+                parent_dir=repeats_root,
+                split_seed=base_seed,
+                cv_fold=fold,
+                setup_fn=setup_fn,
             )
             if out_dir is not None:
                 repeat_dirs.append(out_dir)
@@ -155,7 +164,9 @@ def repeat_splitrca(args):
         print(f"{'='*70}")
 
 
-if __name__ == "__main__":
+def parse_args():
+    """Parse the CLI (defaults from --config), seed the RNGs and derive
+    device / data_group_name. Shared with the baselines' entry points."""
     # First pass: pull out just --config so its values can seed the defaults
     # of the real parser below. Any flag also passed on the command line
     # still overrides the config file value.
@@ -233,10 +244,18 @@ if __name__ == "__main__":
     else:
         args.data_group_name = args.data_group
 
+    return args
+
+
+def prepare_output_root(args):
     outpath = os.path.join(args.outbase, args.data_group_name)
     Path(outpath).mkdir(parents=True, exist_ok=True)
     print(f"Output Path: {outpath}")
     if args.repeat is not None:
         Path(os.path.join(outpath, "repeats")).mkdir(parents=True, exist_ok=True)
 
+
+if __name__ == "__main__":
+    args = parse_args()
+    prepare_output_root(args)
     repeat_splitrca(args)

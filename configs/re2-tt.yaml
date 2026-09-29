@@ -16,7 +16,7 @@ hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
 num_rounds:  1
-local_epoch: 10
+local_epoch: 5
 lr: 0.005
 batch_size: 1
 seed: 123
@@ -33,7 +33,7 @@ lr_patience: 3
 # pairs of training runs for the features matching aug_baseline_features. With
 # probability aug_baseline_prob, a random offset from it is added to the whole training
 # sequence (constant over time), so the model tolerates run-to-run level differences.
-aug_baseline_shift: false
+aug_baseline_shift: true
 aug_baseline_features:
   - container-memory-cache
   - container-memory-rss
@@ -87,7 +87,7 @@ normalization: per_dataset_zscore
 # of the feature's pooled raw std over normal training data, and the final
 # values are asinh-compressed instead of clamped.
 spread_floor_frac: 0.05
-normalization_use_run_correction: false
+normalization_use_run_correction: true
 normalization_use_train_global: true
 normalization_use_asinh: true
 

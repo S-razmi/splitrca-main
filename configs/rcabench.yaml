@@ -67,8 +67,8 @@ normalization_use_asinh: true
 warmup_steps: 20
 min_normal_eval_steps: 10
 z_std_floor: 0.001
-z_thresh: 3.0
-persist_k: 2
+z_thresh: 3.59
+persist_k: 4
 node_alarm_count: 1
 ad_use_log_error: true
 ad_use_std_scale: true

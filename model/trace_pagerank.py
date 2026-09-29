@@ -130,8 +130,8 @@ def personalized_pagerank(
     active_edges = adjacency.copy()
     active_edges[~present, :] = 0.0
     active_edges[:, ~present] = 0.0
-    if not np.any(active_edges > 0.0):
-        raise ValueError("personalized PageRank found no edges among present nodes")
+    # With no edges every node is dangling, so the result is exactly the
+    # personalization (node evidence); rank_by_trace_pagerank reports it.
 
     active_evidence = np.where(present, evidence, 0.0)
     evidence_total = float(active_evidence.sum())
@@ -245,12 +245,15 @@ def rank_by_trace_pagerank(
         raise ValueError("node_names contains duplicates")
     evidence = mean_node_evidence(z, present, onset_index, cfg.window_steps)
     adjacency = trace_adjacency(node_names, edge_stats, cfg)
+    present_arr = np.asarray(present, dtype=bool)
+    # Directed edges (forward and backward) the walk can use among present
+    # nodes; 0 means the ranking equals the node evidence ranking.
+    walk_edges = int((adjacency[np.ix_(present_arr, present_arr)] > 0.0).sum())
     ranks = personalized_pagerank(
         adjacency, evidence, present,
         alpha=cfg.alpha, dangling=cfg.dangling,
         max_iter=cfg.max_iter, tolerance=cfg.tolerance,
     )
-    present_arr = np.asarray(present, dtype=bool)
     sortable = np.where(present_arr, ranks, -np.inf)
     order = np.lexsort((-evidence, -sortable))
     return {
@@ -260,6 +263,7 @@ def rank_by_trace_pagerank(
         "own_evidence": {
             name: float(evidence[i]) for i, name in enumerate(node_names)
         },
+        "walk_edges": walk_edges,
         "inferred_fault": "trace_pagerank",
         "inferred_fault_type": f"trace-weighted PageRank ({cfg.weighting})",
     }
