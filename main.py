@@ -101,7 +101,7 @@ def repeat_splitrca(args, setup_fn=setup_devices):
     The test results of all folds (of all repeats) are averaged.
 
     setup_fn(splited_data, args) -> (clients, server, idx_clients) builds the
-    models for one dataset; baselines (e.g. baseline/centralized) swap it.
+    models for one dataset; baselines (e.g. baselines/centralized) swap it.
     """
     num_repeats = args.num_repeats
     base_seed = args.seed
