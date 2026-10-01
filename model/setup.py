@@ -199,6 +199,8 @@ def prepare_datasets(
             val_ds,
             test_ds,
         )
+    elif normalization == "none":
+        pass  # raw telemetry (used by the non-learned baselines/forecast)
     else:
         raise ValueError(f'Normalization method "{normalization}" not defined.')
     # collate_sequence processes exactly one sequence at a time (stateful rolling

@@ -13,6 +13,8 @@
 # Optional: MAX_PARALLEL=N limits how many resubmitted tasks run at once
 #           (sbatch --array=...%N).
 #           DRY_RUN=1 only prints the tasks that would be resubmitted.
+#           EXCLUDE=node1,node2 keeps the resubmitted tasks off those nodes
+#           (sbatch --exclude), e.g. a node that corrupted a job's memory.
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
@@ -35,20 +37,10 @@ if [[ "$EXPERIMENT" == "sensitivity" ]]; then
     JOB_NAME="splitrca_sensitivity"
     STUDY_ROOT="outputs/sensitivity_study_tpr"
     AGG_JOB_NAME="splitrca_sens_agg"
-    DATASETS_ARG=""  # each sensitivity experiment carries its own dataset
 elif [[ "$EXPERIMENT" == "ablation" ]]; then
     JOB_NAME="splitrca_ablation"
     STUDY_ROOT="outputs/ablation_study_tpr"
     AGG_JOB_NAME="splitrca_ablation_agg"
-    # Same dataset list (and order) as slurm_ablation.sh, which maps
-    # array index -> (dataset, experiment).
-    DATASETS_LINE=$(grep -E '^DATASETS=\(' slurm/slurm_ablation.sh)
-    if [[ -z "$DATASETS_LINE" ]]; then
-        echo "DATASETS=(...) not found in slurm/slurm_ablation.sh" >&2
-        exit 1
-    fi
-    eval "$DATASETS_LINE"
-    DATASETS_ARG="${DATASETS[*]}"
 else
     echo "Unknown experiment type: $EXPERIMENT (sensitivity|ablation)" >&2
     exit 2
@@ -74,31 +66,21 @@ if [[ -n "$ACTIVE" ]]; then
 fi
 
 # Prints "<array index>\t<experiment_name>" for every task without a result.
-FAILED=$("$PYTHON_BIN" - "$EXPERIMENT" "$STUDY_ROOT" "$DATASETS_ARG" <<'EOF'
+FAILED=$("$PYTHON_BIN" - "$EXPERIMENT" "$STUDY_ROOT" <<'EOF'
+import importlib
 import sys
 from pathlib import Path
 
 sys.path.insert(0, ".")
-experiment, study_root, datasets_arg = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+experiment, study_root = sys.argv[1], Path(sys.argv[2])
 
-if experiment == "sensitivity":
-    from scripts.sensitivity_experiments import load_experiments
-    tasks = [
-        (i, exp["subsystem"], exp["dataset"], exp["experiment_name"])
-        for i, exp in enumerate(load_experiments("configs/sensitivity.yaml"))
-    ]
-else:
-    from scripts.ablation_experiments import load_experiments
-    experiments = load_experiments("configs/ablation.yaml")
-    datasets = datasets_arg.split()
-    if not datasets:
-        raise ValueError("no ablation datasets given")
-    # Same mapping as slurm_ablation.sh: index = dataset_idx * N + exp_idx.
-    tasks = [
-        (d * len(experiments) + e, exp["subsystem"], dataset, exp["experiment_name"])
-        for d, dataset in enumerate(datasets)
-        for e, exp in enumerate(experiments)
-    ]
+# Array index = position in the experiment list; every entry carries its dataset
+# (same mapping as slurm_ablation.sh / slurm_sensitivity.sh).
+module = importlib.import_module(f"scripts.{experiment}_experiments")
+tasks = [
+    (i, exp["subsystem"], exp["dataset"], exp["experiment_name"])
+    for i, exp in enumerate(module.load_experiments(f"configs/{experiment}.yaml"))
+]
 
 for index, subsystem, dataset, name in tasks:
     variant_dir = study_root / subsystem / dataset / name
@@ -134,7 +116,12 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
     exit 0
 fi
 
+EXCLUDE_ARGS=()
+if [[ -n "${EXCLUDE:-}" ]]; then
+    EXCLUDE_ARGS=(--exclude="$EXCLUDE")
+fi
 ARRAY_JOB_ID=$(sbatch --parsable \
+    ${EXCLUDE_ARGS[@]+"${EXCLUDE_ARGS[@]}"} \
     --chdir="$REPO_DIR" \
     --array="$ARRAY_SPEC" \
     --export=ALL,SPLITRCA_REPO_DIR="$REPO_DIR" \

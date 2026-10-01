@@ -12,6 +12,7 @@ from prettytable import PrettyTable
 from model.ablation import AblationConfig
 from model.scoring import (
     zscore_hist,
+    raw_error_scores,
     detect,
     first_true,
     rank_nodes,
@@ -266,6 +267,9 @@ class RCAClient:
         # Empty dict means all features are used for every node (backward-compat fallback).
         self.node_feature_indices = node_feature_indices or {}
         self.recon_method = get_recon_method(args.model, args.horizon)
+        # None trains every node model; a set of names restricts train() to those
+        # nodes (service-local adaptation, scripts/service_adaptation.py).
+        self.train_nodes = None
 
         # Baseline-shift augmentation (see fit_level_offset_distribution). The
         # offset distribution is fitted lazily on the first train() call.
@@ -392,6 +396,8 @@ class RCAClient:
                 for node_name in self.node_models:
                     if node_name not in node_info:
                         continue  # node not present in this sample → skip
+                    if self.train_nodes is not None and node_name not in self.train_nodes:
+                        continue  # frozen node (service-local adaptation)
                     node_model = self.node_models[node_name]
                     node_opt = self.node_optimizers[node_name]
                     node_idx = node_info[node_name][0]
@@ -732,6 +738,7 @@ class RCAClient:
             present=present,
             topk=int(self.args.rca_feature_topk),
             std_floor=float(self.args.rca_feature_std_floor),
+            standardize=self.args.rca_use_zscore,
         )
 
     def _monitored_nodes(self, node_info, present):
@@ -742,6 +749,10 @@ class RCAClient:
         )
         monitored = service & present if self.args.ad_service_only else present.clone()
         return service, monitored
+
+    def _ad_score(self, feature_err, feature_mask, warmup):
+        """[T, N] detection score from the per-feature squared error (mean_scaled_node_score)."""
+        return mean_scaled_node_score(feature_err.sqrt(), feature_mask, warmup)
 
     def _detection_threshold(self):
         """(1 - ad_fa_target) quantile of the max-over-monitored-nodes score on the normal
@@ -765,7 +776,7 @@ class RCAClient:
             feature_err, feature_mask = self._registry_feature_error(
                 rec["seq"], rec["mu_h"], rec["node_info"], rec["present"], rec["per_step_nll"].shape[0]
             )
-            score = mean_scaled_node_score(feature_err.sqrt(), feature_mask, warmup)
+            score = self._ad_score(feature_err, feature_mask, warmup)
             _, monitored = self._monitored_nodes(rec["node_info"], rec["present"])
             normal_stats.append(score[warmup:rec["onset_gt"]][:, monitored].max(dim=1).values)
         threshold = float(torch.quantile(torch.cat(normal_stats), 1.0 - fa_target))
@@ -891,10 +902,13 @@ class RCAClient:
             feature_err, feature_mask = self._registry_feature_error(
                 seq, mu_h, node_info, present, usable_len
             )
-            ad_score = mean_scaled_node_score(feature_err.sqrt(), feature_mask, warmup)
-            z_raw = zscore_hist(
-                per_step_nll, warmup, present, log=False, std_floor=std_floor
-            )
+            ad_score = self._ad_score(feature_err, feature_mask, warmup)
+            if self.args.rca_use_zscore:
+                z_raw = zscore_hist(
+                    per_step_nll, warmup, present, log=False, std_floor=std_floor
+                )
+            else:
+                z_raw = raw_error_scores(per_step_nll, present)
             z_rca = self._rca_node_scores(
                 z_raw, feature_err, feature_mask, present, onset_gt
             )

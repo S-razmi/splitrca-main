@@ -21,6 +21,10 @@ from model.client import RCAClient
 # overall validation reconstruction error.
 CENTRAL_KEY = "centralized"
 
+# Windows per forward/backward pass. The joint [windows, window_size, F_joint]
+# input does not fit on a GPU at once; chunking gives the same gradient.
+WINDOW_CHUNK = 128
+
 
 class CentralizedRCAClient(RCAClient):
     def __init__(
@@ -132,20 +136,31 @@ class CentralizedRCAClient(RCAClient):
                     )
 
                 optimizer.zero_grad()
-                raw_output = model(self._windows(joint))
-                target = joint[window_size:]
-                # Mean over present nodes of each node's loss: the same
-                # per-node objective splitrca optimizes, summed jointly.
-                node_losses = [
-                    self.recon_method.compute(
-                        self._node_output(raw_output, self.node_slices[name]),
-                        target[:, self.node_slices[name]],
-                    )[0]
-                    for reg_idx, name in enumerate(self.node_registry)
-                    if present[reg_idx]
-                ]
-                loss = torch.stack(node_losses).mean()
-                loss.backward()
+                windows = self._windows(joint)
+                horizon = self.recon_method.horizon
+                # Windows that have a full horizon of targets (as in compute()).
+                num_valid = joint.shape[0] - window_size - horizon + 1
+                if num_valid < 1:
+                    raise RuntimeError(f"Normal segment too short in sample {sample.run}")
+                loss = 0.0
+                for start in range(0, num_valid, WINDOW_CHUNK):
+                    end = min(start + WINDOW_CHUNK, num_valid)
+                    raw_output = model(windows[start:end])
+                    target = joint[window_size + start : window_size + end + horizon - 1]
+                    # Mean over present nodes of each node's loss: the same
+                    # per-node objective splitrca optimizes, summed jointly.
+                    node_losses = [
+                        self.recon_method.compute(
+                            self._node_output(raw_output, self.node_slices[name]),
+                            target[:, self.node_slices[name]],
+                        )[0]
+                        for reg_idx, name in enumerate(self.node_registry)
+                        if present[reg_idx]
+                    ]
+                    # Weight by chunk share so the summed gradient equals the full-batch one.
+                    chunk_loss = torch.stack(node_losses).mean() * (end - start) / num_valid
+                    chunk_loss.backward()
+                    loss += chunk_loss.detach()
 
                 for name, p in model.named_parameters():
                     if p.grad is not None and not torch.isfinite(p.grad).all():
@@ -172,8 +187,9 @@ class CentralizedRCAClient(RCAClient):
                 "losses": {ft: float(np.mean(v)) for ft, v in train_fault_losses.items()},
             }
 
-    def infer(self, loader_name="val"):
-        """Same records as RCAClient.infer(), from one joint forward pass."""
+    def infer(self, loader_name="val", sample_indices=None):
+        """Same records as RCAClient.infer(), from one joint forward pass.
+        sample_indices: if given, only these samples are run."""
         model = self.node_models[CENTRAL_KEY]
         model.eval()
         device = self.args.device
@@ -184,6 +200,8 @@ class CentralizedRCAClient(RCAClient):
         with torch.no_grad():
             for sample_idx, sample in enumerate(self.dataLoader[loader_name]):
                 if not sample:
+                    continue
+                if sample_indices is not None and sample_idx not in sample_indices:
                     continue
                 sample = sample[0]
                 seq = sample.x.to(device)
@@ -196,7 +214,13 @@ class CentralizedRCAClient(RCAClient):
                 node_info = sample.node_info
 
                 joint, present = self._joint_series(seq, node_info)
-                raw_output = model(self._windows(joint))
+                windows = self._windows(joint)
+                raw_output = torch.cat(
+                    [
+                        model(windows[s : s + WINDOW_CHUNK])
+                        for s in range(0, windows.shape[0], WINDOW_CHUNK)
+                    ]
+                )
                 target = joint[window_size:]
                 usable_len = seq.shape[0] - window_size - horizon + 1
                 num_features = seq.shape[2]

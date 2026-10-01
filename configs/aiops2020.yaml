@@ -78,6 +78,10 @@ rca_pre_trigger_sec: 60
 rca_score: node_mean
 rca_feature_topk: null
 rca_feature_std_floor: null
+# rca_use_zscore: true standardizes the RCA node evidence (per node against its warm-up
+# steps for node_mean; per feature against the pre-onset steps for feature_topk);
+# false ranks with the raw forecast error (ablation).
+rca_use_zscore: true
 ad_window: 10
 rca_lookback: 0
 

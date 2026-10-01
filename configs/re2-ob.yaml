@@ -33,7 +33,7 @@ lr_patience: 3
 # pairs of training runs for the features matching aug_baseline_features. With
 # probability aug_baseline_prob, a random offset from it is added to the whole training
 # sequence (constant over time), so the model tolerates run-to-run level differences.
-aug_baseline_shift: false
+aug_baseline_shift: true
 aug_baseline_features:
   - container-memory-cache
   - container-memory-rss
@@ -87,7 +87,7 @@ normalization: per_dataset_zscore
 # of the feature's pooled raw std over normal training data, and the final
 # values are asinh-compressed instead of clamped.
 spread_floor_frac: 0.05
-normalization_use_run_correction: false
+normalization_use_run_correction: true
 normalization_use_train_global: true
 normalization_use_asinh: true
 
@@ -127,6 +127,10 @@ rca_pre_trigger_sec: 60
 rca_score: node_mean
 rca_feature_topk: null
 rca_feature_std_floor: null
+# rca_use_zscore: true standardizes the RCA node evidence (per node against its warm-up
+# steps for node_mean; per feature against the pre-onset steps for feature_topk);
+# false ranks with the raw forecast error (ablation).
+rca_use_zscore: true
 ad_window: 10
 rca_lookback: 0
 

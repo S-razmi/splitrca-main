@@ -58,6 +58,16 @@ def zscore_hist(
     return z
 
 
+def raw_error_scores(err: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+    """Node error [T, N] used as evidence without any standardization (the
+    counterpart of zscore_hist for the RCA z-score ablation). Absent nodes get 0."""
+    if err.dim() != 2:
+        raise ValueError(f"err must be [T, N], got {tuple(err.shape)}")
+    scores = err.clone()
+    scores[:, ~present] = 0.0
+    return scores
+
+
 def feature_topk_zscore(
     feature_err: torch.Tensor,
     ref_end: int,
@@ -65,6 +75,7 @@ def feature_topk_zscore(
     present: torch.Tensor,
     topk: int,
     std_floor: float,
+    standardize: bool = True,
 ) -> torch.Tensor:
     """Per-node top-k mean of per-feature error z-scores.
 
@@ -78,6 +89,8 @@ def feature_topk_zscore(
     ref_end: end (exclusive) of the reference period; must satisfy 1 < ref_end <= T.
     feature_mask: [N, F] bool — the features each node's model predicts.
     present: [N] bool — nodes that exist in this run; absent nodes get z = 0.
+    standardize: False skips the z-scoring and takes the top-k mean of the raw
+    per-feature errors (ablation of the RCA z-score).
     Returns z [T, N].
     """
     if feature_err.dim() != 3:
@@ -101,10 +114,13 @@ def feature_topk_zscore(
             f"{torch.nonzero(too_few, as_tuple=True)[0].tolist()} "
             f"(counts {counts[too_few].tolist()})"
         )
-    ref = feature_err[:ref_end]
-    mu = ref.mean(dim=0)
-    sd = ref.std(dim=0).clamp_min(std_floor)
-    z = (feature_err - mu) / sd
+    if standardize:
+        ref = feature_err[:ref_end]
+        mu = ref.mean(dim=0)
+        sd = ref.std(dim=0).clamp_min(std_floor)
+        z = (feature_err - mu) / sd
+    else:
+        z = feature_err
     z = z.masked_fill(~feature_mask.unsqueeze(0), -math.inf)
     scores = torch.zeros((T, N), dtype=feature_err.dtype, device=feature_err.device)
     scores[:, present] = z[:, present].topk(topk, dim=2).values.mean(dim=2)
