@@ -70,6 +70,8 @@ def process_splitrca(
             normalization_use_train_global=args.normalization_use_train_global,
             normalization_use_asinh=args.normalization_use_asinh,
             cv_fold=cv_fold,
+            calib_fraction=args.ad_calib_fraction,
+            calib_seed=args.seed,
         )
         if not dataset:
             print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
@@ -174,7 +176,7 @@ def parse_args():
     config_parser.add_argument(
         "--config",
         type=str,
-        default="configs/re2-tt.yaml",
+        default="configs/rcabench.yaml",
         help="Path to a YAML file of default argument values.",
     )
     config_args, _ = config_parser.parse_known_args()

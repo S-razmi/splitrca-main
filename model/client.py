@@ -20,6 +20,7 @@ from model.scoring import (
     mean_scaled_node_score,
     step_alarms,
 )
+from preprocess.misc import calibration_indices
 from utils.utils import freq_to_seconds
 
 # =============================================================================
@@ -270,6 +271,8 @@ class RCAClient:
         # None trains every node model; a set of names restricts train() to those
         # nodes (service-local adaptation, scripts/service_adaptation.py).
         self.train_nodes = None
+        # Calibration-run error reference (score_calibration=calib_set), set in evaluate().
+        self._calib_ref = None
 
         # Baseline-shift augmentation (see fit_level_offset_distribution). The
         # offset distribution is fitted lazily on the first train() call.
@@ -731,15 +734,34 @@ class RCAClient:
         """[T, N] node evidence consumed by every ranker for an RCA onset."""
         if self.args.rca_score == "node_mean":
             return z_raw
+        if self.args.score_calibration == "calib_set":
+            ref = self._calib_reference()
+            ref_mu, ref_sd = ref["sq_mu"], ref["sq_sd"]
+        else:
+            if not 1 < int(onset) <= feature_err.shape[0]:
+                raise ValueError(f"onset must be in (1, T={feature_err.shape[0]}], got {onset}")
+            ref = feature_err[: int(onset)]
+            ref_mu, ref_sd = ref.mean(dim=0), ref.std(dim=0)
         return feature_topk_zscore(
             feature_err,
-            ref_end=int(onset),
+            ref_mu=ref_mu,
+            ref_sd=ref_sd,
             feature_mask=feature_mask,
             present=present,
             topk=int(self.args.rca_feature_topk),
             std_floor=float(self.args.rca_feature_std_floor),
             standardize=self.args.rca_use_zscore,
         )
+
+    def _node_error_z(self, per_step_nll, warmup, present):
+        """[T, N] z-score of the per-node error (rca_score=node_mean evidence)."""
+        std_floor = float(self.args.z_std_floor)
+        if self.args.score_calibration == "per_run":
+            return zscore_hist(per_step_nll, warmup, present, log=False, std_floor=std_floor)
+        ref = self._calib_reference()
+        z = (per_step_nll - ref["nll_mu"]) / ref["nll_sd"].clamp_min(std_floor)
+        z[:, ~present] = 0.0
+        return z
 
     def _monitored_nodes(self, node_info, present):
         """(service [N], monitored [N]) bool masks: detection runs on the monitored nodes."""
@@ -751,25 +773,80 @@ class RCAClient:
         return service, monitored
 
     def _ad_score(self, feature_err, feature_mask, warmup):
-        """[T, N] detection score from the per-feature squared error (mean_scaled_node_score)."""
-        return mean_scaled_node_score(feature_err.sqrt(), feature_mask, warmup)
+        """[T, N] detection score from the per-feature squared error (mean_scaled_node_score),
+        centered on the run's warm-up mean (per_run) or the calibration-run mean (calib_set)."""
+        abs_err = feature_err.sqrt()
+        if self.args.score_calibration == "calib_set":
+            ref_mean = self._calib_reference()["abs_mu"]
+        else:
+            if not 0 < warmup < abs_err.shape[0]:
+                raise ValueError(f"warmup must be in (0, T={abs_err.shape[0]}), got {warmup}")
+            ref_mean = abs_err[:warmup].mean(dim=0)
+        return mean_scaled_node_score(abs_err, feature_mask, ref_mean)
+
+    def _calib_indices(self):
+        """Indices of the calibration runs in the val loader."""
+        return calibration_indices(
+            len(self.dataLoader["val"]), float(self.args.ad_calib_fraction), self.args.seed
+        )
+
+    def _calib_reference(self):
+        """Reference error statistics set by _fit_calib_reference() (score_calibration=calib_set)."""
+        if self._calib_ref is None:
+            raise RuntimeError("score_calibration=calib_set: _fit_calib_reference() has not run")
+        return self._calib_ref
+
+    def _fit_calib_reference(self):
+        """Pool the forecast errors of the pre-fault steps [0, onset) of the calibration
+        runs: per (node, feature) mean |err|, mean/std of the squared error, and per
+        node mean/std of the node error. Replaces the per-run warm-up/pre-onset references."""
+        N = len(self.node_registry)
+        sq_parts, mask_parts, nll_parts, present_parts = [], [], [], []
+        for rec in self.infer("val", sample_indices=set(self._calib_indices())):
+            T_norm = rec["onset_gt"]
+            feature_err, feature_mask = self._registry_feature_error(
+                rec["seq"], rec["mu_h"], rec["node_info"], rec["present"], rec["per_step_nll"].shape[0]
+            )
+            sq_parts.append(feature_err[:T_norm])
+            mask_parts.append(feature_mask.unsqueeze(0).expand(T_norm, -1, -1))
+            nll_parts.append(rec["per_step_nll"][:T_norm])
+            present_parts.append(rec["present"].unsqueeze(0).expand(T_norm, -1))
+        sq = torch.cat(sq_parts)
+        mask = torch.cat(mask_parts).float()
+        nll = torch.cat(nll_parts)
+        pres = torch.cat(present_parts).float()
+
+        node_count = pres.sum(dim=0)
+        has_features = torch.tensor(
+            [bool(self.node_feature_indices[n]) for n in self.node_registry]
+        )
+        missing = [self.node_registry[i] for i in range(N) if has_features[i] and node_count[i] == 0]
+        if missing:
+            raise ValueError(f"Nodes never present in the calibration runs: {missing}")
+
+        def masked_mean_std(x, m):
+            count = m.sum(dim=0).clamp_min(1)
+            mu = (x * m).sum(dim=0) / count
+            var = (((x - mu) ** 2) * m).sum(dim=0) / (count - 1).clamp_min(1)
+            return mu, var.sqrt()
+
+        abs_mu, _ = masked_mean_std(sq.sqrt(), mask)
+        sq_mu, sq_sd = masked_mean_std(sq, mask)
+        nll_mu, nll_sd = masked_mean_std(nll, pres)
+        self._calib_ref = {
+            "abs_mu": abs_mu, "sq_mu": sq_mu, "sq_sd": sq_sd, "nll_mu": nll_mu, "nll_sd": nll_sd,
+        }
+        print(f"  Score reference fitted on {len(sq_parts)} calibration runs "
+              f"({int(node_count.max())} normal steps)")
 
     def _detection_threshold(self):
         """(1 - ad_fa_target) quantile of the max-over-monitored-nodes score on the normal
         steps of the calibration runs: a fixed random ad_calib_fraction of the val runs."""
         fa_target = float(self.args.ad_fa_target)
-        fraction = float(self.args.ad_calib_fraction)
         if not 0.0 < fa_target < 1.0:
             raise ValueError(f"ad_fa_target must be in (0, 1), got {fa_target}")
-        if not 0.0 < fraction <= 1.0:
-            raise ValueError(f"ad_calib_fraction must be in (0, 1], got {fraction}")
         warmup = int(self.args.warmup_steps)
-        n_val = len(self.dataLoader["val"])
-        n_calib = round(fraction * n_val)
-        if n_calib < 1:
-            raise ValueError(f"ad_calib_fraction={fraction} selects no run out of {n_val} val runs")
-        rng = np.random.default_rng(int(self.args.seed))
-        calib = set(rng.choice(n_val, size=n_calib, replace=False).tolist())
+        calib = set(self._calib_indices())
 
         normal_stats = []
         for rec in self.infer("val", sample_indices=calib):
@@ -781,7 +858,7 @@ class RCAClient:
             normal_stats.append(score[warmup:rec["onset_gt"]][:, monitored].max(dim=1).values)
         threshold = float(torch.quantile(torch.cat(normal_stats), 1.0 - fa_target))
         print(f"  Detection threshold {threshold:.4f} ({fa_target:.0%} FA on normal steps "
-              f"of {n_calib}/{n_val} val runs)")
+              f"of {len(calib)}/{len(self.dataLoader['val'])} val runs)")
         return threshold
 
     def evaluate(
@@ -796,7 +873,8 @@ class RCAClient:
 
         Detection score (model/scoring.py mean_scaled_node_score): per node, the max
         over its features of |error| minus the feature's mean over the run's first
-        `warmup_steps` steps. The threshold comes from _detection_threshold().
+        `warmup_steps` steps (score_calibration=per_run) or over the normal steps of
+        the calibration runs (calib_set). The threshold comes from _detection_threshold().
           * Per-step prediction: after warm-up, each step is 1 iff at least
             node_alarm_count monitored services score above the threshold at
             that step, else 0. These give MCC/F1/precision/recall and the
@@ -820,7 +898,6 @@ class RCAClient:
         min_normal = int(self.args.min_normal_eval_steps)
         persist_k = int(self.args.persist_k)
         node_alarm_count = int(self.args.node_alarm_count)
-        std_floor = float(self.args.z_std_floor)
         rca_window = int(self.args.rca_window)
         # RCA ranking: trace-weighted PageRank over the node evidence, or the
         # node evidence alone (rank_nodes) when disabled.
@@ -842,6 +919,12 @@ class RCAClient:
             math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s)
         )
 
+        if self.args.score_calibration not in ("per_run", "calib_set"):
+            raise ValueError(
+                f"score_calibration must be 'per_run' or 'calib_set', got {self.args.score_calibration!r}"
+            )
+        if self.args.score_calibration == "calib_set":
+            self._fit_calib_reference()  # refit: the models change between rounds
         ad_threshold = self._detection_threshold()
 
         per_fault_stats = {}
@@ -904,9 +987,7 @@ class RCAClient:
             )
             ad_score = self._ad_score(feature_err, feature_mask, warmup)
             if self.args.rca_use_zscore:
-                z_raw = zscore_hist(
-                    per_step_nll, warmup, present, log=False, std_floor=std_floor
-                )
+                z_raw = self._node_error_z(per_step_nll, warmup, present)
             else:
                 z_raw = raw_error_scores(per_step_nll, present)
             z_rca = self._rca_node_scores(

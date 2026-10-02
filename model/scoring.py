@@ -1,17 +1,8 @@
-"""Per-run self-calibrated scoring of forecast errors.
+"""Scoring of forecast errors [T, N(, F)] (T evaluable steps, N registry nodes).
 
-Every quantity here is derived from one run's own per-step forecast error
-tensor `err` [T, N] (T evaluable steps, N registry nodes) and that run's
-first `warmup` steps, which are assumed fault-free. Nothing is pooled across
-runs: the error scale of a node differs by orders of magnitude between runs,
-so a pooled reference cannot serve as the yardstick for a single run.
-
-Two error spaces are used on purpose:
-  * detection uses the z-score of the LOG error. Squared errors are heavy-
-    tailed and cannot be thresholded; log errors are close to Gaussian.
-  * root-cause ranking uses the z-score of the RAW error. Ranking compares
-    nodes within one run, and the log compresses exactly the large excursions
-    that single out the culprit.
+The reference statistics (means/stds of the error) are passed in by the
+caller: either from the run's own early/pre-onset steps (score_calibration
+per_run) or pooled over the calibration runs (score_calibration calib_set).
 """
 
 import math
@@ -19,12 +10,10 @@ import math
 import torch
 
 
-def mean_scaled_node_score(abs_err, feature_mask, warmup):
+def mean_scaled_node_score(abs_err, feature_mask, ref_mean):
     """[T, N] detection score: max over each node's features of |error| minus that
-    feature's mean over the run's first `warmup` steps (-inf for nodes without features)."""
-    if not 0 < warmup < abs_err.shape[0]:
-        raise ValueError(f"warmup must be in (0, T={abs_err.shape[0]}), got {warmup}")
-    scaled = abs_err - abs_err[:warmup].mean(dim=0, keepdim=True)
+    feature's reference mean `ref_mean` [N, F] (-inf for nodes without features)."""
+    scaled = abs_err - ref_mean.unsqueeze(0)
     scaled = scaled.masked_fill(~feature_mask.unsqueeze(0), -math.inf)
     return scaled.max(dim=2).values
 
@@ -70,7 +59,8 @@ def raw_error_scores(err: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
 
 def feature_topk_zscore(
     feature_err: torch.Tensor,
-    ref_end: int,
+    ref_mu: torch.Tensor,
+    ref_sd: torch.Tensor,
     feature_mask: torch.Tensor,
     present: torch.Tensor,
     topk: int,
@@ -81,12 +71,12 @@ def feature_topk_zscore(
 
     Averaging the error over all features of a node lets a fault that moves a
     handful of features vanish among hundreds of unaffected ones. Instead,
-    every (node, feature) error series is standardized against this run's own
-    steps [0, ref_end) — the normal period before the RCA window — and each
+    every (node, feature) error series is standardized against a reference
+    mean/std (the run's pre-onset steps, or the calibration runs) and each
     node's score at a step is the mean of its `topk` largest feature z-scores.
 
     feature_err: [T, N, F] per-feature forecast error.
-    ref_end: end (exclusive) of the reference period; must satisfy 1 < ref_end <= T.
+    ref_mu, ref_sd: [N, F] reference mean and std of the error (std floored here).
     feature_mask: [N, F] bool — the features each node's model predicts.
     present: [N] bool — nodes that exist in this run; absent nodes get z = 0.
     standardize: False skips the z-scoring and takes the top-k mean of the raw
@@ -102,8 +92,6 @@ def feature_topk_zscore(
         )
     if present.shape != (N,):
         raise ValueError(f"present must be {(N,)}, got {tuple(present.shape)}")
-    if not 1 < ref_end <= T:
-        raise ValueError(f"ref_end must be in (1, T={T}], got {ref_end}")
     if topk < 1:
         raise ValueError(f"topk must be >= 1, got {topk}")
     counts = feature_mask.sum(dim=1)
@@ -115,10 +103,7 @@ def feature_topk_zscore(
             f"(counts {counts[too_few].tolist()})"
         )
     if standardize:
-        ref = feature_err[:ref_end]
-        mu = ref.mean(dim=0)
-        sd = ref.std(dim=0).clamp_min(std_floor)
-        z = (feature_err - mu) / sd
+        z = (feature_err - ref_mu) / ref_sd.clamp_min(std_floor)
     else:
         z = feature_err
     z = z.masked_fill(~feature_mask.unsqueeze(0), -math.inf)

@@ -101,8 +101,10 @@ def trig_evidence(g, cfg, present, registry, onset):
         target = seq[W : W + T, node_info[name][0], fi]
         feature_err[:, r, fi] = (mu_h[:, r, fi] - target) ** 2
         feature_mask[r, fi] = True
+    ref = feature_err[:onset]
     return feature_topk_zscore(
-        feature_err, ref_end=onset, feature_mask=feature_mask, present=present,
+        feature_err, ref_mu=ref.mean(dim=0), ref_sd=ref.std(dim=0),
+        feature_mask=feature_mask, present=present,
         topk=int(cfg["rca_feature_topk"]), std_floor=float(cfg["rca_feature_std_floor"]),
     )
 

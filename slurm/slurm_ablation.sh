@@ -24,6 +24,7 @@ conda activate ml
 echo "Using Python: $(which python)"
 
 : "${SPLITRCA_REPO_DIR:?SPLITRCA_REPO_DIR must be exported by launch_ablation.sh}"
+: "${SPLITRCA_ABLATION_SPEC:?SPLITRCA_ABLATION_SPEC must be exported by launch_ablation.sh}"
 REPO_DIR="$(cd "$SPLITRCA_REPO_DIR" && pwd)"
 if [[ ! -f "$REPO_DIR/main.py" || ! -f "$REPO_DIR/scripts/ablation_experiments.py" ]]; then
     echo "Repository files not found under $REPO_DIR" >&2
@@ -37,8 +38,9 @@ mkdir -p slurm_logs ablation_job_configs
 # Fail before training if the RE2 trace edge cache is incomplete.
 python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
 
-# Each array task is one (dataset, experiment) pair from configs/ablation.yaml.
-N_EXPERIMENTS=$(python scripts/ablation_experiments.py --print_count)
+# Each array task is one (dataset, experiment) pair from the ablation spec.
+echo "Ablation spec: $SPLITRCA_ABLATION_SPEC"
+N_EXPERIMENTS=$(python scripts/ablation_experiments.py --config "$SPLITRCA_ABLATION_SPEC" --print_count)
 if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
     echo "Invalid ablation experiment count: $N_EXPERIMENTS" >&2
     exit 1
@@ -50,7 +52,7 @@ fi
 
 CONFIG_PATH="ablation_job_configs/ablation_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.json"
 
-python scripts/ablation_experiments.py --index "$SLURM_ARRAY_TASK_ID" --write_config "$CONFIG_PATH"
+python scripts/ablation_experiments.py --config "$SPLITRCA_ABLATION_SPEC" --index "$SLURM_ARRAY_TASK_ID" --write_config "$CONFIG_PATH"
 DATASET=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['dataset'])")
 EXP_NAME=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['experiment_name'])")
 SUBSYSTEM=$(python -c "import json; print(json.load(open('$CONFIG_PATH'))['subsystem'])")

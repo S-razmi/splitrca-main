@@ -19,16 +19,8 @@ experiments:
   - {name: full_pipeline, subsystem: baseline}
   - {name: tpr_node_scores_only, subsystem: trace_pagerank, overrides: {use_trace_pagerank: false}}
   - {name: tpr_no_backward_edges, subsystem: trace_pagerank, overrides: {tpr_backward_weight: 0.0}}
-  # Drop the latency term: RE2 keeps the call-count weight; RCABench weights by latency only,
-  # so without it every edge gets weight 1.
-  - name: tpr_no_latency
-    subsystem: trace_pagerank
-    dataset_overrides:
-      RE2-OB: {tpr_weighting: calls}
-      RE2-TT: {tpr_weighting: calls}
-      RCABENCH: {tpr_weighting: uniform}
-  # Topology only (no calls, no latency); on RCABench this equals tpr_no_latency.
-  - {name: tpr_uniform_edges, subsystem: trace_pagerank, datasets: [RE2-OB, RE2-TT], overrides: {tpr_weighting: uniform}}
+  # Drop the latency edge weight: every observed edge gets weight 1 (topology only).
+  - {name: tpr_no_latency, subsystem: trace_pagerank, overrides: {tpr_weighting: uniform}}
   # Per-dataset z-score normalization of the input features (normalization: per_dataset_zscore).
   # run correction: each run is re-centered on its early-window median and rescaled by its
   #   early-window IQR (first baseline_window steps);
@@ -38,9 +30,6 @@ experiments:
   - {name: norm_no_train_global, subsystem: normalization, overrides: {normalization_use_train_global: false}}
   - {name: norm_no_asinh, subsystem: normalization, overrides: {normalization_use_asinh: false}}
   - {name: norm_raw, subsystem: normalization, overrides: {normalization_use_run_correction: false, normalization_use_train_global: false, normalization_use_asinh: false}}
-  # Baseline-shift augmentation (aug_baseline_shift): on for RE2-OB and RE2-TT, already
-  # off for RCABench (no augmentation features), so it is ablated on RE2 only.
-  - {name: aug_no_baseline_shift, subsystem: augmentation, datasets: [RE2-OB, RE2-TT], overrides: {aug_baseline_shift: false}}
   # RCA z-score (rca_use_zscore): the node evidence is standardized against the run's own
   # normal steps before PageRank; without it the raw forecast error is used (per node for
   # RE2's node_mean, top-k per-feature errors for RCABench's feature_topk).

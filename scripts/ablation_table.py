@@ -40,7 +40,6 @@ VARIANTS = [
     ("tpr_node_scores_only", r"w/o trace PageRank", "RCA"),
     ("tpr_no_backward_edges", r"w/o backward edges", "RCA"),
     ("tpr_no_latency", r"w/o latency weight", "RCA"),
-    ("tpr_uniform_edges", r"uniform edges (topology only)", "RCA"),
 ]
 # (column, header, higher is better)
 COLUMNS = [

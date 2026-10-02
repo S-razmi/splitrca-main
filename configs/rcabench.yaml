@@ -64,6 +64,11 @@ normalization_use_run_correction: true
 normalization_use_train_global: true
 normalization_use_asinh: true
 
+# score_calibration: per_run takes the error references of detection and RCA from
+# each run's own warm-up / pre-onset steps; calib_set pools them over the normal
+# steps of the calibration runs (ad_calib_fraction of val). normalization
+# calib_zscore / calib_minmax fit the input scaling on the whole calibration runs.
+score_calibration: per_run
 warmup_steps: 20
 min_normal_eval_steps: 10
 z_std_floor: 0.001

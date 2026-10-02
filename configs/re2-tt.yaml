@@ -33,7 +33,7 @@ lr_patience: 3
 # pairs of training runs for the features matching aug_baseline_features. With
 # probability aug_baseline_prob, a random offset from it is added to the whole training
 # sequence (constant over time), so the model tolerates run-to-run level differences.
-aug_baseline_shift: true
+aug_baseline_shift: false
 aug_baseline_features:
   - container-memory-cache
   - container-memory-rss
@@ -94,6 +94,11 @@ normalization_use_asinh: true
 # ── Anomaly detection / RCA ──────────────────────────────────────────────
 # Per-run self-calibration: the first `warmup_steps` evaluable steps of every
 # run are assumed fault-free and give each node its own error mean/std.
+# score_calibration: per_run takes the error references of detection and RCA from
+# each run's own warm-up / pre-onset steps; calib_set pools them over the normal
+# steps of the calibration runs (ad_calib_fraction of val). normalization
+# calib_zscore / calib_minmax fit the input scaling on the whole calibration runs.
+score_calibration: per_run
 warmup_steps: 182
 # Every run must keep at least this many pre-fault steps AFTER the input
 # window and the warm-up for detection to be evaluated on
@@ -145,7 +150,7 @@ rca_lookback: 0
 use_trace_pagerank: true
 tpr_alpha: 0.6
 tpr_backward_weight: 0.3
-tpr_weighting: calls_latency
+tpr_weighting: latency
 
 # ── Ablation ─────────────────────────────────────────────────────────────
 ablation_config: null

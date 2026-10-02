@@ -65,6 +65,11 @@ COUNTER_IDLE_STEPS = int(2 * KUBELET_REFRESH_SECONDS // 5)
 # series first seen later is treated as unobserved in the case.
 LEADING_FILL_MAX_STEPS = GAUGE_HOLD_STEPS
 MIN_TRACE_BINS_PER_CLASS = 10
+# Datastore calls: each service's own JDBC client span ("SELECT ts.orders", ...)
+# is a call service -> mysql. The ORM's Internal span around it ("SELECT Order")
+# is not a second call, so only Client spans count.
+SQL_SPAN_RE = r"^(SELECT|INSERT|UPDATE|DELETE|REPLACE|CALL)\b"
+DATASTORE_NODE = "mysql"
 SPLIT_FRACTIONS = (0.4, 0.3)  # train, validation; test gets the remainder
 
 # 46 TrainTicket services plus their two stateful dependencies. Rows of the
@@ -718,6 +723,8 @@ def _trace_tensor(case: RCABenchCase):
         "service_name",
         "duration",
         "attr.status_code",
+        "span_name",
+        "attr.span_kind",
     ]
     frame = _read_both(case, "traces", cols)
     frame = frame[frame["service_name"].isin(NODES)].rename(
@@ -754,7 +761,11 @@ def _trace_tensor(case: RCABenchCase):
         )
     origin = pd.Timestamp("2000-01-01", tz="UTC")
     frame["datetime"] = origin + pd.to_timedelta(buckets * STEP_SECONDS, unit="s")
-    wide, _ = prep_trace_tt_ob(frame.copy(), input_freq=INPUT_FREQ, smooth_span=5)
+    wide, _ = prep_trace_tt_ob(
+        frame.drop(columns=["span_name", "attr.span_kind"]),
+        input_freq=INPUT_FREQ,
+        smooth_span=5,
+    )
     index = pd.date_range(origin, periods=SEQUENCE_STEPS, freq=INPUT_FREQ)
     wide = wide.reindex(index).fillna(0.0)
     x = np.zeros((SEQUENCE_STEPS, len(NODES), len(TRACE_FEATURES)), dtype=np.float32)
@@ -785,10 +796,25 @@ def _trace_tensor(case: RCABenchCase):
             RuntimeWarning,
         )
         children = children[fan_out == 1]
-    edges = children.assign(callee=children["serviceName"], kind="call")[
+    calls = children.assign(callee=children["serviceName"], kind="call")[
         ["t", "caller", "callee", "kind", "lat"]
     ].dropna()
-    if edges.empty:
+    sql = frame[
+        (frame["attr.span_kind"] == "Client")
+        & frame["span_name"].str.match(SQL_SPAN_RE, case=False, na=False)
+        & (frame["serviceName"] != DATASTORE_NODE)
+    ]
+    db = pd.DataFrame(
+        {
+            "t": (sql["time"].astype("int64") / 1e9) - case.inject_time,
+            "caller": sql["serviceName"],
+            "callee": DATASTORE_NODE,
+            "kind": "db",
+            "lat": sql["duration"],
+        }
+    ).dropna()
+    edges = pd.concat([calls, db], ignore_index=True)
+    if calls.empty:
         raise ValueError(f"{case.case_id}: no resolved cross-service trace edges")
     return x, mask, edges.sort_values(["t", "caller", "callee"], ignore_index=True)
 
