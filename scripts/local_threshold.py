@@ -1,6 +1,8 @@
 """Offline test of communication-free per-node detection thresholds on saved node_loss_map files.
 
-Every monitored node fits, from its own detection scores on the normal steps [warmup, onset)
+Every run's detection score is recomputed with the calibration-set reference (score_calibration
+calib_set: |error| centered on the mean over the calibration runs' pre-fault steps), for every
+method and dataset. Every monitored node then fits, from its own detection scores on the normal steps [warmup, onset)
 of the calibration val runs only, a threshold (hot_quantile of its scores) and a persistence k
 (longest run of consecutive exceedances + 1, so no normal exceedance fires). It alarms after k
 consecutive steps above its threshold; the system alarms when any node alarms. Compared with
@@ -17,6 +19,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -25,8 +28,10 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from model.client import balance_sample_labels, compute_classification_stats  # noqa: E402
-from model.scoring import detect, first_true, fit_local_threshold, persistent_hot  # noqa: E402
+from model.client import RCAClient, balance_sample_labels, compute_classification_stats  # noqa: E402
+from model.scoring import (  # noqa: E402
+    detect, first_true, fit_local_threshold, mean_scaled_node_score, persistent_hot,
+)
 from preprocess.misc import calibration_indices  # noqa: E402
 from scripts.onset_perturbation import read_args  # noqa: E402
 from utils.utils import freq_to_seconds  # noqa: E402
@@ -57,8 +62,45 @@ def latest_run(root: Path, dataset: str) -> Path:
     return runs[-1]
 
 
-def load_runs(path: Path, args):
-    """{sample_idx: run dict} with the detection score and everything the metrics need."""
+def abs_error(g, args, registry, feat_idx, present):
+    """[T, N, F] per-feature |forecast error| and [N, F] feature mask (as RCAClient.evaluate)."""
+    client = SimpleNamespace(args=args, node_registry=registry, node_feature_indices=feat_idx)
+    seq = torch.from_numpy(g["input_data"][:])
+    mu_h = torch.from_numpy(g["mu_h"][:])
+    node_info = json.loads(g.attrs["node_info"])
+    sq, mask = RCAClient._registry_feature_error(client, seq, mu_h, node_info, present, mu_h.shape[0])
+    return sq.sqrt(), mask
+
+
+def present_nodes(g, registry, feat_idx):
+    node_info = json.loads(g.attrs["node_info"])
+    return torch.tensor([n in node_info and len(feat_idx[n]) > 0 for n in registry])
+
+
+def calib_reference(path: Path, args, calib_idx):
+    """Per (node, feature) mean |error| over the pre-fault steps [0, onset) of the calibration
+    runs (RCAClient._fit_calib_reference, score_calibration=calib_set)."""
+    with h5py.File(path, "r") as f:
+        registry = json.loads(f.attrs["node_registry"])
+        feat_idx = json.loads(f.attrs["node_feature_indices"])
+        groups = {int(k): f[ft][k] for ft in f.keys() for k in f[ft].keys()}
+        total, count = 0.0, 0.0
+        for i in calib_idx:
+            g = groups[i]
+            err, mask = abs_error(g, args, registry, feat_idx, present_nodes(g, registry, feat_idx))
+            onset = int(g.attrs["t_fault"]) - int(args.window_size)
+            total = total + (err[:onset] * mask).sum(dim=0)
+            count = count + mask.float() * onset
+    has_features = torch.tensor([bool(feat_idx[n]) for n in registry])
+    missing = [registry[n] for n in range(len(registry)) if has_features[n] and count[n].sum() == 0]
+    if missing:
+        raise ValueError(f"Nodes never present in the calibration runs: {missing}")
+    return total / count.clamp_min(1)
+
+
+def load_runs(path: Path, args, ref_mean):
+    """{sample_idx: run dict} with the detection score (centered on the calibration reference
+    ref_mean) and everything the metrics need."""
     out = {}
     with h5py.File(path, "r") as f:
         registry = json.loads(f.attrs["node_registry"])
@@ -67,12 +109,13 @@ def load_runs(path: Path, args):
             for key in f[ft].keys():
                 g = f[ft][key]
                 node_info = json.loads(g.attrs["node_info"])
-                present = torch.tensor([n in node_info and len(feat_idx[n]) > 0 for n in registry])
+                present = present_nodes(g, registry, feat_idx)
                 service = torch.tensor([n in node_info and bool(node_info[n][1]) for n in registry])
+                err, mask = abs_error(g, args, registry, feat_idx, present)
                 out[int(key)] = {
                     "id": f"{ft}/{g.attrs['run']}",
-                    "score": torch.from_numpy(g["ad_score_hist"][:]),
-                    "step_pred": torch.from_numpy(g["step_pred"][:]),
+                    "score": mean_scaled_node_score(err, mask, ref_mean),
+                    "stored_score": torch.from_numpy(g["ad_score_hist"][:]),
                     "labels": g["labels"][:].astype(int).tolist(),
                     "onset": int(g.attrs["t_fault"]) - int(args.window_size),
                     "present": present,
@@ -147,9 +190,14 @@ def evaluate_method(method, dataset, cli):
     for fold in folds:
         args = read_args(fold / "training_log.txt", {})
         warmup, fa_target = int(args.warmup_steps), float(args.ad_fa_target)
-        registry, val = load_runs(next(fold.glob("node_loss_map_*_val.h5")), args)
-        _, test = load_runs(next(fold.glob("node_loss_map_*_test.h5")), args)
-        calib = [val[i] for i in calibration_indices(len(val), float(args.ad_calib_fraction), args.seed)]
+        val_path = next(fold.glob("node_loss_map_*_val.h5"))
+        with h5py.File(val_path, "r") as f:
+            n_val = sum(len(f[ft]) for ft in f.keys())
+        calib_idx = calibration_indices(n_val, float(args.ad_calib_fraction), args.seed)
+        ref_mean = calib_reference(val_path, args, calib_idx)
+        registry, val = load_runs(val_path, args, ref_mean)
+        _, test = load_runs(next(fold.glob("node_loss_map_*_test.h5")), args, ref_mean)
+        calib = [val[i] for i in calib_idx]
 
         g_thr = global_threshold(calib, warmup, fa_target)
         fitted = torch.stack([r["monitored"] for r in calib]).any(dim=0)
@@ -163,11 +211,11 @@ def evaluate_method(method, dataset, cli):
                       use_quorum=args.ad_use_quorum, latch_broadcasts=False)
             trig, _ = detect(r["score"], warmup, g_thr, int(args.persist_k), r["present"],
                              r["service"], int(args.node_alarm_count), **kw)
-            # Sanity check: the recomputed global threshold reproduces the stored per-step prediction.
-            stored = (r["score"][:, r["monitored"]] > g_thr).sum(dim=1) >= int(args.node_alarm_count)
-            stored[:warmup] = False
-            if not torch.equal(stored, r["step_pred"].bool()):
-                raise ValueError(f"{fold}/{r['id']}: global threshold does not reproduce step_pred")
+            # Sanity check: runs trained with calib_set must reproduce their stored score.
+            if getattr(args, "score_calibration", None) == "calib_set":
+                m = r["monitored"]
+                if not torch.allclose(r["score"][:, m], r["stored_score"][:, m], atol=1e-4):
+                    raise ValueError(f"{fold}/{r['id']}: recomputed calib_set score differs from stored")
             res["global"].append(run_metrics(trig, r, warmup))
             res["local"].append(run_metrics(local_alarm(r, thresh, k, warmup), r, warmup))
 

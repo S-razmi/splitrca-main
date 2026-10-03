@@ -40,7 +40,7 @@ VARIANTS = [
     ("tpr_node_scores_only", r"w/o trace PageRank", "RCA"),
     ("tpr_no_backward_edges", r"w/o backward edges", "RCA"),
     ("tpr_no_latency", r"w/o latency weight", "RCA"),
-    ("score_per_run", r"per-run score calibration", "Calib."),
+    ("no_warmup", r"w/o warm-up", "Detect."),
 ]
 # (column, header, higher is better)
 COLUMNS = [

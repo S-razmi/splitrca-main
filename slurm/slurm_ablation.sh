@@ -81,7 +81,6 @@ python main.py \
     --data_group "$DATASET" \
     --experiment_name "$EXP_NAME" \
     --outbase "outputs/ablation_study_tpr/$SUBSYSTEM" \
-    --num_repeats 1 \
     "${OVERRIDE_ARGS[@]}" \
     --test \
     --no_save_pickles \

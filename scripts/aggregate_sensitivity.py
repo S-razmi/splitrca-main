@@ -31,7 +31,7 @@ import pandas as pd
 # ── Constants ────────────────────────────────────────────────────────────────
 
 MODEL_PARAMS = [
-    "window_size", "warmup_steps", "z_std_floor", "ad_fa_target", "persist_k",
+    "window_size", "warmup_steps", "z_std_floor", "ad_node_quantile",
     "rca_window", "rca_pre_trigger_sec",
 ]
 TRACE_PAGERANK_PARAMS = [

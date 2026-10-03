@@ -1,12 +1,15 @@
-# Component ablations for the active trace-PageRank, detector, and normalization paths.
+# Component ablations for the active trace-PageRank and detector paths.
 # Every experiment runs on every dataset below (unless it lists `datasets`), with
 # that dataset's own main config; `common` is applied to every job.
+# Each job: num_repeats repeats (seeds seed, seed+1, ...), each over all CV folds.
 datasets:
   RE2-OB: configs/re2-ob.yaml
   RE2-TT: configs/re2-tt.yaml
   RCABENCH: configs/rcabench.yaml
 common:
   cross_validation: true
+  num_repeats: 5
+  seed: 123
   use_trace_pagerank: true
   ad_service_only: true
   ad_use_persistence: true
@@ -21,22 +24,5 @@ experiments:
   - {name: tpr_no_backward_edges, subsystem: trace_pagerank, overrides: {tpr_backward_weight: 0.0}}
   # Drop the latency edge weight: every observed edge gets weight 1 (topology only).
   - {name: tpr_no_latency, subsystem: trace_pagerank, overrides: {tpr_weighting: uniform}}
-  # Per-dataset z-score normalization of the input features (normalization: per_dataset_zscore).
-  # run correction: each run is re-centered on its early-window median and rescaled by its
-  #   early-window IQR (first baseline_window steps);
-  # train global: then standardized with the mean/std of the pooled normal training data;
-  # asinh: then compressed with asinh. Each flag off simply skips that stage.
-  - {name: norm_no_run_correction, subsystem: normalization, overrides: {normalization_use_run_correction: false}}
-  - {name: norm_no_train_global, subsystem: normalization, overrides: {normalization_use_train_global: false}}
-  - {name: norm_no_asinh, subsystem: normalization, overrides: {normalization_use_asinh: false}}
-  - {name: norm_raw, subsystem: normalization, overrides: {normalization_use_run_correction: false, normalization_use_train_global: false, normalization_use_asinh: false}}
-  # RCA z-score (rca_use_zscore): the node evidence is standardized against the error
-  # mean/std of the calibration runs before PageRank; without it the raw forecast error is
-  # used per node.
-  - {name: rca_no_zscore, subsystem: rca_zscore, overrides: {rca_use_zscore: false}}
-  # Score references from each run's own warm-up / pre-onset steps instead of the
-  # calibration runs (score_calibration: per_run, the previous main method).
-  - {name: score_per_run, subsystem: score_calibration, overrides: {score_calibration: per_run}}
-  # One global threshold (1 - ad_fa_target quantile of the max over services) with a fixed
-  # persist_k for every node instead of the per-node local thresholds and persistence.
-  - {name: ad_global_threshold, subsystem: anomaly_detection, overrides: {ad_threshold: global}}
+  # No warm-up: alarms may fire from the first evaluable step of every run.
+  - {name: no_warmup, subsystem: anomaly_detection, overrides: {warmup_steps: 0}}
