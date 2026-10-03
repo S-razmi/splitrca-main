@@ -8,7 +8,7 @@ common:
 # RE2 grids (1 s steps). RE2-OB and RE2-TT share the same main-config values.
 re2_parameters: &re2_parameters
   window_size: {subsystem: model, label: input window, values: {low: 100, mid: 150, base: 200}}
-  warmup_steps: {subsystem: model, label: score calibration window, values: {low: 91, mid: 136, base: 182}}
+  warmup_steps: {subsystem: model, label: alarm warm-up, values: {low: 91, mid: 136, base: 182}}
   z_std_floor: {subsystem: model, label: score standard-deviation floor, values: {low: 0.0005, base: 0.001, high: 0.002}}
   ad_fa_target: {subsystem: model, label: calibration false-alarm target, values: {low: 0.01, base: 0.05, high: 0.1}}
   persist_k: {subsystem: model, label: consecutive exceedances, values: {low: 2, base: 4, high: 8}}
@@ -30,7 +30,7 @@ datasets:
     main_config: configs/rcabench.yaml
     parameters:
       window_size: {subsystem: model, label: input window, values: {low: 3, base: 6, high: 12}}
-      warmup_steps: {subsystem: model, label: score calibration window, values: {low: 10, base: 20, high: 30}}
+      warmup_steps: {subsystem: model, label: alarm warm-up, values: {low: 10, base: 20, high: 30}}
       z_std_floor: {subsystem: model, label: score standard-deviation floor, values: {low: 0.0005, base: 0.001, high: 0.002}}
       ad_fa_target: {subsystem: model, label: calibration false-alarm target, values: {low: 0.01, base: 0.05, high: 0.1}}
       persist_k: {subsystem: model, label: consecutive exceedances, values: {low: 2, base: 4, high: 8}}

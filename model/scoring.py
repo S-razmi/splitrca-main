@@ -172,6 +172,33 @@ def detect(
     return alarm, stat
 
 
+def persistent_hot(score: torch.Tensor, thresh: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
+    """[T, N] bool: node n has scored above thresh[n] for the last k[n] steps (inclusive)."""
+    T, N = score.shape
+    hot = (score > thresh.unsqueeze(0)).long()
+    csum = torch.cat([torch.zeros(1, N, dtype=torch.long), torch.cumsum(hot, dim=0)])
+    t = torch.arange(T).unsqueeze(1)
+    start = (t + 1 - k.unsqueeze(0)).clamp_min(0)
+    return (t >= k.unsqueeze(0) - 1) & (csum[1:] - csum.gather(0, start) >= k.unsqueeze(0))
+
+
+def fit_local_threshold(normal_runs, hot_quantile: float):
+    """One node's own (threshold, k) from its normal calibration scores (list of 1-D tensors,
+    one per run): threshold = hot_quantile of the scores, k = longest run of consecutive
+    exceedances + 1, so no normal exceedance fires. Uses no information from other nodes."""
+    thresh = float(torch.quantile(torch.cat(normal_runs), hot_quantile))
+    return thresh, max(longest_run(r > thresh) for r in normal_runs) + 1
+
+
+def longest_run(mask: torch.Tensor) -> int:
+    """Length of the longest run of consecutive True values in a 1-D bool tensor."""
+    longest = run = 0
+    for v in mask.tolist():
+        run = run + 1 if v else 0
+        longest = max(longest, run)
+    return longest
+
+
 def step_alarms(
     z_log: torch.Tensor,
     warmup: int,

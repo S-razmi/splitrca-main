@@ -1,7 +1,7 @@
 """Sensitivity of oracle RCA to the anomaly onset: shift the ground-truth injection
 step by +/- s seconds and re-rank every test case from the saved node_loss_map files.
 
-Usage: python scripts/onset_perturbation.py [--datasets RE2-TT RE2-OB RCABENCH] [--max_cases N]
+Usage: python scripts/onset_perturbation.py [--datasets RE2-TT RE2-OB RCABENCH RCABENCH-node_mean] [--max_cases N]
 """
 
 import argparse
@@ -19,24 +19,32 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from model.client import RCAClient, hits_at_k  # noqa: E402
-from model.scoring import raw_error_scores, zscore_hist  # noqa: E402
+from model.scoring import raw_error_scores  # noqa: E402
 from utils.utils import freq_to_seconds  # noqa: E402
 
-# (latest complete run, processed case root, args missing from that run's report)
+# label: (run dir, processed case root, args missing from that run's logs).
+# Runs before score_calibration existed used the per-run references (per_run).
 RUNS = {
     "RE2-TT": (
         "outputs/RE2-TT/trace_pagerank/20260930_162550_repeats1_cv3_seed123",
         "processed_data/RE2/RE2-TT",
-        {},
+        {"score_calibration": "per_run"},
     ),
-    # Run predates the rca_use_zscore flag; it always z-scored the RCA evidence.
+    # Run also predates the rca_use_zscore flag; it always z-scored the RCA evidence.
     "RE2-OB": (
         "outputs/RE2-OB/trace_pagerank/20260929_190625_repeats1_cv3_seed123",
         "processed_data/RE2/RE2-OB",
-        {"rca_use_zscore": True},
+        {"score_calibration": "per_run", "rca_use_zscore": True},
     ),
+    # rca_score=feature_topk
     "RCABENCH": (
         "outputs/RCABENCH/trace_pagerank/20261002_112246_repeats1_cv3_seed123",
+        "processed_data/RCABENCH/RCABENCH",
+        {"score_calibration": "per_run"},
+    ),
+    # rca_score=node_mean, score_calibration=calib_set
+    "RCABENCH-node_mean": (
+        "outputs/RCABENCH/trace_pagerank/20261002_150226_repeats1_cv3_seed123",
         "processed_data/RCABENCH/RCABENCH",
         {},
     ),
@@ -46,7 +54,7 @@ OUT_DIR = Path("outputs/onset_perturbation")
 
 
 def read_args(report: Path, overrides: dict) -> SimpleNamespace:
-    """Parse the 'Arguments:' block of a repeats_avg_report.txt."""
+    """Parse the 'Arguments:' block of a fold's training_log.txt."""
     args, inside = {}, False
     for line in report.read_text().splitlines():
         if line.startswith("Arguments:"):
@@ -64,7 +72,7 @@ def read_args(report: Path, overrides: dict) -> SimpleNamespace:
 
 
 def case_dir(dataset: str, root: Path, fault_type: str, root_cause: str, run: str) -> Path:
-    folder = fault_type if dataset == "RCABENCH" else f"{root_cause}_{fault_type}"
+    folder = fault_type if dataset.startswith("RCABENCH") else f"{root_cause}_{fault_type}"
     path = root / folder / run
     if not path.is_dir():
         raise FileNotFoundError(path)
@@ -100,11 +108,11 @@ def perturb_fold(dataset, fold_dir, args, case_root, max_cases):
             feature_err, feature_mask = RCAClient._registry_feature_error(
                 client, seq, mu_h, node_info, present, usable_len
             )
-            if args.rca_use_zscore:
-                z_raw = zscore_hist(
-                    per_step_nll, int(args.warmup_steps), present, log=False,
-                    std_floor=float(args.z_std_floor),
-                )
+            if args.score_calibration == "calib_set":
+                # Calibration-run references do not depend on the onset: reuse the saved evidence.
+                z_saved = torch.from_numpy(g["z_rca_hist"][:])
+            elif args.rca_use_zscore:
+                z_raw = RCAClient._node_error_z(client, per_step_nll, int(args.warmup_steps), present)
             else:
                 z_raw = raw_error_scores(per_step_nll, present)
             onsets = {s: onset_gt + d for s, d in shifts.items()}
@@ -115,9 +123,12 @@ def perturb_fold(dataset, fold_dir, args, case_root, max_cases):
             edges = RCAClient._trace_edge_summaries(client, sample, t_fault, sorted(set(onsets.values())))
 
             for s, onset in onsets.items():
-                z_rca = RCAClient._rca_node_scores(
-                    client, z_raw, feature_err, feature_mask, present, onset
-                )
+                if args.score_calibration == "calib_set":
+                    z_rca = z_saved
+                else:
+                    z_rca = RCAClient._rca_node_scores(
+                        client, z_raw, feature_err, feature_mask, present, onset
+                    )
                 order, _, _ = RCAClient._rank_nodes_trace_pagerank(
                     client, z_rca, onset, present, edges[onset], label=f"{fault_type}/{run} shift {s}s"
                 )
@@ -167,10 +178,13 @@ def main():
     if not cli.summarize_only:
         for dataset in cli.datasets:
             run_dir, case_root, overrides = RUNS[dataset]
-            args = read_args(Path(run_dir) / "repeats_avg_report.txt", overrides)
             rows = []
             for fold_dir in sorted(p for p in Path(run_dir).iterdir() if p.is_dir()):
+                if not list(fold_dir.glob("node_loss_map_*_test.h5")):
+                    print(f"[{dataset}] SKIPPING {fold_dir.name}: no test node_loss_map (fold unfinished)")
+                    continue
                 print(f"[{dataset}] {fold_dir.name}", flush=True)
+                args = read_args(fold_dir / "training_log.txt", overrides)
                 rows += perturb_fold(dataset, fold_dir, args, Path(case_root), cli.max_cases)
             pd.DataFrame(rows).to_csv(OUT_DIR / f"per_case_{dataset}{suffix}.csv", index=False)
 

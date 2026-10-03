@@ -30,7 +30,10 @@ experiments:
   - {name: norm_no_train_global, subsystem: normalization, overrides: {normalization_use_train_global: false}}
   - {name: norm_no_asinh, subsystem: normalization, overrides: {normalization_use_asinh: false}}
   - {name: norm_raw, subsystem: normalization, overrides: {normalization_use_run_correction: false, normalization_use_train_global: false, normalization_use_asinh: false}}
-  # RCA z-score (rca_use_zscore): the node evidence is standardized against the run's own
-  # normal steps before PageRank; without it the raw forecast error is used (per node for
-  # RE2's node_mean, top-k per-feature errors for RCABench's feature_topk).
+  # RCA z-score (rca_use_zscore): the node evidence is standardized against the error
+  # mean/std of the calibration runs before PageRank; without it the raw forecast error is
+  # used per node.
   - {name: rca_no_zscore, subsystem: rca_zscore, overrides: {rca_use_zscore: false}}
+  # Score references from each run's own warm-up / pre-onset steps instead of the
+  # calibration runs (score_calibration: per_run, the previous main method).
+  - {name: score_per_run, subsystem: score_calibration, overrides: {score_calibration: per_run}}

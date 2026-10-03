@@ -64,16 +64,17 @@ normalization_use_run_correction: true
 normalization_use_train_global: true
 normalization_use_asinh: true
 
-# score_calibration: per_run takes the error references of detection and RCA from
-# each run's own warm-up / pre-onset steps; calib_set pools them over the normal
-# steps of the calibration runs (ad_calib_fraction of val). normalization
-# calib_zscore / calib_minmax fit the input scaling on the whole calibration runs.
-score_calibration: per_run
+# score_calibration: calib_set (main method) takes the error references of
+# detection and RCA (mean |error|, error mean/std) from the normal steps of the
+# calibration runs (ad_calib_fraction of val), the same for every run; per_run
+# takes them from each run's own warm-up / pre-onset steps (ablation).
+# warmup_steps: first evaluable steps of every run where no alarm is raised.
+score_calibration: calib_set
 warmup_steps: 20
 min_normal_eval_steps: 10
 z_std_floor: 0.001
 # Detection runs on each monitored service node. Node score = max over its
-# features of |forecast error| minus the feature's mean over the run's warm-up.
+# features of |forecast error| minus the feature's calibration-run mean.
 # The threshold is the (1 - ad_fa_target) quantile of the max-over-services
 # score on the normal steps of the calibration runs: a fixed random
 # ad_calib_fraction of the validation runs. A service broadcasts an alarm after
@@ -89,13 +90,13 @@ ad_use_quorum: true
 ad_latch_broadcasts: true
 rca_window: 45
 rca_pre_trigger_sec: 30
-# Mean of each node's top-k per-feature error z-scores; each feature is
-# standardized against the run's own steps before the RCA onset.
-rca_score: feature_topk
-rca_feature_topk: 5
-rca_feature_std_floor: 0.01
-# rca_use_zscore: true standardizes the RCA node evidence (per node against its warm-up
-# steps for node_mean; per feature against the pre-onset steps for feature_topk);
+# RCA node evidence: node_mean = z-score of the all-feature mean error
+# (same for every dataset).
+rca_score: node_mean
+rca_feature_topk: null
+rca_feature_std_floor: null
+# rca_use_zscore: true standardizes the RCA node evidence against the error mean/std
+# of the calibration runs (per node for node_mean, per feature for feature_topk);
 # false ranks with the raw forecast error (ablation).
 rca_use_zscore: true
 ad_window: 3

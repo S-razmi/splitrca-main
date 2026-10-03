@@ -122,11 +122,11 @@ ad_use_quorum: true
 ad_latch_broadcasts: true
 rca_window: 20
 rca_pre_trigger_sec: 60
-# Mean of each node's top-k per-feature error z-scores; each feature is
-# standardized against the run's own steps before the RCA onset.
-rca_score: feature_topk
-rca_feature_topk: 5
-rca_feature_std_floor: 0.01
+# RCA node evidence: node_mean = z-score of the all-feature mean error
+# (same for every dataset).
+rca_score: node_mean
+rca_feature_topk: null
+rca_feature_std_floor: null
 # rca_use_zscore: true standardizes the RCA node evidence (per node against its warm-up
 # steps for node_mean; per feature against the pre-onset steps for feature_topk);
 # false ranks with the raw forecast error (ablation).
