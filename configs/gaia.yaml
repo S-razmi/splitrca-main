@@ -97,21 +97,28 @@ normalization_use_run_correction: true
 normalization_use_train_global: true
 normalization_use_asinh: true
 
-# score_calibration: per_run takes the error references of detection and RCA from
-# each run's own warm-up / pre-onset steps; calib_set pools them over the normal
-# steps of the calibration runs (ad_calib_fraction of val). normalization
-# calib_zscore / calib_minmax fit the input scaling on the whole calibration runs.
-score_calibration: per_run
+# score_calibration: calib_set (main method) takes the error references of
+# detection and RCA (mean |error|, error mean/std) from the normal steps of the
+# calibration runs (ad_calib_fraction of val), the same for every run; per_run
+# takes them from each run's own warm-up / pre-onset steps (ablation).
+# warmup_steps: first evaluable steps of every run where no alarm is raised.
+score_calibration: calib_set
 warmup_steps: 8
 min_normal_eval_steps: 7
 z_std_floor: 0.001
 # Detection runs on each monitored service node. Node score = max over its
-# features of |forecast error| minus the feature's mean over the run's warm-up.
-# The threshold is the (1 - ad_fa_target) quantile of the max-over-services
-# score on the normal steps of the calibration runs: a fixed random
-# ad_calib_fraction of the validation runs. A service broadcasts an alarm after
-# its score exceeds the threshold for persist_k consecutive steps; RCA starts
-# after node_alarm_count distinct services have broadcast.
+# features of |forecast error| minus the feature's calibration-run mean.
+# ad_threshold: local (main method) — every node, on its own scores on the normal
+# steps of the calibration runs (a fixed random ad_calib_fraction of the
+# validation runs), sets its threshold to the ad_node_quantile of those scores and
+# its persistence k to the longest run of consecutive steps above it + 1, so no
+# calibration exceedance fires. No information is exchanged between nodes.
+# ad_threshold: global (ablation) — one threshold, the (1 - ad_fa_target)
+# quantile of the max-over-services score, and k = persist_k for every node.
+# A service broadcasts an alarm after k consecutive steps above its threshold;
+# RCA starts after node_alarm_count distinct services have broadcast.
+ad_threshold: local
+ad_node_quantile: 0.99
 ad_fa_target: 0.05
 ad_calib_fraction: 0.25
 persist_k: 2

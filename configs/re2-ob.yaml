@@ -107,11 +107,17 @@ min_normal_eval_steps: 300
 z_std_floor: 0.001
 # Detection runs on each monitored service node. Node score = max over its
 # features of |forecast error| minus the feature's calibration-run mean.
-# The threshold is the (1 - ad_fa_target) quantile of the max-over-services
-# score on the normal steps of the calibration runs: a fixed random
-# ad_calib_fraction of the validation runs. A service broadcasts an alarm after
-# its score exceeds the threshold for persist_k consecutive steps; RCA starts
-# after node_alarm_count distinct services have broadcast.
+# ad_threshold: local (main method) — every node, on its own scores on the normal
+# steps of the calibration runs (a fixed random ad_calib_fraction of the
+# validation runs), sets its threshold to the ad_node_quantile of those scores and
+# its persistence k to the longest run of consecutive steps above it + 1, so no
+# calibration exceedance fires. No information is exchanged between nodes.
+# ad_threshold: global (ablation) — one threshold, the (1 - ad_fa_target)
+# quantile of the max-over-services score, and k = persist_k for every node.
+# A service broadcasts an alarm after k consecutive steps above its threshold;
+# RCA starts after node_alarm_count distinct services have broadcast.
+ad_threshold: local
+ad_node_quantile: 0.99
 ad_fa_target: 0.05
 ad_calib_fraction: 0.25
 persist_k: 4

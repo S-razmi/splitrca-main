@@ -14,11 +14,11 @@ from model.scoring import (
     zscore_hist,
     raw_error_scores,
     detect,
+    fit_local_threshold,
     first_true,
     rank_nodes,
     feature_topk_zscore,
     mean_scaled_node_score,
-    step_alarms,
 )
 from preprocess.misc import calibration_indices
 from utils.utils import freq_to_seconds
@@ -840,26 +840,55 @@ class RCAClient:
               f"({int(node_count.max())} normal steps)")
 
     def _detection_threshold(self):
-        """(1 - ad_fa_target) quantile of the max-over-monitored-nodes score on the normal
-        steps of the calibration runs: a fixed random ad_calib_fraction of the val runs."""
-        fa_target = float(self.args.ad_fa_target)
-        if not 0.0 < fa_target < 1.0:
-            raise ValueError(f"ad_fa_target must be in (0, 1), got {fa_target}")
+        """Detection thresholds and persistence, fitted on the normal steps [warmup, onset) of the
+        calibration runs (a fixed random ad_calib_fraction of the val runs). Returns (thresh, k):
+          * ad_threshold=local (main method): per node [N], each node on its own scores only —
+            thresh = ad_node_quantile of its scores, k = longest run of consecutive steps above
+            it + 1 (no calibration exceedance fires). Nodes never monitored get NaN / 0.
+          * ad_threshold=global: one threshold, the (1 - ad_fa_target) quantile of the
+            max-over-monitored-nodes score, and k = persist_k for every node."""
+        mode = self.args.ad_threshold
+        if mode not in ("local", "global"):
+            raise ValueError(f"ad_threshold must be 'local' or 'global', got {mode!r}")
         warmup = int(self.args.warmup_steps)
         calib = set(self._calib_indices())
 
-        normal_stats = []
+        normal = []  # per calibration run: ([T_norm, N] score, [N] monitored)
         for rec in self.infer("val", sample_indices=calib):
             feature_err, feature_mask = self._registry_feature_error(
                 rec["seq"], rec["mu_h"], rec["node_info"], rec["present"], rec["per_step_nll"].shape[0]
             )
             score = self._ad_score(feature_err, feature_mask, warmup)
             _, monitored = self._monitored_nodes(rec["node_info"], rec["present"])
-            normal_stats.append(score[warmup:rec["onset_gt"]][:, monitored].max(dim=1).values)
-        threshold = float(torch.quantile(torch.cat(normal_stats), 1.0 - fa_target))
-        print(f"  Detection threshold {threshold:.4f} ({fa_target:.0%} FA on normal steps "
-              f"of {len(calib)}/{len(self.dataLoader['val'])} val runs)")
-        return threshold
+            normal.append((score[warmup:rec["onset_gt"]], monitored))
+
+        if mode == "global":
+            fa_target = float(self.args.ad_fa_target)
+            if not 0.0 < fa_target < 1.0:
+                raise ValueError(f"ad_fa_target must be in (0, 1), got {fa_target}")
+            stats = torch.cat([sc[:, mon].max(dim=1).values for sc, mon in normal])
+            threshold = float(torch.quantile(stats, 1.0 - fa_target))
+            print(f"  Detection threshold {threshold:.4f} ({fa_target:.0%} FA on normal steps "
+                  f"of {len(calib)}/{len(self.dataLoader['val'])} val runs)")
+            return threshold, int(self.args.persist_k)
+
+        quantile = float(self.args.ad_node_quantile)
+        if not 0.0 < quantile < 1.0:
+            raise ValueError(f"ad_node_quantile must be in (0, 1), got {quantile}")
+        N = len(self.node_registry)
+        thresh = torch.full((N,), float("nan"))
+        k = torch.zeros(N, dtype=torch.long)
+        for n in range(N):
+            runs = [sc[:, n] for sc, mon in normal if mon[n]]
+            if runs:
+                t, kn = fit_local_threshold(runs, quantile)
+                thresh[n], k[n] = t, kn
+        fitted = k > 0
+        print(f"  Local thresholds for {int(fitted.sum())} nodes ({quantile} quantile of each "
+              f"node's normal steps in {len(calib)}/{len(self.dataLoader['val'])} val runs); "
+              f"persistence k median {int(k[fitted].median())}, range "
+              f"[{int(k[fitted].min())}, {int(k[fitted].max())}]")
+        return thresh, k
 
     def evaluate(
         self,
@@ -874,15 +903,16 @@ class RCAClient:
         Detection score (model/scoring.py mean_scaled_node_score): per node, the max
         over its features of |error| minus the feature's mean over the run's first
         `warmup_steps` steps (score_calibration=per_run) or over the normal steps of
-        the calibration runs (calib_set). The threshold comes from _detection_threshold().
-          * Per-step prediction: after warm-up, each step is 1 iff at least
-            node_alarm_count monitored services score above the threshold at
-            that step, else 0. These give MCC/F1/precision/recall and the
-            FA rate.
-          * Alarm: fires after persist_k consecutive above-threshold steps and
-            latches. The first firing at or after injection is the detection
-            (detection rate, delay) and the onset of triggered RCA; a firing
-            before injection is reported as a false alarm but does not block it.
+        the calibration runs (calib_set). Thresholds and persistence k come from
+        _detection_threshold() (per node for ad_threshold=local).
+          * Node alarm: a monitored service alarms while its score has been above
+            its threshold for its k consecutive steps (never in the warm-up).
+          * Per-step prediction: 1 iff at least node_alarm_count services alarm at
+            that step (unlatched). These give MCC/F1/precision/recall and the FA rate.
+          * Detection: the first per-step alarm at or after injection (detection
+            rate, delay, onset of triggered RCA); an alarm before injection is
+            reported as a false alarm but does not block it. The stored `alarm`
+            is the same signal with latched node broadcasts.
           * RCA (oracle): mean node evidence over rca_window steps after the
             ground-truth injection step. The evidence is the raw-error z
             (rca_score=node_mean) or the top-k per-feature error z against
@@ -896,7 +926,6 @@ class RCAClient:
         window_size = self.args.window_size
         warmup = int(self.args.warmup_steps)
         min_normal = int(self.args.min_normal_eval_steps)
-        persist_k = int(self.args.persist_k)
         node_alarm_count = int(self.args.node_alarm_count)
         rca_window = int(self.args.rca_window)
         # RCA ranking: trace-weighted PageRank over the node evidence, or the
@@ -925,7 +954,7 @@ class RCAClient:
             )
         if self.args.score_calibration == "calib_set":
             self._fit_calib_reference()  # refit: the models change between rounds
-        ad_threshold = self._detection_threshold()
+        ad_threshold, ad_persist_k = self._detection_threshold()
 
         per_fault_stats = {}
         y_det_true = []  # per-timestep ground truth (1 = fault period)
@@ -995,38 +1024,27 @@ class RCAClient:
             )
 
             # --- Detection ---
-            service, monitored = self._monitored_nodes(node_info, present)
-            # Per-step prediction: every step after the warm-up is compared with
-            # the threshold as it arrives (1 above, 0 otherwise).
-            # These drive MCC/F1/precision/recall and the FA rate.
-            step_pred, stat = step_alarms(
-                ad_score,
-                warmup,
-                ad_threshold,
-                present,
-                monitored,
-                node_alarm_count,
-            )
-            # Alarm: fires after persist_k consecutive above-threshold steps and
-            # stays latched. `trigger` marks every step at which the persistence
-            # condition holds (unlatched); the first trigger at or after
-            # injection is the detection and the onset of triggered RCA, so a
-            # latched false alarm before injection is reported but does not
-            # block detection of the fault.
+            service, _ = self._monitored_nodes(node_info, present)
+            # `trigger` marks every step at which >= node_alarm_count services hold
+            # their persistence condition (unlatched). It is the per-step prediction
+            # (MCC/F1/precision/recall, FA rate); its first step at or after injection
+            # is the detection and the onset of triggered RCA, so a false alarm before
+            # injection is reported but does not block detection of the fault.
             detect_kwargs = dict(
                 service_only=self.args.ad_service_only,
                 use_persistence=self.args.ad_use_persistence,
                 use_quorum=self.args.ad_use_quorum,
             )
             alarm, _ = detect(
-                ad_score, warmup, ad_threshold, persist_k, present,
+                ad_score, warmup, ad_threshold, ad_persist_k, present,
                 service, node_alarm_count,
                 latch_broadcasts=self.args.ad_latch_broadcasts, **detect_kwargs,
             )
-            trigger, _ = detect(
-                ad_score, warmup, ad_threshold, persist_k, present,
+            trigger, stat = detect(
+                ad_score, warmup, ad_threshold, ad_persist_k, present,
                 service, node_alarm_count, latch_broadcasts=False, **detect_kwargs,
             )
+            step_pred = trigger
             first_alarm = first_true(trigger)
             post_alarm = first_true(trigger, onset_gt)
             detected = post_alarm is not None
@@ -1253,7 +1271,8 @@ class RCAClient:
             "rca_avg5": glob["rca_avg5"],
             "trig_acc": glob["trig_ac"],
             "trig_avg5": glob["trig_avg5"],
-            "ad_threshold": ad_threshold,
+            # local thresholds: the median over nodes (the log holds a single number).
+            "ad_threshold": float(torch.as_tensor(ad_threshold).nanmedian()),
             "per_node_val_loss": per_node_val_loss,
         }
 

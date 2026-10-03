@@ -37,3 +37,6 @@ experiments:
   # Score references from each run's own warm-up / pre-onset steps instead of the
   # calibration runs (score_calibration: per_run, the previous main method).
   - {name: score_per_run, subsystem: score_calibration, overrides: {score_calibration: per_run}}
+  # One global threshold (1 - ad_fa_target quantile of the max over services) with a fixed
+  # persist_k for every node instead of the per-node local thresholds and persistence.
+  - {name: ad_global_threshold, subsystem: anomaly_detection, overrides: {ad_threshold: global}}

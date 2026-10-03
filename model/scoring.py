@@ -115,8 +115,8 @@ def feature_topk_zscore(
 def detect(
     z_log: torch.Tensor,
     warmup: int,
-    thresh: float,
-    persist_k: int,
+    thresh,
+    persist_k,
     present: torch.Tensor,
     service: torch.Tensor,
     node_alarm_count: int,
@@ -127,42 +127,41 @@ def detect(
 ):
     """Detect independently at services, then aggregate their alarm broadcasts.
 
-    Each present service alarms after its own z-score has exceeded ``thresh``
-    for ``persist_k`` consecutive steps.  A service's broadcast is latched for
-    the remainder of the run.  The system alarm (and therefore triggered RCA)
-    starts once ``node_alarm_count`` distinct services have broadcast.
+    Each monitored service alarms after its score has exceeded its threshold for
+    its persist_k consecutive steps. ``thresh`` / ``persist_k`` are one value for
+    all nodes or one per node ([N] tensors, the local thresholds). A broadcast is
+    latched for the rest of the run if ``latch_broadcasts``. The system alarm (and
+    triggered RCA) starts once ``node_alarm_count`` distinct services have broadcast.
 
     Non-service and absent nodes never participate in anomaly detection.
     Returns (system_alarm [T] bool, max_service_z [T] float).
     """
     if z_log.dim() != 2:
         raise ValueError(f"z_log must be [T, N], got {tuple(z_log.shape)}")
-    if present.shape != (z_log.shape[1],) or service.shape != present.shape:
+    T, N = z_log.shape
+    if present.shape != (N,) or service.shape != present.shape:
         raise ValueError("present and service must both be [N]")
-    persist_k = int(persist_k)
     node_alarm_count = int(node_alarm_count)
-    if persist_k < 1:
-        raise ValueError(f"persist_k must be >= 1, got {persist_k}")
     if node_alarm_count < 1:
         raise ValueError(f"node_alarm_count must be >= 1, got {node_alarm_count}")
-
-    T = z_log.shape[0]
     if not 0 <= warmup <= T:
         raise ValueError(f"warmup must be in [0, T={T}], got {warmup}")
+    thresh = torch.as_tensor(thresh, dtype=z_log.dtype).expand(N)
+    persist_k = torch.as_tensor(persist_k, dtype=torch.long).expand(N)
     monitored = present.bool() & service.bool() if service_only else present.bool()
+    if torch.isnan(thresh[monitored]).any():
+        raise ValueError("a monitored node has no threshold (never monitored in calibration)")
+    if (persist_k[monitored] < 1).any():
+        raise ValueError(f"persist_k must be >= 1, got {persist_k[monitored].tolist()}")
     if monitored.any():
         stat = z_log[:, monitored].max(dim=1).values
     else:
         stat = torch.zeros(T, dtype=z_log.dtype, device=z_log.device)
 
-    hot = (z_log > thresh) & monitored.unsqueeze(0)
-    hot[:warmup] = False
-    hot_i = hot.long()
-    csum = torch.cumsum(hot_i, dim=0)
-    lagged = torch.zeros_like(csum)
-    if persist_k < T:
-        lagged[persist_k:] = csum[:-persist_k]
-    node_alarm = (csum - lagged) >= (persist_k if use_persistence else 1)
+    score = z_log.masked_fill(~monitored.unsqueeze(0), -math.inf)
+    score[:warmup] = -math.inf
+    k = persist_k if use_persistence else torch.ones_like(persist_k)
+    node_alarm = persistent_hot(score, thresh, k)
     node_broadcast = (
         torch.cummax(node_alarm.long(), dim=0).values.bool()
         if latch_broadcasts
