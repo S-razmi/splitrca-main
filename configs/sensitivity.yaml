@@ -2,6 +2,7 @@
 # Each dataset varies one parameter at a time around its own main config; the
 # `base` value of every grid must equal that config's value. `common` is
 # applied to every job.
+# Each job runs num_repeats (5) seeds from the dataset config, each over all CV folds.
 common:
   cross_validation: true
 
