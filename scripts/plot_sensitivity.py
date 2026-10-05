@@ -33,8 +33,8 @@ from scripts.sensitivity_experiments import load_experiments  # noqa: E402
 # table (tab:hyperparams). Metric columns come from the test row of
 # repeats_avg_training_log.csv. A panel with the triggered-RCA ranking uses
 # test_trig_avg5 (e.g. the pre-trigger lead, which only moves that ranking).
-# The table's fixed z-score threshold is now calibrated per run from the
-# false-alarm target (ad_fa_target), which is what the sweep varied.
+# Detection uses per-node thresholds (each node's ad_node_quantile of its calibration
+# scores) with a calibrated persistence k, so the sweep varies ad_node_quantile.
 TOP_PANELS = [
     ("window_size", "test_avg5", "Input window"),
     ("tpr_alpha", "test_avg5", r"PageRank $\alpha$"),
@@ -42,8 +42,8 @@ TOP_PANELS = [
 ]
 BOTTOM_PANELS = [
     ("warmup_steps", "test_ad_f1", "Warm-up steps"),
-    ("ad_fa_target", "test_ad_f1", "False-alarm target"),
-    ("persist_k", "test_ad_f1", r"Persistence $k$"),
+    ("ad_node_quantile", "test_ad_f1", r"Node tail share $1-q$"),
+    ("rca_window", "test_avg5", "RCA window"),
 ]
 Y_LABEL = {
     "test_avg5": "Avg@5",
@@ -102,6 +102,9 @@ def collect(root: Path, manifest: str) -> pd.DataFrame:
             }
         )
     df = pd.DataFrame(rows)
+    # Quantiles near 1 are plotted as their tail share 1 - q (0.98/0.99/0.995 -> 2x/1x/0.5x).
+    tail = df["param"] == "ad_node_quantile"
+    df.loc[tail, "value"] = 1.0 - df.loc[tail, "value"]
     base = df[df["scale_label"] == "base"].set_index(["dataset", "param"])["value"]
     if base.index.duplicated().any():
         raise ValueError("more than one base value per (dataset, param)")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """LaTeX ablation table from the finished runs of configs/ablation.yaml.
 
-Per cross-validation fold, every metric is macro-averaged over the datasets
-(equal weight per dataset); the table reports mean +- std (ddof=1) over the
-folds. Metrics per fold and dataset:
+Per run (seed x cross-validation fold), every metric is macro-averaged over the
+datasets (equal weight per dataset); the table reports mean +- std (ddof=1) over
+the runs. Metrics per fold and dataset:
   AD F1, delay     test_summary.csv (delay: steps x the dataset's input_freq)
   RCA Avg@5        test_summary.csv
   AC@5             evaluation_details.csv test rows, Samples-weighted
@@ -11,7 +11,7 @@ folds. Metrics per fold and dataset:
                    "delay" or "latency": the faults that propagate as slower
                    calls along the call graph, where trace topology matters)
 A second table (<out>_faults.tex) lists Avg@5 per latency fault type and
-dataset, pooled over the folds (each case is tested in exactly one fold),
+dataset, pooled over the runs (each case is tested once per seed),
 for the model with and without trace PageRank.
 A variant not run on a dataset because it is identical there to another
 variant (e.g. uniform edges = no latency on RCABench) takes that variant's
@@ -192,14 +192,14 @@ def to_latex(table: pd.DataFrame, n_datasets: int, n_folds: int) -> str:
         r"\setlength{\belowrulesep}{0pt}",
         r"\caption{Ablation study of the trace-PageRank RCA across RCA (Avg@5 and",
         r"AC@5), anomaly detection (F1), and wall-clock detection delay in seconds",
-        rf"($\downarrow$). Each value is the mean $\pm$ std over the {n_folds}",
-        rf"cross-validation folds of the macro average over the {n_datasets} datasets.",
+        rf"($\downarrow$). Each value is the mean $\pm$ std over the {n_folds} runs",
+        rf"(5 seeds $\times$ 3 cross-validation folds) of the macro average over the",
+        rf"{n_datasets} datasets.",
         r"The last column restricts Avg@5 to latency faults (injections named",
         r"\emph{delay} or \emph{latency}), which propagate as slower calls along",
-        r"the call graph. The variants change only the RCA ranking, so detection is",
-        r"identical across them. On Fang-TT, where edges are weighted by latency",
-        r"only, removing the latency weight leaves uniform edges, so both rows use",
-        r"the same runs there.}",
+        r"the call graph. The trace-PageRank variants change only the RCA ranking,",
+        r"so their detection is identical to the full model; w/o warm-up lets alarms",
+        r"fire from the first evaluable step of every run.}",
         r"\label{tab:ablation}",
         r"\Large",
         r"\resizebox{\linewidth}{!}{%",
@@ -284,7 +284,7 @@ def fault_latex(table: pd.DataFrame) -> str:
         r"\centering",
         r"\caption{RCA Avg@5 per latency fault type (fault injections named",
         r"\emph{delay} or \emph{latency}), without and with trace PageRank, pooled",
-        r"over the cross-validation folds (every case is tested once). The last row",
+        r"over the runs (5 seeds $\times$ 3 cross-validation folds; every case is tested once per seed). The last row",
         r"of each dataset pools all remaining (non-latency) fault types.}",
         r"\label{tab:ablation_latency}",
         r"\resizebox{\linewidth}{!}{%",
