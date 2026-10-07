@@ -176,7 +176,7 @@ def parse_args():
     config_parser.add_argument(
         "--config",
         type=str,
-        default="configs/rcabench.yaml",
+        default="configs/re2-tt.yaml",
         help="Path to a YAML file of default argument values.",
     )
     config_args, _ = config_parser.parse_known_args()
