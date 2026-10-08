@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pa_csv
+import pyarrow.parquet as pa_parquet
 
 TRACE_COLS = [
     "traceID",
@@ -329,13 +330,29 @@ def build_window_edge_summaries_from_parquet(
         raise ValueError("onset_offsets_sec contains duplicates")
     columns = ["t", "caller", "callee", "kind", "lat"]
     required = set(columns)
-    edges = pd.read_parquet(edge_parquet)
-    missing = required - set(edges.columns)
+    try:
+        parquet = pa_parquet.ParquetFile(edge_parquet)
+    except (OSError, pa.ArrowException) as exc:
+        raise ValueError(f"{edge_parquet}: cannot open trace edge parquet: {exc}") from exc
+    missing = required - set(parquet.schema_arrow.names)
     if missing:
         raise ValueError(
             f"{edge_parquet}: edge table is missing columns {sorted(missing)}"
         )
-    edges = edges[columns].copy()
+    try:
+        batches = [
+            pd.DataFrame(batch.to_pydict())
+            for batch in parquet.iter_batches(
+                batch_size=64 << 10,
+                columns=columns,
+                use_threads=False,
+            )
+        ]
+    except (OSError, pa.ArrowException) as exc:
+        raise ValueError(f"{edge_parquet}: cannot read trace edge parquet: {exc}") from exc
+    if not batches:
+        raise ValueError(f"{edge_parquet}: trace edge parquet contains no rows")
+    edges = pd.concat(batches, ignore_index=True)
     edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
     return _summarize_edge_windows(
         edges,
