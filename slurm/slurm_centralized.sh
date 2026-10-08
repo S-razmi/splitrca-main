@@ -4,7 +4,7 @@
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --mail-user=siavash.razmi@uibk.ac.at
 #SBATCH --account=DPS
-#SBATCH --array=0-1
+#SBATCH --array=0-2
 #SBATCH --output=slurm_logs/centralized.%A_%a.out
 #SBATCH --error=slurm_logs/centralized.%A_%a.err
 #SBATCH --time=0-72:00:00
@@ -13,7 +13,9 @@
 #SBATCH --mem=64G
 
 # Centralized splitrca baseline (baselines/centralized/run.py), one array task
-# per dataset config. Results go to <outbase>/centralized/<data_group>/...
+# per dataset config. Each task runs five seeds across all three CV folds
+# (15 executions per dataset). Results go to
+# <outbase>/centralized/<data_group>/...
 #
 # Submit from the repository root:
 #   sbatch slurm/slurm_centralized.sh
@@ -32,8 +34,13 @@ cd "$REPO_DIR"
 export PYTHONPATH="$REPO_DIR"
 mkdir -p slurm_logs
 
-CONFIGS=("configs/re2-ob.yaml" "configs/re2-tt.yaml")
+CONFIGS=(
+    "configs/re2-ob.yaml"
+    "configs/re2-tt.yaml"
+    "configs/rcabench.yaml"
+)
 CONFIG="${CONFIGS[$SLURM_ARRAY_TASK_ID]}"
+NUM_REPEATS=5
 
 export PATH=/usr/local/cuda-12.1/bin:$PATH
 # conda's activate hooks read unset variables (e.g. LD_LIBRARY_PATH), so
@@ -51,8 +58,14 @@ python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
 echo "=========================================="
 echo " Array task : $SLURM_ARRAY_TASK_ID"
 echo " Config     : $CONFIG"
+echo " Repeats    : $NUM_REPEATS"
+echo " CV folds   : all"
 echo "=========================================="
 
-python -m baselines.centralized.run --config "$CONFIG"
+python -m baselines.centralized.run \
+    --config "$CONFIG" \
+    --num_repeats "$NUM_REPEATS" \
+    --cross_validation true \
+    --test
 
 echo "=== Job completed at $(date) ==="

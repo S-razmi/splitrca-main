@@ -3,11 +3,9 @@
 
 Reads the finished OFAT runs of configs/sensitivity.yaml (latest complete run
 per experiment, the same selection as aggregate_sensitivity.py) and plots each
-parameter's test metric against its actual tested value, at the evenly spaced
-low/mid/base/high positions of configs/sensitivity.yaml (datasets that skip a
-position, e.g. no "mid", simply have no point there). Tick labels show the
-real value(s) tested at that position; when datasets differ there (e.g.
-window_size on RCABench vs. RE2), each dataset's value is shown.
+parameter's test metric against the tested value divided by that dataset's
+tuned (base) value.  Thus, 0.5x and 2x have the same x coordinate across
+datasets even when their actual parameter values differ.
 
 Top row: localization Avg@5. Bottom row: anomaly-detection F1.
 Panel titles follow the paper's hyperparameter table. Writes one PDF
@@ -66,8 +64,6 @@ DATASET_STYLE = {
     "RCABENCH": {"label": "Fang-TT", "color": "#1baf7a", "marker": "s"},
 }
 TUNED_COLOR = "#8c8c8c"
-# Evenly spaced x positions; a dataset that skips a position (e.g. no "mid") simply
-# has no point there.
 SCALE_ORDER = ["low", "mid", "base", "high"]
 
 
@@ -83,11 +79,32 @@ def latest_complete_run(variant_dir: Path) -> Path:
 
 
 def collect(root: Path, manifest: str) -> pd.DataFrame:
+    experiments = load_experiments(manifest)
+    tuned_values = {}
+    for exp in experiments:
+        if exp["scale_label"] != "base":
+            continue
+        key = (exp["dataset"], exp["param"])
+        if key in tuned_values:
+            raise ValueError(f"Multiple tuned values for {key!r} in {manifest}")
+        tuned_value = float(exp["overrides"][exp["param"]])
+        if not np.isfinite(tuned_value) or tuned_value == 0.0:
+            raise ValueError(
+                f"Tuned value for {key!r} must be finite and non-zero, got {tuned_value}"
+            )
+        tuned_values[key] = tuned_value
+
     rows = []
-    for exp in load_experiments(manifest):
+    for exp in experiments:
         dataset, param = exp["dataset"], exp["param"]
         if dataset not in DATASET_STYLE:
             raise KeyError(f"No plot style for dataset {dataset!r}")
+        key = (dataset, param)
+        if key not in tuned_values:
+            raise ValueError(f"Missing tuned value for {key!r} in {manifest}")
+        value = float(exp["overrides"][param])
+        if not np.isfinite(value):
+            raise ValueError(f"Tested value for {key!r} must be finite, got {value}")
         run = latest_complete_run(
             root / exp["subsystem"] / dataset / exp["experiment_name"]
         )
@@ -101,7 +118,9 @@ def collect(root: Path, manifest: str) -> pd.DataFrame:
                 "dataset": dataset,
                 "param": param,
                 "scale_label": exp["scale_label"],
-                "value": float(exp["overrides"][param]),
+                "value": value,
+                "tuned_value": tuned_values[key],
+                "fraction": value / tuned_values[key],
                 "test_avg5": float(test["test_avg5"]),
                 "test_trig_avg5": float(test["test_trig_avg5"]),
                 "test_ad_f1": float(test["test_ad_f1"]),
@@ -115,44 +134,37 @@ def collect(root: Path, manifest: str) -> pd.DataFrame:
     return df
 
 
-def fmt_value(v: float) -> str:
-    """Compact real-value label: integers with no decimal point, floats trimmed."""
-    if float(v).is_integer():
-        return str(int(round(v)))
-    return f"{v:g}"
-
-
-def tick_labels(sub: pd.DataFrame) -> list[str]:
-    """Real value(s) tested at each position, in position order. When datasets
-    tested different values at the same position, join them with '/'."""
-    labels = []
-    for pos in sorted(sub["position"].unique()):
-        values = sorted(sub.loc[sub["position"] == pos, "value"].unique())
-        labels.append("/".join(fmt_value(v) for v in values))
-    return labels
+def fmt_fraction(v: float) -> str:
+    """Format a normalized x value without distracting floating-point detail."""
+    return f"{v:.2f}".rstrip("0").rstrip(".") + "x"
 
 
 def draw(ax, df: pd.DataFrame, param: str, metric: str, symbol: str) -> None:
     sub = df[df["param"] == param]
     if sub.empty:
         raise ValueError(f"No runs for parameter {param!r}")
-    base_pos = SCALE_ORDER.index("base")
-    ax.axvline(base_pos, color=TUNED_COLOR, linestyle="--", linewidth=1.0, zorder=1)
+    ax.axvline(1.0, color=TUNED_COLOR, linestyle="--", linewidth=1.0, zorder=1)
     for dataset, style in DATASET_STYLE.items():
-        points = sub[sub["dataset"] == dataset].sort_values("position")
+        points = sub[sub["dataset"] == dataset].sort_values("fraction")
         if points.empty:
             raise ValueError(f"No {param!r} runs for dataset {dataset!r}")
         ax.plot(
-            points["position"], points[metric], color=style["color"],
+            points["fraction"], points[metric], color=style["color"],
             marker=style["marker"], linewidth=2.0, markersize=7,
             markerfacecolor="white", markeredgewidth=2.0, zorder=3,
         )
-    ticks = sorted(sub["position"].unique())
+    ticks = sorted(sub["fraction"].unique())
     ax.set_xticks(ticks)
-    ax.set_xticklabels(tick_labels(sub))
-    pad = 0.6
+    ax.set_xticklabels(
+        [fmt_fraction(tick) for tick in ticks], rotation=55, ha="right", fontsize=9
+    )
+    span = max(ticks) - min(ticks)
+    if span <= 0.0:
+        raise ValueError(f"Parameter {param!r} has no variation around its tuned value")
+    pad = 0.08 * span
     ax.set_xlim(min(ticks) - pad, max(ticks) + pad)
     ax.set_ylim(*Y_LIMITS[metric])
+    ax.set_xlabel("Tuned multiple")
     ax.set_ylabel(Y_LABEL[metric])
     ax.set_title(symbol)
     ax.grid(axis="y", color="#dddddd", linestyle=":", linewidth=0.8)

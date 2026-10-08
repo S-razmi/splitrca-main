@@ -11,8 +11,8 @@ the runs. Metrics per fold and dataset:
                    "delay" or "latency": the faults that propagate as slower
                    calls along the call graph, where trace topology matters)
 A second table (<out>_faults.tex) lists Avg@5 per latency fault type and
-dataset, pooled over the runs (each case is tested once per seed),
-for the model with and without trace PageRank.
+dataset for the model with and without trace PageRank. It pools the CV folds
+within each seed, then reports mean +- sample std over the five seeds.
 A variant not run on a dataset because it is identical there to another
 variant (e.g. uniform edges = no latency on RCABench) takes that variant's
 runs; the script checks that both resolve to the same overrides.
@@ -126,6 +126,11 @@ def collect(root: Path, manifest: str) -> pd.DataFrame:
             )
             folds = sorted(d for d in run.iterdir() if d.is_dir())
             for fold_idx, fold_dir in enumerate(folds):
+                seed_fold = re.search(r"_seed(?P<seed>\d+)_fold(?P<fold>\d+)$", fold_dir.name)
+                if seed_fold is None:
+                    raise ValueError(f"Cannot parse seed and fold from {fold_dir}")
+                seed = int(seed_fold.group("seed"))
+                cv_fold = int(seed_fold.group("fold"))
                 rows.append(
                     {"variant": name, "dataset": dataset, "fold": fold_idx,
                      **fold_metrics(fold_dir, step_sec[dataset])}
@@ -135,6 +140,7 @@ def collect(root: Path, manifest: str) -> pd.DataFrame:
                 for _, r in details.iterrows():
                     fault_rows.append(
                         {"variant": name, "dataset": dataset,
+                         "seed": seed, "cv_fold": cv_fold,
                          "fault": r["Fault Type"], "samples": float(r["Samples"]),
                          "avg5": float(r["Avg@5"])}
                     )
@@ -242,8 +248,9 @@ def pooled_avg5(rows: pd.DataFrame) -> float:
 
 def latency_fault_table(faults: pd.DataFrame) -> pd.DataFrame:
     """Per dataset: every latency fault type, then all remaining (non-latency)
-    fault types pooled; Avg@5 pooled over the folds for the model without and
-    with trace PageRank."""
+    fault types pooled. Pool Avg@5 over CV folds within each seed, then report
+    the mean and sample std over seeds for the model without and with trace
+    PageRank. Delta std is computed from paired, per-seed differences."""
     rows = []
     for dataset in DATASET_LABEL:
         ds = faults[faults["dataset"] == dataset]
@@ -259,32 +266,62 @@ def latency_fault_table(faults: pd.DataFrame) -> pd.DataFrame:
         for fault, g in groups:
             full = g[g["variant"] == "full_pipeline"]
             base = g[g["variant"] == "tpr_node_scores_only"]
-            if full["samples"].sum() != base["samples"].sum():
+
+            def by_seed(variant_rows: pd.DataFrame, variant: str) -> pd.DataFrame:
+                if variant_rows.empty:
+                    raise ValueError(f"{dataset}/{fault}: no rows for {variant}")
+                grouped = variant_rows.groupby("seed", sort=True)
+                pooled = grouped.apply(
+                    lambda seed_rows: pooled_avg5(seed_rows),
+                    include_groups=False,
+                ).rename("avg5")
+                cases = grouped["samples"].sum().rename("cases")
+                result = pd.concat([pooled, cases], axis=1)
+                if len(result) != 5:
+                    raise ValueError(
+                        f"{dataset}/{fault}/{variant}: expected 5 repeats, got {len(result)}"
+                    )
+                if result["cases"].nunique() != 1:
+                    raise ValueError(
+                        f"{dataset}/{fault}/{variant}: case count varies across repeats"
+                    )
+                return result
+
+            full_seed = by_seed(full, "full_pipeline")
+            base_seed = by_seed(base, "tpr_node_scores_only")
+            if not full_seed.index.equals(base_seed.index):
+                raise ValueError(f"{dataset}/{fault}: variants use different seeds")
+            if not full_seed["cases"].equals(base_seed["cases"]):
                 raise ValueError(f"{dataset}/{fault}: variants cover different cases")
+            delta = full_seed["avg5"] - base_seed["avg5"]
             rows.append(
                 {"dataset": dataset, "fault": fault,
-                 "cases": int(full["samples"].sum()),
-                 "base": pooled_avg5(base), "full": pooled_avg5(full)}
+                 "cases": int(full_seed["cases"].iloc[0]),
+                 "base": float(base_seed["avg5"].mean()),
+                 "base_std": float(base_seed["avg5"].std(ddof=1)),
+                 "full": float(full_seed["avg5"].mean()),
+                 "full_std": float(full_seed["avg5"].std(ddof=1)),
+                 "delta": float(delta.mean()),
+                 "delta_std": float(delta.std(ddof=1))}
             )
-    table = pd.DataFrame(rows)
-    table["delta"] = table["full"] - table["base"]
-    return table
+    return pd.DataFrame(rows)
 
 
 def fault_latex(table: pd.DataFrame) -> str:
-    def num(v):
-        return f"{v:.{DECIMALS}f}"
+    def mean_std(mean, std):
+        return rf"${mean:.{DECIMALS}f} \pm {std:.{DECIMALS}f}$"
 
-    def delta(v):
-        text = f"{v:+.{DECIMALS}f}"
-        return rf"\textbf{{{text}}}" if round(v, DECIMALS) > 0 else text
+    def delta(mean, std):
+        text = rf"{mean:+.{DECIMALS}f} \pm {std:.{DECIMALS}f}"
+        return rf"$\mathbf{{{text}}}$" if round(mean, DECIMALS) > 0 else rf"${text}$"
 
     lines = [
         r"\begin{table}",
         r"\centering",
         r"\caption{RCA Avg@5 per latency fault type (fault injections named",
-        r"\emph{delay} or \emph{latency}), without and with trace PageRank, pooled",
-        r"over the runs (5 seeds $\times$ 3 cross-validation folds; every case is tested once per seed). The last row",
+        r"\emph{delay} or \emph{latency}), without and with trace PageRank. Values",
+        r"are mean $\pm$ sample std over five repeats; within each repeat, results",
+        r"are pooled over the cross-validation folds so every case is tested once. The last row",
         r"of each dataset pools all remaining (non-latency) fault types.}",
         r"\label{tab:ablation_latency}",
         r"\resizebox{\linewidth}{!}{%",
@@ -303,8 +340,9 @@ def fault_latex(table: pd.DataFrame) -> str:
             else:
                 fault = r.fault
             lines.append(
-                f"{name} & {fault} & {r.cases} & {num(r.base)} & {num(r.full)}"
-                f" & {delta(r.delta)} \\\\"
+                f"{name} & {fault} & {r.cases} & {mean_std(r.base, r.base_std)}"
+                f" & {mean_std(r.full, r.full_std)}"
+                f" & {delta(r.delta, r.delta_std)} \\\\"
             )
     lines += [r"\bottomrule", r"\end{tabular}%", r"}", r"\end{table}"]
     return "\n".join(lines)
