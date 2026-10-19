@@ -4,7 +4,8 @@ Optuna (RandomSampler).
 
 These parameters are searched:
 
-    z_thresh             the z-score an alarm candidate has to exceed
+    ad_fa_target         target false-alarm rate on the calibration runs' normal
+                         steps; sets the detection threshold
     persist_k            consecutive above-threshold steps required for a service
                          to broadcast an alarm
     tpr_backward_weight  backward (callee -> caller) edge weight of the trace
@@ -13,7 +14,7 @@ These parameters are searched:
                          detection
 
 node_alarm_count is fixed at 1: any single service triggers the system alarm
-after its anomaly score stays above z_thresh for persist_k consecutive steps.
+after its anomaly score stays above the threshold for persist_k consecutive steps.
 
 Everything else — model family, hidden size, lr, window_size, split ratio,
 data group, ... — is FIXED and comes from the same YAML config main.py uses
@@ -80,13 +81,13 @@ warnings.filterwarnings("ignore")
 
 # Detection parameters owned by Optuna — a CLI/config value for these is
 # reported as ignored when the search starts.
-TUNED_DETECTION = {"z_thresh", "persist_k"}
+TUNED_DETECTION = {"ad_fa_target", "persist_k"}
 # RCA parameters, searched only when the objective measures RCA.
 TUNED_RCA = {"tpr_backward_weight"}
 FIXED_NODE_ALARM_COUNT = 1
 
 # Search bounds for the detection rule itself.
-Z_THRESH_MIN, Z_THRESH_MAX = 1.5, 10.0
+AD_FA_MIN, AD_FA_MAX = 0.005, 0.2  # searched on a log scale
 PERSIST_K_MIN, PERSIST_K_MAX = 1, 20
 # Backward-edge weight of the trace PageRank. 0 = no backward edges; accuracy
 # is flat for 0.05-0.5 and first-place accuracy drops above ~0.75.
@@ -120,7 +121,7 @@ def suggest_detection_hyperparams(trial: optuna.Trial, objective_name: str) -> d
     """Threshold and persistence, plus the trace-PageRank backward-edge weight
     when the objective measures RCA."""
     params = dict(
-        z_thresh=trial.suggest_float("z_thresh", Z_THRESH_MIN, Z_THRESH_MAX),
+        ad_fa_target=trial.suggest_float("ad_fa_target", AD_FA_MIN, AD_FA_MAX, log=True),
         persist_k=trial.suggest_int("persist_k", PERSIST_K_MIN, PERSIST_K_MAX),
     )
     if objective_name in RCA_OBJECTIVES:
@@ -269,7 +270,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         parents=[config_parser],
         description="Optuna tuning of the splitrca detection behaviour "
-        "(z_thresh and persist_k; node_alarm_count is fixed at 1).",
+        "(ad_fa_target and persist_k; node_alarm_count is fixed at 1).",
     )
 
     # ── Optuna ────────────────────────────────────────────────────────────
@@ -426,7 +427,7 @@ if __name__ == "__main__":
     if not data_dirs:
         raise ValueError(f"No datasets found matching {cli_args.data_group}")
     print(
-        f"Detection search space: z_thresh in [{Z_THRESH_MIN}, {Z_THRESH_MAX}], "
+        f"Detection search space: ad_fa_target in [{AD_FA_MIN}, {AD_FA_MAX}] (log), "
         f"persist_k in [{PERSIST_K_MIN}, {PERSIST_K_MAX}], "
         + (
             f"tpr_backward_weight in [{TPR_BACKWARD_MIN}, {TPR_BACKWARD_MAX}], "

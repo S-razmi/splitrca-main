@@ -10,21 +10,21 @@
 
 # ── Model ────────────────────────────────────────────────────────────────
 model: lstm
-device: gpu
+device: cpu
 enable_fl: false
 hidden: 64
 
 # ── Training ─────────────────────────────────────────────────────────────
 num_rounds:  1
-local_epoch: 10
+local_epoch: 5
 lr: 0.005
 batch_size: 1
 seed: 123
-num_repeats: 1
+num_repeats: 5
 # Cross-validation: split every dataset into 3 partitions and run 3 folds,
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
-cross_validation: false
+cross_validation: true
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3
@@ -50,7 +50,7 @@ data_group: [RE2-TT]
 window_size: 200
 horizon: 1
 split_ratio: 0.4
-use_logs: false
+use_logs: true
 use_metrics: true
 use_traces: true
 from_cache: true
@@ -87,13 +87,17 @@ normalization: per_dataset_zscore
 # of the feature's pooled raw std over normal training data, and the final
 # values are asinh-compressed instead of clamped.
 spread_floor_frac: 0.05
-normalization_use_run_correction: false
+normalization_use_run_correction: true
 normalization_use_train_global: true
 normalization_use_asinh: true
 
 # ── Anomaly detection / RCA ──────────────────────────────────────────────
-# Per-run self-calibration: the first `warmup_steps` evaluable steps of every
-# run are assumed fault-free and give each node its own error mean/std.
+# score_calibration: calib_set (main method) takes the error references of
+# detection and RCA (mean |error|, error mean/std) from the normal steps of the
+# calibration runs (ad_calib_fraction of val), the same for every run; per_run
+# takes them from each run's own warm-up / pre-onset steps (ablation).
+# warmup_steps: first evaluable steps of every run where no alarm is raised.
+score_calibration: calib_set
 warmup_steps: 182
 # Every run must keep at least this many pre-fault steps AFTER the input
 # window and the warm-up for detection to be evaluated on
@@ -101,15 +105,23 @@ warmup_steps: 182
 # evaluate() raises otherwise; the tuner derives its search ranges from it.
 min_normal_eval_steps: 300
 z_std_floor: 0.001
-# Detection runs independently on each service node. A service broadcasts an
-# alarm after its own log-error z-score exceeds z_thresh for persist_k
-# consecutive steps. RCA starts after node_alarm_count distinct services have
-# broadcast. Database and other non-service nodes do not perform detection.
-z_thresh: 3.59
+# Detection runs on each monitored service node. Node score = max over its
+# features of |forecast error| minus the feature's calibration-run mean.
+# ad_threshold: local (main method) — every node, on its own scores on the normal
+# steps of the calibration runs (a fixed random ad_calib_fraction of the
+# validation runs), sets its threshold to the ad_node_quantile of those scores and
+# its persistence k to the longest run of consecutive steps above it + 1, so no
+# calibration exceedance fires. No information is exchanged between nodes.
+# ad_threshold: global (ablation) — one threshold, the (1 - ad_fa_target)
+# quantile of the max-over-services score, and k = persist_k for every node.
+# A service broadcasts an alarm after k consecutive steps above its threshold;
+# RCA starts after node_alarm_count distinct services have broadcast.
+ad_threshold: local
+ad_node_quantile: 0.99
+ad_fa_target: 0.05
+ad_calib_fraction: 0.25
 persist_k: 4
 node_alarm_count: 1
-ad_use_log_error: true
-ad_use_std_scale: true
 ad_service_only: true
 ad_use_persistence: true
 ad_use_quorum: true
@@ -125,6 +137,10 @@ rca_pre_trigger_sec: 60
 rca_score: node_mean
 rca_feature_topk: null
 rca_feature_std_floor: null
+# rca_use_zscore: true standardizes the RCA node evidence against the error mean/std
+# of the calibration runs (per node for node_mean, per feature for feature_topk);
+# false ranks with the raw forecast error (ablation).
+rca_use_zscore: true
 ad_window: 10
 rca_lookback: 0
 
@@ -139,7 +155,7 @@ rca_lookback: 0
 use_trace_pagerank: true
 tpr_alpha: 0.6
 tpr_backward_weight: 0.3
-tpr_weighting: calls_latency
+tpr_weighting: latency
 
 # ── Ablation ─────────────────────────────────────────────────────────────
 ablation_config: null

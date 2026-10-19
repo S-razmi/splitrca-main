@@ -1,21 +1,26 @@
-# Component ablations for the active trace-PageRank, detector, and normalization paths.
-main_config: configs/default.yaml
-base:
+# Component ablations for the active trace-PageRank and detector paths.
+# Every experiment runs on every dataset below (unless it lists `datasets`), with
+# that dataset's own main config; `common` is applied to every job.
+# Each job: num_repeats repeats from the dataset config (5: seeds seed .. seed+4), each over all CV folds.
+datasets:
+  RE2-OB: configs/re2-ob.yaml
+  RE2-TT: configs/re2-tt.yaml
+  RCABENCH: configs/rcabench.yaml
+common:
+  cross_validation: true
   use_trace_pagerank: true
-  tpr_alpha: 0.6
-  tpr_backward_weight: 0.3
-  tpr_weighting: calls_latency
-  ad_use_log_error: true
-  ad_use_std_scale: true
   ad_service_only: true
   ad_use_persistence: true
   ad_use_quorum: true
   ad_latch_broadcasts: true
-  normalization_use_run_correction: false
+  normalization_use_run_correction: true
   normalization_use_train_global: true
   normalization_use_asinh: true
 experiments:
   - {name: full_pipeline, subsystem: baseline}
   - {name: tpr_node_scores_only, subsystem: trace_pagerank, overrides: {use_trace_pagerank: false}}
   - {name: tpr_no_backward_edges, subsystem: trace_pagerank, overrides: {tpr_backward_weight: 0.0}}
-  - {name: tpr_uniform_edges, subsystem: trace_pagerank, overrides: {tpr_weighting: uniform}}
+  # Drop the latency edge weight: every observed edge gets weight 1 (topology only).
+  - {name: tpr_no_latency, subsystem: trace_pagerank, overrides: {tpr_weighting: uniform}}
+  # No warm-up: alarms may fire from the first evaluable step of every run.
+  - {name: no_warmup, subsystem: anomaly_detection, overrides: {warmup_steps: 0}}

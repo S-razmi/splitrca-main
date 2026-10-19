@@ -31,15 +31,15 @@ from preprocess.misc import (
     cv_fold_split,
     collate_sequence,
     get_split_report,
+    calibration_indices,
 )
 from preprocess.data_normalization import (
     normalize_dataset_per_dataset_robust,
-    normalize_dataset_per_fault_zscore,
-    normalize_dataset_per_fault_minmax,
-    normalize_dataset_per_fault_roll_zscore,
+    normalize_dataset_per_run,
     normalize_dataset_per_fault_diff,
     normalize_dataset_per_dataset_zscore,
     normalize_dataset_first_n_zscore,
+    normalize_dataset_calib,
 )
 
 warnings.filterwarnings("ignore")
@@ -108,6 +108,8 @@ def prepare_datasets(
     normalization_use_train_global=True,
     normalization_use_asinh=True,
     cv_fold=None,
+    calib_fraction=None,
+    calib_seed=None,
 ):
     """
     Load, split, and normalise a single dataset directory.
@@ -117,6 +119,8 @@ def prepare_datasets(
     (0..2) — the dataset is partitioned into 3 parts (preprocess.misc.cv_partitions,
     seeded by `seed`) and this fold trains/validates/tests on one part each.
     This replaces the manifest split of MANIFEST_SPLIT_DATASETS as well.
+    calib_fraction / calib_seed: select the calibration val runs for the
+    calib_zscore / calib_minmax normalizations (same runs as the client's threshold).
     """
     dataset_dir = Path(dataset)
     if not dataset_dir.exists():
@@ -151,19 +155,9 @@ def prepare_datasets(
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
 
-    if normalization == "minmax":
-        train_ds, val_ds, test_ds = normalize_dataset_per_fault_minmax(
-            train_ds, val_ds, test_ds
-        )
-    elif normalization == "zscore":
-        train_ds, val_ds, test_ds = normalize_dataset_per_fault_zscore(
-            train_ds, val_ds, test_ds
-        )
-    elif normalization == "rolling":
-        train_ds, val_ds, test_ds = normalize_dataset_per_fault_roll_zscore(
-            train_ds,
-            val_ds,
-            test_ds,
+    if normalization in ("zscore", "minmax", "rolling"):
+        train_ds, val_ds, test_ds = normalize_dataset_per_run(
+            train_ds, val_ds, test_ds, method=normalization,
             window_size=normalization_window_size,
         )
     elif normalization == "diff":
@@ -193,12 +187,21 @@ def prepare_datasets(
             use_train_global=normalization_use_train_global,
             use_asinh=normalization_use_asinh,
         )
+    elif normalization in ("calib_zscore", "calib_minmax"):
+        if calib_fraction is None or calib_seed is None:
+            raise ValueError(f"normalization={normalization!r} needs calib_fraction and calib_seed")
+        calib = calibration_indices(len(val_ds), calib_fraction, calib_seed)
+        train_ds, val_ds, test_ds = normalize_dataset_calib(
+            train_ds, val_ds, test_ds, calib, method=normalization.removeprefix("calib_")
+        )
     elif normalization == "per_dataset_first_n_score":
         train_ds, val_ds, test_ds = normalize_dataset_first_n_zscore(
             train_ds,
             val_ds,
             test_ds,
         )
+    elif normalization == "none":
+        pass  # raw telemetry (used by the non-learned baselines/forecast)
     else:
         raise ValueError(f'Normalization method "{normalization}" not defined.')
     # collate_sequence processes exactly one sequence at a time (stateful rolling

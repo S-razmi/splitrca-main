@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.csv as pa_csv
+import pyarrow.parquet as pa_parquet
 
 TRACE_COLS = [
     "traceID",
@@ -107,15 +108,19 @@ def _load_spans(trace_csv: Path) -> pd.DataFrame:
         "statusCode": pa.float64(),
         "parentSpanID": pa.string(),
     }
-    reader = pa_csv.open_csv(
-        trace_csv,
-        read_options=pa_csv.ReadOptions(use_threads=False, block_size=16 << 20),
-        convert_options=pa_csv.ConvertOptions(
-            include_columns=TRACE_COLS,
-            column_types=column_types,
-        ),
-    )
-    batches = [pd.DataFrame(batch.to_pydict()) for batch in reader]
+    try:
+        reader = pa_csv.open_csv(
+            trace_csv,
+            read_options=pa_csv.ReadOptions(use_threads=False, block_size=16 << 20),
+            convert_options=pa_csv.ConvertOptions(
+                include_columns=TRACE_COLS,
+                column_types=column_types,
+            ),
+        )
+        batches = [pd.DataFrame(batch.to_pydict()) for batch in reader]
+    except pa.ArrowInvalid as exc:
+        # A malformed row usually means a truncated or partially copied file.
+        raise ValueError(f"{trace_csv}: {exc}") from exc
     if not batches:
         raise ValueError(f"{trace_csv}: trace CSV contains no data rows")
     df = pd.concat(batches, ignore_index=True)
@@ -240,6 +245,19 @@ def build_window_edge_summaries(
         raise ValueError("onset_offsets_sec must contain at least one onset")
     if len(onset_offsets_sec) != len(set(onset_offsets_sec)):
         raise ValueError("onset_offsets_sec contains duplicates")
+    return _summarize_edge_windows(
+        extract_call_edges(trace_csv, inject_time, known_nodes),
+        source_label=str(trace_csv),
+        onset_offsets_sec=onset_offsets_sec,
+        window_sec=window_sec,
+    )
+
+
+def extract_call_edges(
+    trace_csv: Path, inject_time: int, known_nodes: set[str]
+) -> pd.DataFrame:
+    """One row per call between known nodes: ``t`` (seconds relative to injection),
+    caller, callee, kind and caller-side ``lat`` — the trace_edges.parquet schema."""
     df = _load_spans(trace_csv)
 
     span_service = df.set_index("spanID")["serviceName"]
@@ -285,11 +303,8 @@ def build_window_edge_summaries(
         ignore_index=True,
     )
     edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
-    return _summarize_edge_windows(
-        edges,
-        source_label=str(trace_csv),
-        onset_offsets_sec=onset_offsets_sec,
-        window_sec=window_sec,
+    return edges[["t", "caller", "callee", "kind", "lat"]].sort_values(
+        ["t", "caller", "callee"], ignore_index=True
     )
 
 
@@ -315,13 +330,29 @@ def build_window_edge_summaries_from_parquet(
         raise ValueError("onset_offsets_sec contains duplicates")
     columns = ["t", "caller", "callee", "kind", "lat"]
     required = set(columns)
-    edges = pd.read_parquet(edge_parquet)
-    missing = required - set(edges.columns)
+    try:
+        parquet = pa_parquet.ParquetFile(edge_parquet)
+    except (OSError, pa.ArrowException) as exc:
+        raise ValueError(f"{edge_parquet}: cannot open trace edge parquet: {exc}") from exc
+    missing = required - set(parquet.schema_arrow.names)
     if missing:
         raise ValueError(
             f"{edge_parquet}: edge table is missing columns {sorted(missing)}"
         )
-    edges = edges[columns].copy()
+    try:
+        batches = [
+            pd.DataFrame(batch.to_pydict())
+            for batch in parquet.iter_batches(
+                batch_size=64 << 10,
+                columns=columns,
+                use_threads=False,
+            )
+        ]
+    except (OSError, pa.ArrowException) as exc:
+        raise ValueError(f"{edge_parquet}: cannot read trace edge parquet: {exc}") from exc
+    if not batches:
+        raise ValueError(f"{edge_parquet}: trace edge parquet contains no rows")
+    edges = pd.concat(batches, ignore_index=True)
     edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
     return _summarize_edge_windows(
         edges,
@@ -338,14 +369,17 @@ def _summarize_edge_windows(
     window_sec: int,
 ) -> dict[int, pd.DataFrame]:
     summaries = {}
+    empty_windows = []
     for onset_offset_sec in onset_offsets_sec:
         start = onset_offset_sec - window_sec
         stop = onset_offset_sec + window_sec
         window_edges = edges[(edges["t"] >= start) & (edges["t"] < stop)].copy()
         if window_edges.empty:
-            raise ValueError(
-                f"{source_label}: no known call edges in relative-time window [{start}, {stop})"
-            )
+            # No traffic in this window (e.g. tracing stopped during the fault):
+            # an empty edge table. Callers decide what an empty graph means.
+            empty_windows.append((start, stop))
+            summaries[onset_offset_sec] = pd.DataFrame(columns=WINDOW_EDGE_COLUMNS)
+            continue
         window_edges["period"] = np.where(
             window_edges["t"] < onset_offset_sec, "pre", "post"
         )
@@ -398,4 +432,10 @@ def _summarize_edge_windows(
                 }
             )
         summaries[onset_offset_sec] = pd.DataFrame(rows)[WINDOW_EDGE_COLUMNS]
+    if len(empty_windows) == len(onset_offsets_sec):
+        # Every requested window empty points to misaligned times or units.
+        raise ValueError(
+            f"{source_label}: no known call edges in any requested relative-time "
+            f"window {empty_windows}"
+        )
     return summaries

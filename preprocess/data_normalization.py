@@ -1,50 +1,6 @@
 import torch
 
 
-def normalize_dataset_per_fault_zscore(
-    train_ds,
-    val_ds,
-    test_ds,
-):
-    """
-    Per-experiment min-max normalization.
-
-    For each fault experiment (sequence), min and max are computed across ALL
-    timesteps of that sequence (globally, not per sliding window).  Every graph
-    in the sequence is then rescaled to [0, 1] using those values.
-
-    This keeps each experiment self-contained: no information leaks between
-    different fault runs, and no dependency on a look-back window size.
-    """
-    eps = 1e-8
-
-    def func(ds):
-        norm_ds = []
-        for item in ds:
-            if not item:
-                norm_ds.append(item)
-                continue
-
-            # [T, num_nodes, num_features] — all timesteps in this experiment
-            x = item.x
-
-            # per (node, feature) min/max across the time axis
-            x_mean = x.mean(dim=0)  # [num_nodes, num_features]
-            x_std = x.std(dim=0)  # [num_nodes, num_features]
-            denom = x_std + eps
-
-            normalized_item = []
-            item_normalized = item.clone()
-            item_normalized.x_orig = item.x.clone()
-            item_normalized.x = (item_normalized.x - x_mean) / denom
-            normalized_item.append(item_normalized)
-
-            norm_ds.append(normalized_item)
-        return norm_ds
-
-    return func(train_ds), func(val_ds), func(test_ds)
-
-
 def normalize_dataset_per_fault_diff(
     train_ds,
     val_ds,
@@ -101,94 +57,52 @@ def normalize_dataset_per_fault_diff(
     return func(train_ds), func(val_ds), func(test_ds)
 
 
-def normalize_dataset_per_fault_minmax(
-    train_ds,
-    val_ds,
-    test_ds,
-):
-    """
-    Per-experiment min-max normalization.
+def _safe_divide(num, den):
+    """num / den, and 0 where den == 0 (there num is 0 too: a constant feature)."""
+    return torch.where(den > 0, num / den, torch.zeros_like(num))
 
-    For each fault experiment (sequence), min and max are computed across ALL
-    timesteps of that sequence (globally, not per sliding window).  Every graph
-    in the sequence is then rescaled to [0, 1] using those values.
 
-    This keeps each experiment self-contained: no information leaks between
-    different fault runs, and no dependency on a look-back window size.
-    """
-    eps = 1e-8
+def normalize_dataset_per_run(train_ds, val_ds, test_ds, method, window_size=None):
+    """Normalize every run with statistics of that run only, per (node, feature).
+    "zscore": mean/std over the whole run; "minmax": min/max over the whole run
+    (both see the fault period); "rolling": causal z-score against the trailing
+    window_size steps up to and including t (fewer at the start of the run)."""
+
+    def rolling(x):
+        if window_size is None or window_size < 2:
+            raise ValueError(f"rolling needs window_size >= 2, got {window_size}")
+        if x.shape[0] < window_size:
+            raise ValueError(f"run of {x.shape[0]} steps is shorter than window_size={window_size}")
+        mean = torch.empty_like(x)
+        std = torch.empty_like(x)
+        for t in range(window_size - 1):  # expanding window at the start of the run
+            mean[t] = x[: t + 1].mean(dim=0)
+            std[t] = x[: t + 1].std(dim=0, unbiased=False)
+        windows = x.unfold(0, window_size, 1)  # [T - w + 1, N, F, w]
+        mean[window_size - 1 :] = windows.mean(dim=-1)
+        std[window_size - 1 :] = windows.std(dim=-1, unbiased=False)
+        return _safe_divide(x - mean, std)
+
+    def norm(x):
+        if method == "zscore":
+            return _safe_divide(x - x.mean(dim=0), x.std(dim=0))
+        if method == "minmax":
+            low = x.amin(dim=0)
+            return _safe_divide(x - low, x.amax(dim=0) - low)
+        if method == "rolling":
+            return rolling(x)
+        raise ValueError(f"method must be 'zscore', 'minmax' or 'rolling', got {method!r}")
 
     def func(ds):
         norm_ds = []
         for item in ds:
-            if not item:
-                norm_ds.append(item)
-                continue
-
-            # [T, num_nodes, num_features] — all timesteps in this experiment
-            x = item.x
-
-            # per (node, feature) min/max across the time axis
-            x_min = x.amin(dim=0)  # [num_nodes, num_features]
-            x_max = x.amax(dim=0)  # [num_nodes, num_features]
-            denom = (x_max - x_min).clamp_min(eps)
-
-            # normalized_item = []
-            item_normalized = item.clone()
-            item_normalized.x_orig = item.x.clone()
-            item_normalized.x = (item_normalized.x - x_min) / denom
-            # normalized_item.append(item_normalized)
-
-            norm_ds.append(item_normalized)
+            item = item.clone()
+            item.x_orig = item.x.clone()
+            item.x = norm(item.x)
+            norm_ds.append(item)
         return norm_ds
 
     return func(train_ds), func(val_ds), func(test_ds)
-
-
-import torch
-
-
-def normalize_dataset_per_fault_roll_zscore(train_ds, val_ds, test_ds, window_size):
-
-    def func(ds):
-        norm_ds = []
-
-        for item in ds:
-
-            # [T, N, F]
-            x = torch.stack([g.x for g in item], dim=0)
-
-            # [T - window_size, N, F]
-            # Mean/std for every sliding window
-            windows = x.unfold(0, window_size, 1)
-
-            # unfold gives [num_windows, N, F, window_size]
-            mean = windows.mean(dim=-1)
-            std = windows.std(dim=-1).clamp_min(1e-5)
-
-            # Target graphs: t = window_size ... T-1
-            target_x = x[window_size:]
-
-            # Normalize all target graphs simultaneously
-            normalized_x = (target_x - mean) / std
-            normalized_x = normalized_x.clamp(-10, 10)
-
-            normalized_item = []
-
-            for i, graph in enumerate(item[window_size:]):
-                graph = graph.clone()
-                graph.x_orig = graph.x.clone()
-                graph.x = normalized_x[i]
-                normalized_item.append(graph)
-
-            norm_ds.append(normalized_item)
-
-        return norm_ds
-
-    return func(train_ds), func(val_ds), func(test_ds)
-
-
-import torch
 
 
 def normalize_dataset_per_dataset_zscore(
@@ -384,6 +298,38 @@ def normalize_dataset_per_dataset_zscore(
         normalize(val_ds),
         normalize(test_ds),
     )
+
+
+def normalize_dataset_calib(train_ds, val_ds, test_ds, calib_indices, method):
+    """Normalize every run with one [N, F] center/scale from the whole runs
+    (normal and fault steps) of the calibration runs val_ds[calib_indices].
+    method "zscore": (x - mean) / std; "minmax": (x - min) / (max - min).
+    No per-run statistics. Features constant over the calibration runs are
+    only centered (scale 1); their count is printed."""
+    calib_x = torch.cat([val_ds[i].x for i in calib_indices], dim=0)
+    if method == "zscore":
+        center = calib_x.mean(dim=0)
+        scale = calib_x.std(dim=0)
+    elif method == "minmax":
+        center = calib_x.min(dim=0).values
+        scale = calib_x.max(dim=0).values - center
+    else:
+        raise ValueError(f"method must be 'zscore' or 'minmax', got {method!r}")
+    constant = scale == 0
+    print(f"  Calibration {method}: {len(calib_indices)} runs, "
+          f"{int(constant.sum())}/{constant.numel()} (node, feature) pairs constant -> scale 1")
+    scale = torch.where(constant, torch.ones_like(scale), scale)
+
+    def normalize(ds):
+        norm_ds = []
+        for item in ds:
+            item = item.clone()
+            item.x_orig = item.x.clone()
+            item.x = (item.x - center) / scale
+            norm_ds.append(item)
+        return norm_ds
+
+    return normalize(train_ds), normalize(val_ds), normalize(test_ds)
 
 
 def normalize_dataset_per_dataset_robust(

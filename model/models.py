@@ -205,22 +205,15 @@ class NodeTCNModel(nn.Module):
         z = self.readout_dropout(z)
         z = self.adapter(z)
         out = self.recon_head(z)  # [B, F * horizon]
-        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
+        return out.view(
+            out.shape[0], self.horizon, self.num_features
+        )  # [B, horizon, F]
 
 
 class NodeGRUModel(nn.Module):
     """
-    Per-node next-step value forecaster using a GRU.
-
-    Reads out the LAST timestep of the GRU's output (the state immediately
-    preceding the forecast target) rather than pooling over the whole
-    window — see NodeTCNModel's docstring for why pooling collapses to a
-    near-constant output on this task. Mirrors NodeLSTMModel's readout.
-
-    `dropout` is applied on the encoder output and on the readout
-    representation (in addition to nn.GRU's own inter-layer dropout, which
-    is a no-op when num_layers == 1) so the argument stays meaningful for
-    the common single-layer configuration.
+    Per-node next-step forecaster using only a GRU and a linear output head.
+    Same architecture as NodeLSTMModel with the recurrent cell swapped.
     """
 
     def __init__(
@@ -232,65 +225,122 @@ class NodeGRUModel(nn.Module):
         horizon: int = 1,
     ):
         super().__init__()
+
         self.num_features = num_features
         self.hidden_dim = hidden_dim
         self.horizon = horizon
-
-        self.encoder = nn.Linear(num_features, hidden_dim)
-        self.encoder_dropout = nn.Dropout(dropout)
-
-        # Batch first GRU: [B, T, H]
-        self.gru = nn.GRU(
-            hidden_dim,
-            hidden_dim,
-            num_layers=num_layers,
-            batch_first=True,
-            dropout=dropout if num_layers > 1 else 0.0,
-        )
-
         self.readout_dropout = nn.Dropout(dropout)
 
-        self.adapter = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LeakyReLU(0.1),
-            nn.Linear(hidden_dim, hidden_dim),
+        self.gru = nn.GRU(
+            input_size=num_features,
+            hidden_size=hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
+
+        self.recon_head = nn.Linear(
+            hidden_dim,
+            num_features * horizon,
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            x: [B, T, F] — B windows of T timesteps each, F features.
+            x: [B, T, F]
+
         Returns:
-            Tensor of shape [B, horizon, F] — predicted features for the
-            next `horizon` timesteps, one prediction trajectory per window.
+            [B, horizon, F]
         """
-        h = F.elu(self.encoder(x))  # [B, T, H]
-        h = self.encoder_dropout(h)
-        gru_out, _ = self.gru(h)  # [B, T, H]
-        z = gru_out[:, -1, :]  # [B, H]
+        gru_out, _ = self.gru(x)
+
+        # Hidden representation at the final timestep
+        z = gru_out[:, -1, :]  # [B, hidden_dim]
         z = self.readout_dropout(z)
-        z = self.adapter(z)
-        out = self.recon_head(z)  # [B, F * horizon]
-        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
+
+        # Direct linear prediction
+        out = self.recon_head(z)  # [B, horizon * F]
+
+        return out.view(
+            x.shape[0],
+            self.horizon,
+            self.num_features,
+        )
+
+
+# class NodeLSTMModel(nn.Module):
+#     """
+#     Per-node next-step value forecaster using a plain LSTM.
+#     Identical interface to NodeGRUModel.
+
+#     Reads out the LSTM's LAST timestep (the state immediately preceding the
+#     forecast target) rather than pooling over the whole window — pooling
+#     (e.g. attention-weighted averaging across time) predicts a summary of
+#     the window's own content, which collapses to a near-constant output for
+#     a next-step forecasting target since it never conditions on recency.
+#     This mirrors NodeProbLSTMModel's `output[:, -1, :]` readout.
+
+#     `dropout` is applied on the encoder output and on the readout
+#     representation (in addition to nn.LSTM's own inter-layer dropout, which
+#     is a no-op when num_layers == 1) so the argument stays meaningful for
+#     the common single-layer configuration.
+#     """
+
+#     def __init__(
+#         self,
+#         num_features: int,
+#         hidden_dim: int = 64,
+#         num_layers: int = 1,
+#         dropout: float = 0.1,
+#         horizon: int = 1,
+#     ):
+#         super().__init__()
+#         self.num_features = num_features
+#         self.hidden_dim = hidden_dim
+#         self.horizon = horizon
+
+#         self.encoder = nn.Linear(num_features, hidden_dim)
+#         self.encoder_dropout = nn.Dropout(dropout)
+
+#         self.lstm = nn.LSTM(
+#             hidden_dim,
+#             hidden_dim,
+#             num_layers=num_layers,
+#             batch_first=True,
+#             dropout=dropout if num_layers > 1 else 0.0,
+#         )
+
+#         self.readout_dropout = nn.Dropout(dropout)
+
+#         self.adapter = nn.Sequential(
+#             nn.Linear(hidden_dim, hidden_dim),
+#             nn.LeakyReLU(0.1),
+#             nn.Linear(hidden_dim, hidden_dim),
+#         )
+#         self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
+
+#     def forward(self, x: List[torch.Tensor]) -> torch.Tensor:
+#         """
+#         Args:
+#             node_seq:  tensors of shape [T, F].
+#         Returns:
+#             Tensor of shape [B, horizon, F] — predicted features for the
+#             next `horizon` timesteps.
+#         """
+#         h = F.elu(self.encoder(x))
+#         h = self.encoder_dropout(h)
+#         lstm_out, _ = self.lstm(h)
+#         z = lstm_out[:, -1, :]
+#         z = self.readout_dropout(z)
+#         z = self.adapter(z)
+#         out = self.recon_head(z)  # [B, F * horizon]
+#         return out.view(
+#             out.shape[0], self.horizon, self.num_features
+#         )  # [B, horizon, F]
 
 
 class NodeLSTMModel(nn.Module):
     """
-    Per-node next-step value forecaster using a plain LSTM.
-    Identical interface to NodeGRUModel.
-
-    Reads out the LSTM's LAST timestep (the state immediately preceding the
-    forecast target) rather than pooling over the whole window — pooling
-    (e.g. attention-weighted averaging across time) predicts a summary of
-    the window's own content, which collapses to a near-constant output for
-    a next-step forecasting target since it never conditions on recency.
-    This mirrors NodeProbLSTMModel's `output[:, -1, :]` readout.
-
-    `dropout` is applied on the encoder output and on the readout
-    representation (in addition to nn.LSTM's own inter-layer dropout, which
-    is a no-op when num_layers == 1) so the argument stays meaningful for
-    the common single-layer configuration.
+    Per-node next-step forecaster using only an LSTM and a linear output head.
     """
 
     def __init__(
@@ -298,50 +348,50 @@ class NodeLSTMModel(nn.Module):
         num_features: int,
         hidden_dim: int = 64,
         num_layers: int = 1,
-        dropout: float = 0.1,
+        dropout: int = 0.1,
         horizon: int = 1,
     ):
         super().__init__()
+
         self.num_features = num_features
         self.hidden_dim = hidden_dim
         self.horizon = horizon
-
-        self.encoder = nn.Linear(num_features, hidden_dim)
-        self.encoder_dropout = nn.Dropout(dropout)
-
-        self.lstm = nn.LSTM(
-            hidden_dim,
-            hidden_dim,
-            num_layers=num_layers,
-            batch_first=True,
-            dropout=dropout if num_layers > 1 else 0.0,
-        )
-
         self.readout_dropout = nn.Dropout(dropout)
 
-        self.adapter = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LeakyReLU(0.1),
-            nn.Linear(hidden_dim, hidden_dim),
+        self.lstm = nn.LSTM(
+            input_size=num_features,
+            hidden_size=hidden_dim,
+            num_layers=num_layers,
+            batch_first=True,
         )
-        self.recon_head = nn.Linear(hidden_dim, num_features * horizon)
 
-    def forward(self, x: List[torch.Tensor]) -> torch.Tensor:
+        self.recon_head = nn.Linear(
+            hidden_dim,
+            num_features * horizon,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            node_seq:  tensors of shape [T, F].
+            x: [B, T, F]
+
         Returns:
-            Tensor of shape [B, horizon, F] — predicted features for the
-            next `horizon` timesteps.
+            [B, horizon, F]
         """
-        h = F.elu(self.encoder(x))
-        h = self.encoder_dropout(h)
-        lstm_out, _ = self.lstm(h)
-        z = lstm_out[:, -1, :]
+        lstm_out, _ = self.lstm(x)
+
+        # Hidden representation at the final timestep
+        z = lstm_out[:, -1, :]  # [B, hidden_dim]
         z = self.readout_dropout(z)
-        z = self.adapter(z)
-        out = self.recon_head(z)  # [B, F * horizon]
-        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
+
+        # Direct linear prediction
+        out = self.recon_head(z)  # [B, horizon * F]
+
+        return out.view(
+            x.shape[0],
+            self.horizon,
+            self.num_features,
+        )
 
 
 class NodeProbLSTMModel(nn.Module):
@@ -494,7 +544,9 @@ class NodeTransformerModel(nn.Module):
         z = self.readout_dropout(z)
         z = self.adapter(z)
         out = self.recon_head(z)  # [B, F * horizon]
-        return out.view(out.shape[0], self.horizon, self.num_features)  # [B, horizon, F]
+        return out.view(
+            out.shape[0], self.horizon, self.num_features
+        )  # [B, horizon, F]
 
 
 class NodeDummyModel(nn.Module):
@@ -512,9 +564,11 @@ class NodeDummyModel(nn.Module):
         along a new second-to-last axis (naive baseline: predicts no change
         over the forecast window)."""
         last = node_seq[-1].detach()  # [..., F]
-        return last.unsqueeze(-2).expand(
-            *([-1] * (last.dim() - 1)), self.horizon, -1
-        ).clone()  # [..., horizon, F]
+        return (
+            last.unsqueeze(-2)
+            .expand(*([-1] * (last.dim() - 1)), self.horizon, -1)
+            .clone()
+        )  # [..., horizon, F]
 
 
 class Globalsplitrca(nn.Module):
@@ -863,7 +917,9 @@ class DummyModel(nn.Module):
         """
         last = snapshot_sequence[-1].x  # [Nodes, F]
 
-        return last.unsqueeze(1).expand(-1, self.horizon, -1).clone()  # [Nodes, horizon, F]
+        return (
+            last.unsqueeze(1).expand(-1, self.horizon, -1).clone()
+        )  # [Nodes, horizon, F]
 
     def get_fingerprint(self, snapshot_sequence):
         """

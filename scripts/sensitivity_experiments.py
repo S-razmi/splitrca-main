@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit one current-API, one-factor-at-a-time sensitivity experiment."""
+"""Emit one current-API, one-factor-at-a-time sensitivity experiment (dataset x parameter x value)."""
 import argparse
 import json
 from pathlib import Path
@@ -9,39 +9,50 @@ import yaml
 def load_experiments(path: str) -> list[dict]:
     with open(path) as f:
         spec = yaml.safe_load(f)
-    missing = {"main_config", "dataset", "base", "parameters"} - set(spec)
+    missing = {"common", "datasets"} - set(spec)
     if missing:
         raise ValueError(f"{path}: missing required keys: {sorted(missing)}")
-    with open(spec["main_config"]) as f:
-        api_keys = set(yaml.safe_load(f))
-    unknown_base = set(spec["base"]) - api_keys
-    if unknown_base:
-        raise ValueError(f"{path}: unknown base keys: {sorted(unknown_base)}")
     experiments = []
-    for param, definition in spec["parameters"].items():
-        if param not in api_keys:
-            raise ValueError(f"{path}: unknown sensitivity parameter: {param}")
-        missing_definition = {"subsystem", "label", "values"} - set(definition)
-        if missing_definition:
-            raise ValueError(
-                f"{path}: {param} missing keys: {sorted(missing_definition)}"
-            )
-        fixed = definition.get("fixed", {})
-        unknown_fixed = set(fixed) - api_keys
-        if unknown_fixed:
-            raise ValueError(
-                f"{path}: {param} has unknown fixed keys: {sorted(unknown_fixed)}"
-            )
-        for label, value in definition["values"].items():
-            overrides = dict(spec["base"])
-            overrides.update(fixed)
-            overrides[param] = value
-            experiments.append({
-                "experiment_name": f"sens_{definition['subsystem']}_{param}_{label}",
-                "dataset": spec["dataset"], "subsystem": definition["subsystem"],
-                "param": param, "param_label": definition["label"],
-                "scale_label": label, "overrides": overrides,
-            })
+    for dataset, ds_spec in spec["datasets"].items():
+        missing_ds = {"main_config", "parameters"} - set(ds_spec)
+        if missing_ds:
+            raise ValueError(f"{path}: {dataset} missing keys: {sorted(missing_ds)}")
+        with open(ds_spec["main_config"]) as f:
+            main_cfg = yaml.safe_load(f)
+        unknown_common = set(spec["common"]) - set(main_cfg)
+        if unknown_common:
+            raise ValueError(f"{path}: unknown common keys: {sorted(unknown_common)}")
+        for param, definition in ds_spec["parameters"].items():
+            if param not in main_cfg:
+                raise ValueError(f"{path}: {dataset}: unknown sensitivity parameter: {param}")
+            missing_definition = {"subsystem", "label", "values"} - set(definition)
+            if missing_definition:
+                raise ValueError(
+                    f"{path}: {dataset}/{param} missing keys: {sorted(missing_definition)}"
+                )
+            # The OFAT centre must be the dataset's main-config value.
+            if definition["values"]["base"] != main_cfg[param]:
+                raise ValueError(
+                    f"{path}: {dataset}/{param} base={definition['values']['base']} "
+                    f"but {ds_spec['main_config']} has {main_cfg[param]}"
+                )
+            fixed = definition.get("fixed", {})
+            unknown_fixed = set(fixed) - set(main_cfg)
+            if unknown_fixed:
+                raise ValueError(
+                    f"{path}: {dataset}/{param} has unknown fixed keys: {sorted(unknown_fixed)}"
+                )
+            for label, value in definition["values"].items():
+                overrides = dict(spec["common"])
+                overrides.update(fixed)
+                overrides[param] = value
+                experiments.append({
+                    "experiment_name": f"sens_{definition['subsystem']}_{param}_{label}",
+                    "main_config": ds_spec["main_config"],
+                    "dataset": dataset, "subsystem": definition["subsystem"],
+                    "param": param, "param_label": definition["label"],
+                    "scale_label": label, "overrides": overrides,
+                })
     return experiments
 
 
@@ -58,7 +69,7 @@ def main() -> None:
         print(len(experiments)); return
     if args.list:
         for i, cfg in enumerate(experiments):
-            print(f"{i:3d}  {cfg['subsystem']:12s}  {cfg['param']:24s}  {cfg['scale_label']:4s}  {cfg['experiment_name']}")
+            print(f"{i:3d}  {cfg['dataset']:9s}  {cfg['subsystem']:14s}  {cfg['param']:24s}  {cfg['scale_label']:4s}  {cfg['experiment_name']}")
         return
     if args.index is None:
         raise ValueError("--index is required unless --print_count or --list is used")

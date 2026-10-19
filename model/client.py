@@ -1,5 +1,4 @@
 import math
-import re
 import torch
 import numpy as np
 import torch.nn.functional as F
@@ -13,12 +12,15 @@ from prettytable import PrettyTable
 from model.ablation import AblationConfig
 from model.scoring import (
     zscore_hist,
+    raw_error_scores,
     detect,
+    fit_local_threshold,
     first_true,
     rank_nodes,
     feature_topk_zscore,
-    step_alarms,
+    mean_scaled_node_score,
 )
+from preprocess.misc import calibration_indices
 from utils.utils import freq_to_seconds
 
 # =============================================================================
@@ -266,6 +268,11 @@ class RCAClient:
         # Empty dict means all features are used for every node (backward-compat fallback).
         self.node_feature_indices = node_feature_indices or {}
         self.recon_method = get_recon_method(args.model, args.horizon)
+        # None trains every node model; a set of names restricts train() to those
+        # nodes (service-local adaptation, scripts/service_adaptation.py).
+        self.train_nodes = None
+        # Calibration-run error reference (score_calibration=calib_set), set in evaluate().
+        self._calib_ref = None
 
         # Baseline-shift augmentation (see fit_level_offset_distribution). The
         # offset distribution is fitted lazily on the first train() call.
@@ -392,6 +399,8 @@ class RCAClient:
                 for node_name in self.node_models:
                     if node_name not in node_info:
                         continue  # node not present in this sample → skip
+                    if self.train_nodes is not None and node_name not in self.train_nodes:
+                        continue  # frozen node (service-local adaptation)
                     node_model = self.node_models[node_name]
                     node_opt = self.node_optimizers[node_name]
                     node_idx = node_info[node_name][0]
@@ -477,7 +486,7 @@ class RCAClient:
     # ------------------------------------------------------------------
     # Inference (model only) — no detection, no RCA
     # ------------------------------------------------------------------
-    def infer(self, loader_name="val"):
+    def infer(self, loader_name="val", sample_indices=None):
         """Run every node model over every sample of `loader_name` and yield
         one record per sample with the forecasts and per-step errors.
 
@@ -492,6 +501,7 @@ class RCAClient:
             into the evaluable axis), node_info, present [N] bool,
             per_step_nll [T, N] (cpu), mu_h [T, N, F], mu_full [T, N, H, F]
             (every horizon step; mu_h is its h=0 slice), extra_h {name: [T, N, F]}
+        sample_indices: if given, only these samples are run (the others are skipped).
         """
         for m in self.node_models.values():
             m.eval()
@@ -503,6 +513,8 @@ class RCAClient:
         with torch.no_grad():
             for sample_idx, sample in enumerate(loader):
                 if not sample:
+                    continue
+                if sample_indices is not None and sample_idx not in sample_indices:
                     continue
                 sample = sample[0]
                 seq = sample.x.to(device)
@@ -617,14 +629,10 @@ class RCAClient:
     # Full evaluation: inference + detection + RCA + reporting
     # ------------------------------------------------------------------
     def _trace_edge_summaries(self, sample, t_fault, onsets):
-        """Read one raw trace and summarize all requested RCA onsets."""
+        """Summarize the run's cached trace edges for all requested RCA onsets."""
         from pathlib import Path
 
-        from preprocess.trace_edges import (
-            build_window_edge_summaries,
-            build_window_edge_summaries_from_parquet,
-            read_inject_time,
-        )
+        from preprocess.trace_edges import build_window_edge_summaries_from_parquet
 
         if not onsets:
             raise ValueError("onsets must contain at least one RCA onset")
@@ -638,33 +646,26 @@ class RCAClient:
             int((int(onset) + step_offset - int(t_fault)) * step_sec) for onset in onsets
         ]
         window_sec = int(self.args.rca_window) * step_sec
-        if self.name in {"AIOPS-2020", "GAIA", "RCABENCH"}:
-            by_offset = build_window_edge_summaries_from_parquet(
-                edge_parquet=Path(sample.artifact_dir) / "trace_edges.parquet",
-                onset_offsets_sec=onset_offsets,
-                window_sec=window_sec,
-                known_nodes=set(self.node_registry),
+        # Every dataset reads the precomputed per-run edge cache; raw traces are
+        # never parsed during evaluation (RE2: preprocess/build_re2_trace_edges.py).
+        edge_parquet = Path(sample.artifact_dir) / "trace_edges.parquet"
+        if not edge_parquet.is_file():
+            raise FileNotFoundError(
+                f"{edge_parquet} missing; build the trace edge cache first "
+                "(RE2: python preprocess/build_re2_trace_edges.py --datasets <names>)"
             )
-        elif re.fullmatch(r"RE\d+-(TT|OB|SS)", self.name):
-            case = f"{sample.root_cause}_{sample.fault_type}"
-            case_dir = Path(self.args.datapath) / self.name / case / str(sample.run)
-            by_offset = build_window_edge_summaries(
-                trace_csv=case_dir / "traces.csv",
-                inject_time=read_inject_time(case_dir),
-                onset_offsets_sec=onset_offsets,
-                window_sec=window_sec,
-                known_nodes=set(self.node_registry),
-            )
-        else:
-            raise ValueError(
-                f"No trace-edge source is registered for dataset {self.name!r}"
-            )
+        by_offset = build_window_edge_summaries_from_parquet(
+            edge_parquet=edge_parquet,
+            onset_offsets_sec=onset_offsets,
+            window_sec=window_sec,
+            known_nodes=set(self.node_registry),
+        )
         return {
             int(onset): by_offset[offset]
             for onset, offset in zip(onsets, onset_offsets)
         }
 
-    def _rank_nodes_trace_pagerank(self, z_rca, onset, present, edges):
+    def _rank_nodes_trace_pagerank(self, z_rca, onset, present, edges, label):
         """Rank with personalized PageRank on the trace call graph of the RCA
         window (model/trace_pagerank.py), with backward callee->caller edges.
 
@@ -691,6 +692,14 @@ class RCAClient:
             onset_index=int(onset),
             cfg=cfg,
         )
+        if out["walk_edges"] == 0:
+            # No call edge has traffic in both the pre- and post-onset windows
+            # (e.g. tracing stopped during the fault): the walk has no edges and
+            # the ranking is the node-evidence ranking.
+            print(
+                f"  [trace PageRank] {label}: no usable trace edges in the RCA "
+                f"window at step {int(onset)}; ranked by node evidence only"
+            )
         idx_of = {n: i for i, n in enumerate(self.node_registry)}
         order = torch.tensor([idx_of[n] for n in out["ranked_nodes"]], dtype=torch.long)
         probs = torch.tensor(out["probabilities"], dtype=torch.float32)
@@ -725,14 +734,161 @@ class RCAClient:
         """[T, N] node evidence consumed by every ranker for an RCA onset."""
         if self.args.rca_score == "node_mean":
             return z_raw
+        if self.args.score_calibration == "calib_set":
+            ref = self._calib_reference()
+            ref_mu, ref_sd = ref["sq_mu"], ref["sq_sd"]
+        else:
+            if not 1 < int(onset) <= feature_err.shape[0]:
+                raise ValueError(f"onset must be in (1, T={feature_err.shape[0]}], got {onset}")
+            ref = feature_err[: int(onset)]
+            ref_mu, ref_sd = ref.mean(dim=0), ref.std(dim=0)
         return feature_topk_zscore(
             feature_err,
-            ref_end=int(onset),
+            ref_mu=ref_mu,
+            ref_sd=ref_sd,
             feature_mask=feature_mask,
             present=present,
             topk=int(self.args.rca_feature_topk),
             std_floor=float(self.args.rca_feature_std_floor),
+            standardize=self.args.rca_use_zscore,
         )
+
+    def _node_error_z(self, per_step_nll, warmup, present):
+        """[T, N] z-score of the per-node error (rca_score=node_mean evidence)."""
+        std_floor = float(self.args.z_std_floor)
+        if self.args.score_calibration == "per_run":
+            return zscore_hist(per_step_nll, warmup, present, log=False, std_floor=std_floor)
+        ref = self._calib_reference()
+        z = (per_step_nll - ref["nll_mu"]) / ref["nll_sd"].clamp_min(std_floor)
+        z[:, ~present] = 0.0
+        return z
+
+    def _monitored_nodes(self, node_info, present):
+        """(service [N], monitored [N]) bool masks: detection runs on the monitored nodes."""
+        service = torch.tensor(
+            [bool(node_info[name][1]) if name in node_info else False for name in self.node_registry],
+            dtype=torch.bool,
+        )
+        monitored = service & present if self.args.ad_service_only else present.clone()
+        return service, monitored
+
+    def _ad_score(self, feature_err, feature_mask, warmup):
+        """[T, N] detection score from the per-feature squared error (mean_scaled_node_score),
+        centered on the run's warm-up mean (per_run) or the calibration-run mean (calib_set)."""
+        abs_err = feature_err.sqrt()
+        if self.args.score_calibration == "calib_set":
+            ref_mean = self._calib_reference()["abs_mu"]
+        else:
+            if not 0 < warmup < abs_err.shape[0]:
+                raise ValueError(f"warmup must be in (0, T={abs_err.shape[0]}), got {warmup}")
+            ref_mean = abs_err[:warmup].mean(dim=0)
+        return mean_scaled_node_score(abs_err, feature_mask, ref_mean)
+
+    def _calib_indices(self):
+        """Indices of the calibration runs in the val loader."""
+        return calibration_indices(
+            len(self.dataLoader["val"]), float(self.args.ad_calib_fraction), self.args.seed
+        )
+
+    def _calib_reference(self):
+        """Reference error statistics set by _fit_calib_reference() (score_calibration=calib_set)."""
+        if self._calib_ref is None:
+            raise RuntimeError("score_calibration=calib_set: _fit_calib_reference() has not run")
+        return self._calib_ref
+
+    def _fit_calib_reference(self):
+        """Pool the forecast errors of the pre-fault steps [0, onset) of the calibration
+        runs: per (node, feature) mean |err|, mean/std of the squared error, and per
+        node mean/std of the node error. Replaces the per-run warm-up/pre-onset references."""
+        N = len(self.node_registry)
+        sq_parts, mask_parts, nll_parts, present_parts = [], [], [], []
+        for rec in self.infer("val", sample_indices=set(self._calib_indices())):
+            T_norm = rec["onset_gt"]
+            feature_err, feature_mask = self._registry_feature_error(
+                rec["seq"], rec["mu_h"], rec["node_info"], rec["present"], rec["per_step_nll"].shape[0]
+            )
+            sq_parts.append(feature_err[:T_norm])
+            mask_parts.append(feature_mask.unsqueeze(0).expand(T_norm, -1, -1))
+            nll_parts.append(rec["per_step_nll"][:T_norm])
+            present_parts.append(rec["present"].unsqueeze(0).expand(T_norm, -1))
+        sq = torch.cat(sq_parts)
+        mask = torch.cat(mask_parts).float()
+        nll = torch.cat(nll_parts)
+        pres = torch.cat(present_parts).float()
+
+        node_count = pres.sum(dim=0)
+        has_features = torch.tensor(
+            [bool(self.node_feature_indices[n]) for n in self.node_registry]
+        )
+        missing = [self.node_registry[i] for i in range(N) if has_features[i] and node_count[i] == 0]
+        if missing:
+            raise ValueError(f"Nodes never present in the calibration runs: {missing}")
+
+        def masked_mean_std(x, m):
+            count = m.sum(dim=0).clamp_min(1)
+            mu = (x * m).sum(dim=0) / count
+            var = (((x - mu) ** 2) * m).sum(dim=0) / (count - 1).clamp_min(1)
+            return mu, var.sqrt()
+
+        abs_mu, _ = masked_mean_std(sq.sqrt(), mask)
+        sq_mu, sq_sd = masked_mean_std(sq, mask)
+        nll_mu, nll_sd = masked_mean_std(nll, pres)
+        self._calib_ref = {
+            "abs_mu": abs_mu, "sq_mu": sq_mu, "sq_sd": sq_sd, "nll_mu": nll_mu, "nll_sd": nll_sd,
+        }
+        print(f"  Score reference fitted on {len(sq_parts)} calibration runs "
+              f"({int(node_count.max())} normal steps)")
+
+    def _detection_threshold(self):
+        """Detection thresholds and persistence, fitted on the normal steps [warmup, onset) of the
+        calibration runs (a fixed random ad_calib_fraction of the val runs). Returns (thresh, k):
+          * ad_threshold=local (main method): per node [N], each node on its own scores only —
+            thresh = ad_node_quantile of its scores, k = longest run of consecutive steps above
+            it + 1 (no calibration exceedance fires). Nodes never monitored get NaN / 0.
+          * ad_threshold=global: one threshold, the (1 - ad_fa_target) quantile of the
+            max-over-monitored-nodes score, and k = persist_k for every node."""
+        mode = self.args.ad_threshold
+        if mode not in ("local", "global"):
+            raise ValueError(f"ad_threshold must be 'local' or 'global', got {mode!r}")
+        warmup = int(self.args.warmup_steps)
+        calib = set(self._calib_indices())
+
+        normal = []  # per calibration run: ([T_norm, N] score, [N] monitored)
+        for rec in self.infer("val", sample_indices=calib):
+            feature_err, feature_mask = self._registry_feature_error(
+                rec["seq"], rec["mu_h"], rec["node_info"], rec["present"], rec["per_step_nll"].shape[0]
+            )
+            score = self._ad_score(feature_err, feature_mask, warmup)
+            _, monitored = self._monitored_nodes(rec["node_info"], rec["present"])
+            normal.append((score[warmup:rec["onset_gt"]], monitored))
+
+        if mode == "global":
+            fa_target = float(self.args.ad_fa_target)
+            if not 0.0 < fa_target < 1.0:
+                raise ValueError(f"ad_fa_target must be in (0, 1), got {fa_target}")
+            stats = torch.cat([sc[:, mon].max(dim=1).values for sc, mon in normal])
+            threshold = float(torch.quantile(stats, 1.0 - fa_target))
+            print(f"  Detection threshold {threshold:.4f} ({fa_target:.0%} FA on normal steps "
+                  f"of {len(calib)}/{len(self.dataLoader['val'])} val runs)")
+            return threshold, int(self.args.persist_k)
+
+        quantile = float(self.args.ad_node_quantile)
+        if not 0.0 < quantile < 1.0:
+            raise ValueError(f"ad_node_quantile must be in (0, 1), got {quantile}")
+        N = len(self.node_registry)
+        thresh = torch.full((N,), float("nan"))
+        k = torch.zeros(N, dtype=torch.long)
+        for n in range(N):
+            runs = [sc[:, n] for sc, mon in normal if mon[n]]
+            if runs:
+                t, kn = fit_local_threshold(runs, quantile)
+                thresh[n], k[n] = t, kn
+        fitted = k > 0
+        print(f"  Local thresholds for {int(fitted.sum())} nodes ({quantile} quantile of each "
+              f"node's normal steps in {len(calib)}/{len(self.dataLoader['val'])} val runs); "
+              f"persistence k median {int(k[fitted].median())}, range "
+              f"[{int(k[fitted].min())}, {int(k[fitted].max())}]")
+        return thresh, k
 
     def evaluate(
         self,
@@ -744,16 +900,19 @@ class RCAClient:
         """
         Per-sample evaluation on top of infer().
 
-        The per-step forecast error [T, N] is standardised per node against
-        the run's own first `warmup_steps` steps (model/scoring.py).
-          * Per-step prediction: after warm-up, each step is 1 iff at least
-            node_alarm_count monitored services have log-error z > z_thresh
-            at that step, else 0. These give MCC/F1/precision/recall and the
-            FA rate.
-          * Alarm: fires after persist_k consecutive above-threshold steps and
-            latches. The first firing at or after injection is the detection
-            (detection rate, delay) and the onset of triggered RCA; a firing
-            before injection is reported as a false alarm but does not block it.
+        Detection score (model/scoring.py mean_scaled_node_score): per node, the max
+        over its features of |error| minus the feature's mean over the run's first
+        `warmup_steps` steps (score_calibration=per_run) or over the normal steps of
+        the calibration runs (calib_set). Thresholds and persistence k come from
+        _detection_threshold() (per node for ad_threshold=local).
+          * Node alarm: a monitored service alarms while its score has been above
+            its threshold for its k consecutive steps (never in the warm-up).
+          * Per-step prediction: 1 iff at least node_alarm_count services alarm at
+            that step (unlatched). These give MCC/F1/precision/recall and the FA rate.
+          * Detection: the first per-step alarm at or after injection (detection
+            rate, delay, onset of triggered RCA); an alarm before injection is
+            reported as a false alarm but does not block it. The stored `alarm`
+            is the same signal with latched node broadcasts.
           * RCA (oracle): mean node evidence over rca_window steps after the
             ground-truth injection step. The evidence is the raw-error z
             (rca_score=node_mean) or the top-k per-feature error z against
@@ -767,10 +926,7 @@ class RCAClient:
         window_size = self.args.window_size
         warmup = int(self.args.warmup_steps)
         min_normal = int(self.args.min_normal_eval_steps)
-        z_thresh = float(self.args.z_thresh)
-        persist_k = int(self.args.persist_k)
         node_alarm_count = int(self.args.node_alarm_count)
-        std_floor = float(self.args.z_std_floor)
         rca_window = int(self.args.rca_window)
         # RCA ranking: trace-weighted PageRank over the node evidence, or the
         # node evidence alone (rank_nodes) when disabled.
@@ -791,6 +947,14 @@ class RCAClient:
         pre_trigger_steps = int(
             math.ceil(float(self.args.rca_pre_trigger_sec) / freq_s)
         )
+
+        if self.args.score_calibration not in ("per_run", "calib_set"):
+            raise ValueError(
+                f"score_calibration must be 'per_run' or 'calib_set', got {self.args.score_calibration!r}"
+            )
+        if self.args.score_calibration == "calib_set":
+            self._fit_calib_reference()  # refit: the models change between rounds
+        ad_threshold, ad_persist_k = self._detection_threshold()
 
         per_fault_stats = {}
         y_det_true = []  # per-timestep ground truth (1 = fault period)
@@ -846,69 +1010,41 @@ class RCAClient:
                 if present[reg_idx]:
                     node_nll_norm[_nn].append(per_step_nll[:onset_gt, reg_idx])
 
-            # --- Per-run self-calibrated scores ---
-            z_log = zscore_hist(
-                per_step_nll,
-                warmup,
-                present,
-                log=self.args.ad_use_log_error,
-                std_floor=std_floor,
-                standardize_scale=self.args.ad_use_std_scale,
+            # --- Scores: detection (mean-scaled feature error) and RCA (raw-error z) ---
+            feature_err, feature_mask = self._registry_feature_error(
+                seq, mu_h, node_info, present, usable_len
             )
-            z_raw = zscore_hist(
-                per_step_nll, warmup, present, log=False, std_floor=std_floor
-            )
-            feature_err = None
-            feature_mask = None
-            if rca_score == "feature_topk":
-                feature_err, feature_mask = self._registry_feature_error(
-                    seq, mu_h, node_info, present, usable_len
-                )
+            ad_score = self._ad_score(feature_err, feature_mask, warmup)
+            if self.args.rca_use_zscore:
+                z_raw = self._node_error_z(per_step_nll, warmup, present)
+            else:
+                z_raw = raw_error_scores(per_step_nll, present)
             z_rca = self._rca_node_scores(
                 z_raw, feature_err, feature_mask, present, onset_gt
             )
 
             # --- Detection ---
-            service = torch.tensor(
-                [
-                    bool(node_info[name][1]) if name in node_info else False
-                    for name in self.node_registry
-                ],
-                dtype=torch.bool,
-                device=z_log.device,
-            )
-            # Per-step prediction: after warm-up calibration every step is
-            # compared with z_thresh as it arrives (1 above, 0 otherwise).
-            # These drive MCC/F1/precision/recall and the FA rate.
-            monitored = service if self.args.ad_service_only else present.to(z_log.device)
-            step_pred, stat = step_alarms(
-                z_log,
-                warmup,
-                z_thresh,
-                present.to(z_log.device),
-                monitored,
-                node_alarm_count,
-            )
-            # Alarm: fires after persist_k consecutive above-threshold steps and
-            # stays latched. `trigger` marks every step at which the persistence
-            # condition holds (unlatched); the first trigger at or after
-            # injection is the detection and the onset of triggered RCA, so a
-            # latched false alarm before injection is reported but does not
-            # block detection of the fault.
+            service, _ = self._monitored_nodes(node_info, present)
+            # `trigger` marks every step at which >= node_alarm_count services hold
+            # their persistence condition (unlatched). It is the per-step prediction
+            # (MCC/F1/precision/recall, FA rate); its first step at or after injection
+            # is the detection and the onset of triggered RCA, so a false alarm before
+            # injection is reported but does not block detection of the fault.
             detect_kwargs = dict(
                 service_only=self.args.ad_service_only,
                 use_persistence=self.args.ad_use_persistence,
                 use_quorum=self.args.ad_use_quorum,
             )
             alarm, _ = detect(
-                z_log, warmup, z_thresh, persist_k, present.to(z_log.device),
+                ad_score, warmup, ad_threshold, ad_persist_k, present,
                 service, node_alarm_count,
                 latch_broadcasts=self.args.ad_latch_broadcasts, **detect_kwargs,
             )
-            trigger, _ = detect(
-                z_log, warmup, z_thresh, persist_k, present.to(z_log.device),
+            trigger, stat = detect(
+                ad_score, warmup, ad_threshold, ad_persist_k, present,
                 service, node_alarm_count, latch_broadcasts=False, **detect_kwargs,
             )
+            step_pred = trigger
             first_alarm = first_true(trigger)
             post_alarm = first_true(trigger, onset_gt)
             detected = post_alarm is not None
@@ -932,7 +1068,8 @@ class RCAClient:
             root_cause = sample.root_cause
             if use_tpr:
                 order, probs, scores = self._rank_nodes_trace_pagerank(
-                    z_rca, onset_gt, present, trace_edges_by_onset[onset_gt]
+                    z_rca, onset_gt, present, trace_edges_by_onset[onset_gt],
+                    label=f"{sample.root_cause}_{fault_type}/{sample.run} oracle",
                 )
             else:
                 order, probs, scores = rank_nodes(z_rca, onset_gt, rca_window, present)
@@ -954,6 +1091,7 @@ class RCAClient:
                         trig_onset,
                         present,
                         trace_edges_by_onset[trig_onset],
+                        label=f"{sample.root_cause}_{fault_type}/{sample.run} triggered",
                     )
                 else:
                     t_order, _, _ = rank_nodes(z_trig, trig_onset, rca_window, present)
@@ -1028,7 +1166,7 @@ class RCAClient:
                     "mu_h": mu_h.detach().cpu().numpy(),
                     "mu_full": mu_full.detach().cpu().numpy(),
                     "per_step_nll": per_step_nll.numpy(),
-                    "z_log_hist": z_log.numpy(),
+                    "ad_score_hist": ad_score.numpy(),
                     "z_raw_hist": z_raw.numpy(),
                     "z_rca_hist": z_rca.numpy(),
                     "alarm": alarm.numpy(),
@@ -1133,6 +1271,8 @@ class RCAClient:
             "rca_avg5": glob["rca_avg5"],
             "trig_acc": glob["trig_ac"],
             "trig_avg5": glob["trig_avg5"],
+            # local thresholds: the median over nodes (the log holds a single number).
+            "ad_threshold": float(torch.as_tensor(ad_threshold).nanmedian()),
             "per_node_val_loss": per_node_val_loss,
         }
 
@@ -1271,7 +1411,7 @@ def save_node_loss_map(
     horizon=1,
 ):
     """Write the per-sample reporting data (mu_h, std_h, per_step_nll,
-    z_log_hist, z_raw_hist, alarm, RCA ranking, ...) to a single HDF5 file, grouped
+    ad_score_hist, z_raw_hist, alarm, RCA ranking, ...) to a single HDF5 file, grouped
     /{fault_type}/{sample_idx}/. Arrays are stored as datasets; everything
     else (run id, ground truth, ranking order, ...) as JSON-encoded attrs.
 
@@ -1286,7 +1426,7 @@ def save_node_loss_map(
 
     Two index spaces coexist in this file and are NOT interchangeable:
       - registry index (0..len(node_registry)-1): axis 1 of mu_h/std_h/
-        per_step_nll/z_log_hist/z_raw_hist. Position of a node
+        per_step_nll/ad_score_hist/z_raw_hist. Position of a node
         in the sorted,
         SERVICE-nodes-only `node_registry` (this is the "node_names" attr
         already written per sample, and is also written once at the file
@@ -1322,7 +1462,7 @@ def save_node_loss_map(
         "mu_full",
         "input_data",
         "per_step_nll",
-        "z_log_hist",
+        "ad_score_hist",
         "z_raw_hist",
         "z_rca_hist",
         "alarm",

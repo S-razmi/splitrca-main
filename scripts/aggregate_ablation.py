@@ -158,6 +158,11 @@ def load_eval_details(run_dir: Path) -> pd.DataFrame | None:
             for c in FAULT_METRICS + ["Samples", "Train #", "Train Loss"]
             if c in combined.columns
         ]
+        # RCAClient writes "-" where a metric is undefined (e.g. Train Loss of a
+        # fault type with no training runs in this fold); that is NaN. Any
+        # other non-numeric value is an error.
+        for c in numeric_cols:
+            combined[c] = pd.to_numeric(combined[c].replace("-", float("nan")))
         mean_df = combined.groupby(group_keys)[numeric_cols].mean().reset_index()
         std_df = combined.groupby(group_keys)[numeric_cols].std(ddof=1).reset_index()
         std_df = std_df.rename(columns={c: f"{c}_std" for c in numeric_cols})
@@ -658,7 +663,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=str,
-        default="outputs/ablation_study_mean_p95",
+        default="outputs/ablation_study_tpr",
         help="Root directory of the mean-P95 ablation study.",
     )
     parser.add_argument(

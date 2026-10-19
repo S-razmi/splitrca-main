@@ -9,12 +9,12 @@
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
-    echo "Usage: $0 sensitivity|ablation REPOSITORY_DIRECTORY" >&2
+    echo "Usage: $0 sensitivity|ablation|perturbation REPOSITORY_DIRECTORY" >&2
     exit 2
 fi
 EXPERIMENT="$1"
 REPO_DIR="$2"
-if [[ "$EXPERIMENT" != "sensitivity" && "$EXPERIMENT" != "ablation" ]]; then
+if [[ "$EXPERIMENT" != "sensitivity" && "$EXPERIMENT" != "ablation" && "$EXPERIMENT" != "perturbation" ]]; then
     echo "Unknown experiment type: $EXPERIMENT" >&2
     exit 2
 fi
@@ -32,11 +32,14 @@ export PYTHONPATH="$REPO_DIR"
 echo "=== Aggregating $EXPERIMENT results on $(hostname) at $(date) ==="
 if [[ "$EXPERIMENT" == "sensitivity" ]]; then
     python scripts/aggregate_sensitivity.py \
-        --root outputs/sensitivity_study_mean_p95 \
-        --out outputs/sensitivity_study_mean_p95/reports
+        --root outputs/sensitivity_study_tpr \
+        --out outputs/sensitivity_study_tpr/reports
+elif [[ "$EXPERIMENT" == "perturbation" ]]; then
+    python scripts/summarize_onset_perturbation.py \
+        --root outputs/onset_perturbation
 else
     python scripts/aggregate_ablation.py \
-        --root outputs/ablation_study_mean_p95 \
-        --out outputs/ablation_study_mean_p95/reports
+        --root outputs/ablation_study_tpr \
+        --out outputs/ablation_study_tpr/reports
 fi
 echo "=== Aggregation completed at $(date) ==="

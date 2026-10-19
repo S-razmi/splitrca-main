@@ -1,0 +1,34 @@
+# Input normalization / score calibration ablation. Launch with
+#   bash slurm/launch_ablation.sh ifigi|vsc configs/ablation_calibration.yaml
+datasets:
+  RE2-OB: configs/re2-ob.yaml
+  RE2-TT: configs/re2-tt.yaml
+  RCABENCH: configs/rcabench.yaml
+common:
+  cross_validation: true
+  use_trace_pagerank: true
+  ad_service_only: true
+  ad_use_persistence: true
+  ad_use_quorum: true
+  ad_latch_broadcasts: true
+  normalization_use_run_correction: true
+  normalization_use_train_global: true
+  normalization_use_asinh: true
+experiments:
+  # ── Input normalization, score references per run (score_calibration: per_run) ──
+  # Current: per-run early-window median/IQR, then training-pool z-score, then asinh.
+  - {name: norm_current, subsystem: normalization_methods, overrides: {normalization: per_dataset_zscore, score_calibration: per_run}}
+  # Training-pool z-score only (no per-run correction, no asinh).
+  - {name: norm_train_zscore, subsystem: normalization_methods, overrides: {normalization: per_dataset_zscore, normalization_use_run_correction: false, normalization_use_asinh: false, score_calibration: per_run}}
+  # Per-run z-score / min-max over the whole run (sees the fault period).
+  - {name: norm_run_zscore, subsystem: normalization_methods, overrides: {normalization: zscore, score_calibration: per_run}}
+  - {name: norm_run_minmax, subsystem: normalization_methods, overrides: {normalization: minmax, score_calibration: per_run}}
+  # Causal rolling z-score over the trailing normalization_window_size steps.
+  - {name: norm_rolling_zscore, subsystem: normalization_methods, overrides: {normalization: rolling, score_calibration: per_run}}
+  # z-score / min-max fitted on the whole calibration runs (ad_calib_fraction of val).
+  - {name: norm_calib_zscore, subsystem: normalization_methods, overrides: {normalization: calib_zscore, score_calibration: per_run}}
+  - {name: norm_calib_minmax, subsystem: normalization_methods, overrides: {normalization: calib_minmax, score_calibration: per_run}}
+  # ── Score references from the calibration runs (score_calibration: calib_set) ──
+  - {name: calib_set_current, subsystem: score_calibration, overrides: {normalization: per_dataset_zscore, score_calibration: calib_set}}
+  - {name: calib_set_calib_zscore, subsystem: score_calibration, overrides: {normalization: calib_zscore, score_calibration: calib_set}}
+  - {name: calib_set_calib_minmax, subsystem: score_calibration, overrides: {normalization: calib_minmax, score_calibration: calib_set}}

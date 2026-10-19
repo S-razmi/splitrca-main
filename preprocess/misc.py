@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
 from copy import deepcopy
@@ -632,3 +633,15 @@ def get_split_report(train_ds, val_ds, test_ds, original_ds) -> str:
 
     lines.append("\n" + "=" * 70 + "\n")
     return "\n".join(lines)
+
+
+def calibration_indices(n_val, fraction, seed):
+    """Fixed random `fraction` of the n_val validation runs used for calibration
+    (input normalization, score references and the detection threshold)."""
+    if not 0.0 < fraction <= 1.0:
+        raise ValueError(f"calibration fraction must be in (0, 1], got {fraction}")
+    n_calib = round(fraction * n_val)
+    if n_calib < 1:
+        raise ValueError(f"calibration fraction {fraction} selects no run out of {n_val} val runs")
+    rng = np.random.default_rng(int(seed))
+    return sorted(rng.choice(n_val, size=n_calib, replace=False).tolist())

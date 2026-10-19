@@ -34,6 +34,7 @@ _SCORE_KEYS = (
     "fa_rate",
     "rca_avg5",
     "trig_avg5",
+    "ad_threshold",
 )
 
 
