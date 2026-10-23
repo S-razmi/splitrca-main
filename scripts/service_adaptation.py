@@ -52,25 +52,7 @@ def load_data(args):
     )
     if len(dirs) != 1:
         raise ValueError(f"Expected one dataset for {args.data_group}, found {dirs}")
-    data = prepare_datasets(
-        dataset=dirs[0],
-        batch_size=args.batch_size,
-        seed=args.split_seed,
-        train_ratio=args.split_ratio,
-        use_logs=args.use_logs,
-        use_traces=args.use_traces,
-        use_metrics=args.use_metrics,
-        from_cache=args.from_cache,
-        input_freq=args.input_freq,
-        exclude_features=args.exclude_features,
-        normalization_window_size=args.normalization_window_size,
-        normalization=args.normalization,
-        baseline_window=args.baseline_window,
-        spread_floor_frac=args.spread_floor_frac,
-        normalization_use_run_correction=args.normalization_use_run_correction,
-        normalization_use_train_global=args.normalization_use_train_global,
-        normalization_use_asinh=args.normalization_use_asinh,
-    )
+    data = prepare_datasets(dirs[0], args, seed=args.split_seed, cv_fold=None, exclude_features=args.exclude_features)
     (name,) = data.keys()
     return name, data[name]
 

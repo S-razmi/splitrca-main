@@ -200,22 +200,7 @@ def objective(trial: optuna.Trial, base_args: argparse.Namespace) -> float:
     scores: list[float] = []
 
     for dataset_dir in dirs:
-        splited_data = prepare_datasets(
-            dataset=dataset_dir,
-            batch_size=args.batch_size,
-            seed=args.seed,
-            train_ratio=args.split_ratio,
-            use_logs=args.use_logs,
-            use_traces=args.use_traces,
-            use_metrics=args.use_metrics,
-            from_cache=args.from_cache,
-            input_freq=args.input_freq,
-            exclude_features=args.exclude_features,
-            normalization_window_size=args.normalization_window_size,
-            normalization=args.normalization,
-            baseline_window=args.baseline_window,
-            spread_floor_frac=args.spread_floor_frac,
-        )
+        splited_data = prepare_datasets(dataset_dir, args, seed=args.seed, cv_fold=None, exclude_features=args.exclude_features)
         if not splited_data:
             print(f"[Trial {trial.number}] no data for {dataset_dir.name}, skipping")
             continue

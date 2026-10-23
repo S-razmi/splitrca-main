@@ -1,9 +1,10 @@
 """One-hop edge alarms from call history, and what they add to the node-loss alarm.
 
 Every caller->callee link of a run is tracked from raw spans on the score-step grid: caller-side
-latency (median) and error rate over a trailing ROLL-second window, each z-scored against the link's
-own history before the warm-up ends. A third component is the forecast-error score (node_loss_map)
-of the trace edge features of the link's two ends: min(caller out-edge, callee in-edge).
+latency (median) and error rate over a trailing ROLL-second window, each z-scored with the link's mean
+and std over the calibration runs' pre-fault steps (no per-run baseline: nothing is fitted on the
+test run). A third component is the forecast-error score (node_loss_map) of the trace edge features
+of the link's two ends: min(caller out-edge, callee in-edge).
 
 Calibrations of the edge alarm, all on the calibration runs' normal steps:
   * link:   every (link, component) gets its own threshold (HOT_Q quantile) and persistence k, the
@@ -54,13 +55,14 @@ GROUPS = {  # run group -> run folder name under <root>
 }
 ROLL = 30.0  # seconds of call history per window
 HOT_Q = 0.99  # per-link edge thresholds; the node alarm uses the run's ad_node_quantile
-MIN_BASE = 4  # baseline windows a link needs to be z-scored
+MIN_BASE = 4  # calibration windows a link needs for its z reference
 MIN_FIT = 20  # normal calibration steps a (link, component) needs to be monitored
 FLOORS = {"lat": 1e-3, "err": 0.01}  # minimum z scale per series
 RAW = ["lat", "err"]
 COMPONENTS = RAW + ["trace"]
 FA_TARGETS = [0.005, 0.01, 0.02, 0.05]  # global calibration: share of normal steps allowed to alarm
 K_GLOBAL = 3  # global calibration: consecutive steps above threshold to alarm
+TAIL_SHARE = 0.1  # tail thresholds: exponential fit to the top TAIL_SHARE of a unit's normal values
 NETWORK = {"delay", "loss", "network-bandwidth", "network-corrupt", "network-delay", "network-loss",
            "network-partition"}
 SEED = 0  # subsample draw
@@ -71,7 +73,7 @@ SCOPES = {  # link (caller, callee) -> groups it belongs to
     "node-out": lambda u, v: [u],
 }
 SCOPE_MODES = [("global", "split")] + [(s, m) for s in ("node-both", "node-in", "node-out") for m in ("split", "each")]
-CACHE_DIR = Path("outputs/edge_alarm/cache")  # link scores per raw run, shared by every model run
+CACHE_DIR = Path("outputs/edge_alarm/cache_raw")  # raw link values per run, shared by every model run
 
 
 # --- Calls from raw spans --------------------------------------------------------
@@ -130,22 +132,13 @@ def run_calls(spans, db, nodes):
     return calls[calls["caller"].isin(nodes) & calls["callee"].isin(nodes)].sort_values("t", ignore_index=True)
 
 
-def zscore(v, base, floor):
-    b = v[base]
-    b = b[np.isfinite(b)]
-    if len(b) < MIN_BASE:
-        return np.full(len(v), np.nan)
-    return (v - b.mean()) / max(b.std(), 0.1 * abs(b.mean()), floor)
-
-
-def link_scores(calls, onset, T, W, warmup, step):
-    """[T, E, 2] z-scores (lat, err) per link and score step, and the link list.
-    Window of step j: calls in [end_j - ROLL, end_j), end_j = (j - onset + 1) * step; the
-    baseline is every window ending before the warm-up ends (input steps before score step warmup)."""
-    ends = (np.arange(-W, T) - onset + 1) * step
+def link_values(calls, onset, T, step):
+    """[T, E, 2] raw (lat, err) per link and score step, and the link list (NaN: no calls in the
+    window or outside the traced period). Window of step j: calls in [end_j - ROLL, end_j),
+    end_j = (j - onset + 1) * step."""
+    ends = (np.arange(T) - onset + 1) * step
     valid = (ends - ROLL >= calls["t"].min()) & (ends <= calls["t"].max())
-    base = np.arange(-W, T) < warmup
-    links, z = [], []
+    links, x = [], []
     for (u, v), c in calls.groupby(["caller", "callee"], sort=True):
         t, lat = c["t"].to_numpy(), c["lat"].to_numpy()
         lo, hi = np.searchsorted(t, ends - ROLL), np.searchsorted(t, ends)
@@ -157,8 +150,8 @@ def link_scores(calls, onset, T, W, warmup, step):
                 "err": (err[hi] - err[lo]) / (err_n[hi] - err_n[lo]),
             }
         links.append((u, v))
-        z.append(np.stack([zscore(np.where(valid, feats[k], np.nan), base, FLOORS[k]) for k in RAW], axis=1)[W:])
-    return links, np.stack(z, axis=1).astype(np.float32)
+        x.append(np.stack([np.where(valid, feats[k], np.nan) for k in RAW], axis=1))
+    return links, np.stack(x, axis=1).astype(np.float32)
 
 
 def cache_path(dataset, key):
@@ -166,21 +159,21 @@ def cache_path(dataset, key):
 
 
 def build_links(job):
-    """Compute and cache one run's link scores; returns an error string instead of raising."""
-    dataset, key, seq_path, raw, onset, T, W, warmup, step = job
+    """Compute and cache one run's raw link values; returns an error string instead of raising."""
+    dataset, key, seq_path, raw, onset, T, step = job
     try:
         with h5py.File(seq_path) as f:
             nodes = list(json.loads(f.attrs["node_info"]))
         calls = run_calls(*raw_spans(dataset, raw, nodes), nodes)
         if calls.empty:
             raise ValueError("no calls between model nodes")
-        links, z = link_scores(calls, onset, T, W, warmup, step)
+        links, x = link_values(calls, onset, T, step)
     except (ValueError, FileNotFoundError, KeyError) as exc:
         return f"{dataset}/{key}: {exc!r}"
     path = cache_path(dataset, key)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(pickle.dumps({"links": links, "z": z, "components": RAW, "n_calls": len(calls),
-                                   "grid": (onset, T, W, warmup, step)}))
+    path.write_bytes(pickle.dumps({"links": links, "x": x, "components": RAW, "n_calls": len(calls),
+                                   "grid": (onset, T, step)}))
     return None
 
 
@@ -271,17 +264,53 @@ def trace_component(path, args, ref_mean, idx, links):
 
 
 def attach_links(runs, meta, path, args, ref_mean, dataset):
-    """Add 'root', 'fault_type', 'links' and 'S' [T, E, 3] (lat, err, trace scores) to each run."""
-    W, warmup, step = int(args.window_size), int(args.warmup_steps), freq_to_seconds(args.input_freq)
+    """Add 'root', 'fault_type', 'links', 'X' [T, E, 2] (raw lat, err) and 'trace' [T, E] to each run."""
+    W, step = int(args.window_size), freq_to_seconds(args.input_freq)
     for i, r in runs.items():
         key, root, t_fault, T = meta[i]
         p = cache_path(dataset, key)
         c = pickle.loads(p.read_bytes())
-        if tuple(c["grid"]) != (t_fault - W, T, W, warmup, step) or c["components"] != RAW:
+        if tuple(c["grid"]) != (t_fault - W, T, step) or c["components"] != RAW:
             raise ValueError(f"{p}: cached grid/components {c['grid']}, {c['components']} do not match this run")
-        tr = trace_component(path, args, ref_mean, i, c["links"])
-        r.update(root=root, fault_type=r["id"].split("/")[0], links=c["links"],
-                 S=np.concatenate([c["z"], tr[:, :, None]], axis=2))
+        r.update(root=root, fault_type=r["id"].split("/")[0], links=c["links"], X=c["x"],
+                 trace=trace_component(path, args, ref_mean, i, c["links"]))
+
+
+def fit_link_reference(runs, stat):
+    """{(link, raw component index): (centre, scale)} over the given runs' pre-fault steps [0, onset).
+    stat 'meanstd': mean, std; 'robust': median, IQR / 1.349. scale = max(spread, 0.1 |centre|, floor).
+    Links with fewer than MIN_BASE values get no reference."""
+    if stat not in ("meanstd", "robust"):
+        raise ValueError(f"stat must be 'meanstd' or 'robust', got {stat!r}")
+    values = {}
+    for r in runs:
+        for e, link in enumerate(r["links"]):
+            for c in range(len(RAW)):
+                x = r["X"][:r["onset"], e, c]
+                values.setdefault((link, c), []).append(x[np.isfinite(x)])
+    ref = {}
+    for (link, c), parts in values.items():
+        x = np.concatenate(parts)
+        if len(x) < MIN_BASE:
+            continue
+        if stat == "meanstd":
+            centre, spread = x.mean(), x.std()
+        else:
+            q1, centre, q3 = np.percentile(x, [25, 50, 75])
+            spread = (q3 - q1) / 1.349
+        ref[(link, c)] = (centre, max(spread, 0.1 * abs(centre), FLOORS[RAW[c]]))
+    return ref
+
+
+def apply_link_reference(r, ref):
+    """Set 'S' [T, E, 3]: (lat, err) z-scored with the calibration reference (NaN without one), and trace."""
+    z = np.full(r["X"].shape, np.nan, dtype=np.float32)
+    for e, link in enumerate(r["links"]):
+        for c in range(len(RAW)):
+            if (link, c) in ref:
+                mean, scale = ref[(link, c)]
+                z[:, e, c] = (r["X"][:, e, c] - mean) / scale
+    r["S"] = np.concatenate([z, r["trace"][:, :, None]], axis=2)
 
 
 # --- Edge alarm: per-link calibration --------------------------------------------
@@ -347,10 +376,12 @@ def group_series(r, scope, warmup):
     return series, members
 
 
-def fit_scope(calib, scope, warmup, target, mode):
+def fit_scope(calib, scope, warmup, target, mode, tail):
     """{(group, component): threshold}, each the smallest whose alarm fires on at most its budget
-    (target / n_units for mode 'split', target for 'each') of the calibration normal steps (FA rate as in run_metrics: mean over runs; a run without the
-    unit never alarms). Units with no value on any normal step are not monitored."""
+    (target / n_units for mode 'split', target for 'each') of the calibration normal steps (FA rate as in
+    run_metrics: mean over runs; a run without the unit never alarms). tail: when the budget is below the
+    share of the top TAIL_SHARE values, extrapolate with an exponential fit to their excess instead of
+    stopping at the largest calibration value. Units with no value on any normal step are not monitored."""
     normal = {}
     for r in calib:
         for unit, x in r["G"][scope][0].items():
@@ -365,6 +396,13 @@ def fit_scope(calib, scope, warmup, target, mode):
         vals, inv = np.unique(x, return_inverse=True)
         wv = np.bincount(inv, weights=w)
         above = wv[::-1].cumsum()[::-1] - wv  # FA rate with the threshold at each value
+        if tail:
+            i = int(np.argmax(above <= TAIL_SHARE * wv.sum()))
+            u, p_u = vals[i], above[i]
+            if budget < p_u:  # p_u > 0, so there are values above u
+                beta = ((vals[i + 1:] - u) * wv[i + 1:]).sum() / wv[i + 1:].sum()
+                thr[unit] = float(u + beta * np.log(p_u / budget))
+                continue
         thr[unit] = float(vals[np.argmax(above <= budget)])  # the largest value always qualifies
     return thr
 
@@ -430,13 +468,16 @@ def evaluate_unit(fold, val_path, dataset, cli):
     if getattr(args, "ad_node_quantile", None) is None:
         raise ValueError(f"{fold}: training_log has no ad_node_quantile for the node alarm")
     node_thresh, node_k = fit_fold([val[i] for i in calib_idx], registry, warmup, float(args.ad_node_quantile))
+    link_ref = fit_link_reference(edge_calib.values(), "meanstd")
+    for r in list(edge_calib.values()) + list(test.values()):
+        apply_link_reference(r, link_ref)
     fit = fit_links(edge_calib.values(), warmup)
     for r in list(edge_calib.values()) + list(test.values()):
         r["G"] = {scope: group_series(r, scope, warmup) for scope in SCOPES}
     calib = list(edge_calib.values())
-    scope_fits = {scope_rule(scope, mode, a): (scope, fit_scope(calib, scope, warmup, a, mode))
+    scope_fits = {scope_rule(scope, mode, a): (scope, fit_scope(calib, scope, warmup, a, mode, tail=False))
                   for scope, mode in SCOPE_MODES for a in FA_TARGETS}
-    fit_info = {"dataset": dataset, "fold": fold.name, "link pairs": len(fit),
+    fit_info = {"dataset": dataset, "fold": fold.name, "link pairs": len(fit), "link references": len(link_ref),
                 **{f"units {scope}": len(scope_fits[scope_rule(scope, "split", FA_TARGETS[0])][1]) for scope in SCOPES},
                 **{f"thr global {a} {COMPONENTS[c]}": t for a in FA_TARGETS
                    for (_, c), t in scope_fits[scope_rule("global", "split", a)][1].items()}}
@@ -509,7 +550,7 @@ def main():
     for group in cli.groups:
         for fold, val_path, dataset in units_of(run_dirs[group]):
             args = read_args(fold / "training_log.txt")
-            W, warmup, step = int(args.window_size), int(args.warmup_steps), freq_to_seconds(args.input_freq)
+            W, step = int(args.window_size), freq_to_seconds(args.input_freq)
             if dataset not in seqs_of:
                 seqs_of[dataset] = {seq_key(dataset, s): (s, raw) for _, s, raw in jobs_for(dataset, None)}
             seqs = seqs_of[dataset]
@@ -521,7 +562,7 @@ def main():
                     continue
                 seen.add((dataset, key))
                 seq, raw = seqs[key]
-                jobs.append((dataset, key, seq, raw, t_fault - W, T, W, warmup, step))
+                jobs.append((dataset, key, seq, raw, t_fault - W, T, step))
     print(f"{len(jobs)} runs to extract", flush=True)
     with Pool(cli.workers) as pool:
         errors = [e for e in pool.imap_unordered(build_links, jobs, chunksize=1) if e is not None]

@@ -184,20 +184,7 @@ def run_config(args: SimpleNamespace) -> float:
 
     for dataset_dir in dirs:
         try:
-            splited_data = prepare_datasets(
-                dataset=dataset_dir,
-                batch_size=args.batch_size,
-                seed=args.seed,
-                train_ratio=args.split_ratio,
-                use_logs=args.use_logs,
-                use_traces=args.use_traces,
-                use_metrics=args.use_metrics,
-                from_cache=args.from_cache,
-                input_freq=args.input_freq,
-                exclude_features=exclude_features,
-                normalization_window_size=args.normalization_window_size,
-                normalization=args.normalization,
-            )
+            splited_data = prepare_datasets(dataset_dir, args, seed=args.seed, cv_fold=None, exclude_features=exclude_features)
         except Exception as exc:
             raise RuntimeError(f"Data loading failed for {dataset_dir}: {exc}") from exc
         if not splited_data:
