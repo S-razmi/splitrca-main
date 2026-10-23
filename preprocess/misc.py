@@ -72,11 +72,7 @@ def collate_sequence(batch):
 
 
 TRACE_FEATURE_PREFIX = "trace"
-LOG_FEATURE_PREFIXES = (
-    "log_volume",
-    "template_entropy",
-    "num_templates",
-)
+LOG_FEATURE_PREFIXES = ("log_",)  # preprocess.log_features.LOG_FEATURES
 _BASELINE_NON_METRIC_PREFIXES = LOG_FEATURE_PREFIXES + (TRACE_FEATURE_PREFIX,)
 
 

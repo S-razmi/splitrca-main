@@ -5,7 +5,9 @@ benchmark into the SplitRCA case contract:
 
     <processed_dir>/RCABENCH/RCABENCH/<fault_type>/<case>/sequence.h5
     <processed_dir>/RCABENCH/RCABENCH/<fault_type>/<case>/trace_edges.parquet
+    <processed_dir>/RCABENCH/RCABENCH/<fault_type>/<case>/log_templates.parquet
     <processed_dir>/RCABENCH/RCABENCH/dataset_manifest.json
+    <processed_dir>/RCABENCH/RCABENCH/log_template_map.parquet
     <processed_dir>/RCABENCH/RCABENCH/topology_edges.csv
 
 Source layout (one directory per injection):
@@ -31,6 +33,16 @@ import pandas as pd
 import torch
 
 from preprocess.aiops2020 import TRACE_FEATURES
+from preprocess.log_features import (
+    LOG_FEATURES,
+    TEMPLATE_MAP_FILE,
+    fit_template_map,
+    is_above_info,
+    load_template_map,
+    log_tensor,
+    message_heads,
+    write_template_counts,
+)
 from preprocess.traces import prep_trace_tt_ob
 from utils.h5_io import save_sequence_h5
 
@@ -290,8 +302,6 @@ EXCLUDED_HISTOGRAM_METRICS = frozenset(
 )
 # Every connection use has exactly one wait: equals use_time.rate.
 EXCLUDED_HISTOGRAM_FEATURES = frozenset({"db.client.connections.wait_time.rate"})
-ERROR_LOG_LEVELS = frozenset({"ERROR", "SEVERE"})
-LOG_FEATURES = ("log_volume", "log_volume_error")
 
 METRIC_FEATURES = (
     list(GAUGE_METRICS)
@@ -692,26 +702,23 @@ def _metric_tensor(case: RCABenchCase):
     return _fill_axis(series, METRIC_FEATURES)
 
 
-def _log_tensor(case: RCABenchCase):
-    logs = _read_both(case, "logs", ["time", "level", "service_name"])
-    logs = logs[logs["service_name"].isin(NODES)]
+def _log_tensor(case: RCABenchCase, template_map: dict):
+    """Shared log features (preprocess.log_features) on the case grid, plus per-step template counts."""
+    logs = _read_both(case, "logs", ["time", "level", "service_name", "message"])
     rel = (logs["time"].astype("int64") / 1e9) - case.normal_start
-    logs = logs.assign(bin=np.floor(rel / STEP_SECONDS).astype(int))
-    logs = logs[(logs["bin"] >= 0) & (logs["bin"] < SEQUENCE_STEPS)]
-    x = np.zeros((SEQUENCE_STEPS, len(NODES), len(LOG_FEATURES)), dtype=np.float32)
-    mask = np.zeros((len(NODES), len(LOG_FEATURES)), dtype=bool)
-    node_idx = {n: i for i, n in enumerate(NODES)}
-    is_err = logs["level"].isin(ERROR_LOG_LEVELS)
-    for feat, frame in ((0, logs), (1, logs[is_err])):
-        counts = frame.groupby(["service_name", "bin"]).size()
-        for (service, b), n in counts.items():
-            x[b, node_idx[service], feat] = n
-    # A service that logs during the normal window has both log features; a
-    # silent step is a genuine zero count.
-    normal_services = logs.loc[logs["bin"] < NORMAL_STEPS, "service_name"].unique()
-    for service in normal_services:
-        mask[node_idx[service], :] = True
-    return x, mask
+    lines = pd.DataFrame({
+        "step": np.floor(rel / STEP_SECONDS).astype(int),
+        "node": logs["service_name"],
+        "head": message_heads(logs["message"]),
+        "above_info": is_above_info(logs["level"], logs["message"]),
+    })
+    return log_tensor(lines, list(NODES), SEQUENCE_STEPS, template_map)
+
+
+def _case_heads(case: RCABenchCase) -> list[str]:
+    """Distinct message heads of a case in time order (input of the dataset's template fit)."""
+    logs = _read_both(case, "logs", ["time", "message"]).sort_values("time", kind="stable")
+    return list(message_heads(logs["message"]).unique())
 
 
 def _trace_tensor(case: RCABenchCase):
@@ -819,11 +826,11 @@ def _trace_tensor(case: RCABenchCase):
     return x, mask, edges.sort_values(["t", "caller", "callee"], ignore_index=True)
 
 
-def build_case(case: RCABenchCase):
-    """Return (x [T, N, F], mask [N, F], edges) for one case."""
+def build_case(case: RCABenchCase, template_map: dict):
+    """Return (x [T, N, F], mask [N, F], edges, log template counts) for one case."""
     trace_x, trace_mask, edges = _trace_tensor(case)
     metric_x, metric_mask = _metric_tensor(case)
-    log_x, log_mask = _log_tensor(case)
+    log_x, log_mask, log_counts = _log_tensor(case, template_map)
     x = np.concatenate([trace_x, metric_x, log_x], axis=2)
     mask = np.concatenate([trace_mask, metric_mask, log_mask], axis=1)
     expected = (SEQUENCE_STEPS, len(NODES), len(FEATURE_NAMES))
@@ -836,16 +843,17 @@ def build_case(case: RCABenchCase):
         raise ValueError(
             f"{case.case_id}: root cause {case.root_cause} has no features"
         )
-    return x, mask, edges
+    return x, mask, edges, log_counts
 
 
 def _write_case(output_root: Path, case: RCABenchCase, overwrite: bool):
+    template_map = load_template_map(output_root / TEMPLATE_MAP_FILE)
     case_dir = output_root / case.fault_type / case.case_id
     if case_dir.exists() and not overwrite:
         raise FileExistsError(
             f"RCABench output exists for {case.case_id}; pass --overwrite"
         )
-    x, mask, edges = build_case(case)
+    x, mask, edges, log_counts = build_case(case, template_map)
     timestamps = case.normal_start + np.arange(SEQUENCE_STEPS) * STEP_SECONDS
     labels = np.concatenate(
         [np.zeros(NORMAL_STEPS, dtype=np.int8), np.ones(FAULT_STEPS, dtype=np.int8)]
@@ -873,6 +881,7 @@ def _write_case(output_root: Path, case: RCABenchCase, overwrite: bool):
     edge_tmp = case_dir / "trace_edges.parquet.tmp"
     save_sequence_h5(samples, seq_tmp)
     edges.to_parquet(edge_tmp, index=False)
+    write_template_counts(log_counts, case_dir)
     seq_tmp.replace(case_dir / "sequence.h5")
     edge_tmp.replace(case_dir / "trace_edges.parquet")
     return set(edges[["caller", "callee", "kind"]].itertuples(index=False, name=None))
@@ -917,6 +926,29 @@ def assign_splits(
     return splits
 
 
+def _valid_cases(case_dirs: list[Path]):
+    """(cases, rejected): source dirs that are finished, not .invalid, and have valid metadata."""
+    cases, rejected = [], []
+    for path in case_dirs:
+        if (path / ".invalid").exists():
+            rejected.append(
+                {"case": path.name, "stage": "source", "reason": "marked .invalid"}
+            )
+            continue
+        if not (path / ".finished").exists():
+            rejected.append(
+                {"case": path.name, "stage": "source", "reason": "no .finished marker"}
+            )
+            continue
+        try:
+            cases.append(load_case(path))
+        except ValueError as exc:
+            rejected.append(
+                {"case": path.name, "stage": "metadata", "reason": str(exc)}
+            )
+    return cases, rejected
+
+
 def preprocess_rcabench(
     datapath: Path,
     processed_dir: Path,
@@ -937,36 +969,23 @@ def preprocess_rcabench(
             raise ValueError(f"Unknown RCABench case IDs: {unknown}")
         case_dirs = [p for p in case_dirs if p.name in set(case_ids)]
 
-    rejected = []
-    cases = []
-    start_times = {}
-    for path in case_dirs:
-        if (path / ".invalid").exists():
-            rejected.append(
-                {"case": path.name, "stage": "source", "reason": "marked .invalid"}
-            )
-            continue
-        if not (path / ".finished").exists():
-            rejected.append(
-                {"case": path.name, "stage": "source", "reason": "no .finished marker"}
-            )
-            continue
-        try:
-            case = load_case(path)
-        except ValueError as exc:
-            rejected.append(
-                {"case": path.name, "stage": "metadata", "reason": str(exc)}
-            )
-            continue
-        cases.append(case)
-        start_times[case.case_id] = json.loads((path / "injection.json").read_text())[
-            "start_time"
-        ]
+    cases, rejected = _valid_cases(case_dirs)
+    start_times = {
+        c.case_id: json.loads((c.source_dir / "injection.json").read_text())["start_time"]
+        for c in cases
+    }
     if not cases:
         raise ValueError("RCABench selection produced no valid cases")
 
     output_root = Path(processed_dir) / PHASE_NAME / DATASET_NAME
     output_root.mkdir(parents=True, exist_ok=True)
+    # One Drain template map for the whole dataset, fitted on every valid case (not only
+    # the selected ones) so template ids stay shared; refitted only by a full --overwrite run.
+    map_path = output_root / TEMPLATE_MAP_FILE
+    if not map_path.exists() or (overwrite and case_ids is None):
+        all_cases = cases if case_ids is None else _valid_cases(sorted(p for p in source_root.iterdir() if p.is_dir()))[0]
+        with Pool(num_workers) as pool:
+            fit_template_map(pool.imap(_case_heads, all_cases), map_path)
     jobs = [(output_root, case, overwrite) for case in cases]
     topology: set[tuple[str, str, str]] = set()
     written = set()

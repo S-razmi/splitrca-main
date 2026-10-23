@@ -1,0 +1,158 @@
+# MicroCERL (bookinfo / hipster / sock-shop chaos runs, 895 labelled cases),
+# one dataset per system, each trained and evaluated on its own.
+# Each case: 51-83 normal (median ~76) + 36 fault steps at 5 s (24 for the
+# 120 s bookinfo faults); the window ends at fault recovery (preprocess/microcerl.py).
+# With window_size 6 and warmup_steps 20 the shortest case keeps 25 pre-fault
+# steps for detection. Method settings are those of configs/rcabench.yaml;
+# detection values are starting points that still need validation tuning.
+model: lstm
+device: gpu
+enable_fl: false
+hidden: 64
+
+num_rounds: 1
+local_epoch: 5
+lr: 0.005
+batch_size: 1
+seed: 123
+num_repeats: 1
+# Cross-validation: split every dataset into 3 partitions and run 3 folds,
+# each training, validating and testing on a different partition; the test
+# results of all folds are averaged. Replaces split_ratio / manifest splits.
+cross_validation: true
+weight_decay: 0.0001
+lr_factor: 0.2
+lr_patience: 3
+# Baseline-shift augmentation (model/client.py fit_level_offset_distribution): per node,
+# a zero-mean Gaussian is fitted to the differences between the normal levels of all
+# pairs of training runs for the features matching aug_baseline_features. With
+# probability aug_baseline_prob, a random offset from it is added to the whole training
+# sequence (constant over time), so the model tolerates run-to-run level differences.
+aug_baseline_shift: false
+aug_baseline_features: []
+aug_baseline_prob: 0.5
+
+datapath: data
+outbase: outputs
+processed_dir: processed_data
+repeat: null
+data_group: [MICROCERL-BOOKINFO, MICROCERL-HIPSTER, MICROCERL-SOCKSHOP]
+window_size: 6
+horizon: 1
+split_ratio: 0.4
+use_logs: true
+use_metrics: true
+use_traces: true
+from_cache: true
+input_freq: 5s
+# No metric is excluded. The container metrics (svc_metric.csv) refresh every 30 s
+# (6 steps; median gap between value changes over 36 sampled cases), trace and
+# log features every step. cpu_limit / mem_limit are dropped in preprocessing.
+exclude_features:
+  # Trace/log features: only node-local ones are kept (each node sees only its own spans):
+  # trace-lat-mean/p95/p99/cv, trace-reqcount, log_above_info_ratio, log_n_templates.
+  # Critical-path and edge features need other services' spans; same list in every config.
+  - trace-cp-contribution
+  - trace-cp-ratio
+  - trace-in-edge-cv
+  - trace-in-edge-p95
+  - trace-in-edge-reqcount
+  - trace-out-edge-cv
+  - trace-out-edge-p95
+  - trace-out-edge-reqcount
+  - log_template_entropy
+  - log_template_jsd
+  - log_new_templates
+
+normalization_window_size: 12
+baseline_window: 30
+normalization: per_dataset_zscore
+spread_floor_frac: 0.05
+normalization_use_run_correction: false
+normalization_use_train_global: true
+normalization_use_asinh: true
+
+# score_calibration: calib_set (main method) takes the error references of
+# detection and RCA (mean |error|, error mean/std) from the normal steps of the
+# calibration runs (ad_calib_fraction of val), the same for every run; per_run
+# takes them from each run's own warm-up / pre-onset steps (ablation).
+# warmup_steps: first evaluable steps of every run where no alarm is raised.
+score_calibration: calib_set
+warmup_steps: 20
+min_normal_eval_steps: 10
+z_std_floor: 0.001
+# Detection runs on each monitored service node. Node score = max over its
+# features of |forecast error| minus the feature's calibration-run mean.
+# ad_threshold: local (main method) — every node, on its own scores on the normal
+# steps of the calibration runs (a fixed random ad_calib_fraction of the
+# validation runs), sets its threshold to the ad_node_quantile of those scores and
+# its persistence k to the longest run of consecutive steps above it + 1, so no
+# calibration exceedance fires. No information is exchanged between nodes.
+# ad_threshold: global (ablation) — one threshold, the (1 - ad_fa_target)
+# quantile of the max-over-services score, and k = persist_k for every node.
+# A service broadcasts an alarm after k consecutive steps above its threshold;
+# RCA starts after node_alarm_count distinct services have broadcast.
+ad_threshold: local
+ad_node_quantile: 0.95
+ad_fa_target: 0.05
+ad_calib_fraction: 0.25
+persist_k: 4
+node_alarm_count: 1
+ad_service_only: true
+ad_use_persistence: true
+ad_use_quorum: true
+ad_latch_broadcasts: true
+# The whole 180 s fault (as 45 = the whole fault window in RCABench); the
+# 120 s bookinfo faults are cut at the sequence end.
+rca_window: 36
+rca_pre_trigger_sec: 30
+# RCA node evidence: node_mean = z-score of the all-feature mean error
+# (same for every dataset).
+rca_score: node_mean
+rca_feature_topk: null
+rca_feature_std_floor: null
+# rca_use_zscore: true standardizes the RCA node evidence against the error mean/std
+# of the calibration runs (per node for node_mean, per feature for feature_topk);
+# false ranks with the raw forecast error (ablation).
+rca_use_zscore: true
+ad_window: 3
+rca_lookback: 0
+
+# ── Trace-PageRank RCA (model/trace_pagerank.py) ─────────────────────────
+# Personalized PageRank over the call graph observed in the traces of the RCA
+# window: restart at each node's anomaly evidence, follow caller->callee edges
+# weighted by latency degradation (post mean / pre P95; calls_latency also
+# multiplies by the post-onset call count), plus callee->caller edges at
+# tpr_backward_weight x the forward weight. use_trace_pagerank: false ranks by
+# the node evidence alone.
+# Tuned on RE2/RCABench validation runs (alpha 0.5-0.7 and backward 0.1-0.5 are flat).
+use_trace_pagerank: true
+tpr_alpha: 0.6
+tpr_backward_weight: 0.3
+tpr_weighting: latency
+
+
+ablation_config: null
+experiment_name: null
+use_floor_removal: null
+use_confidence_weighting: null
+num_probe_channels: null
+disabled_signals: null
+
+eval_mode: full
+save_weights: false
+eval_train: true
+save_pickles: true
+test: true
+load_weights: null
+
+tcn_levels: 3
+tcn_kernel: 3
+tcn_dropout: 0.1
+gru_layers: 1
+gru_dropout: 0.1
+lstm_layers: 1
+lstm_dropout: 0.2
+transformer_layers: 1
+transformer_nhead: 4
+transformer_dropout: 0.1

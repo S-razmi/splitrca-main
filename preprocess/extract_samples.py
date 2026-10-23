@@ -6,85 +6,29 @@ from functools import reduce
 
 from preprocess.metrics import prep_metrics, find_feature_union, report_nan
 from preprocess.traces import prep_trace_tt_ob, prep_trace_ss
-from preprocess.drain import prep_drain_features, TemplateExtractor
+from preprocess.log_features import (
+    LOG_FEATURES,
+    TEMPLATE_MAP_FILE,
+    is_above_info,
+    load_template_map,
+    log_tensor,
+    message_heads,
+    write_template_counts,
+)
 from utils.loader import load_trace, load_logs, load_metrics
 from preprocess.misc import auto_convert_timestamp, get_processed_path, write_report_nan
 from utils.h5_io import save_sequence_h5
 from utils.service_names import *
-from preprocess.log_normalizers import tt_normalizer, ss_ob_normalizer
 
 
-def drain_logs(
-    run_folder: Path,
-    save_root: Path,
-):
-    """
-    Run Drain parsing on a single run folder.
-    Each container (node) gets its own TemplateExtractor.
-    Saves output to 'logts_1.csv'.
-    """
-    # Helper to get processed output directory
-    out_dir = get_processed_path(run_folder, save_root)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Check inject time existence (optional, but good for validity)
-    inject_path = run_folder / "inject_time.txt"
-    if not inject_path.exists():
-        # print(f"⚠️ Skipping {run_folder}, no inject_time.txt")
-        return
-
-    try:
-        logs_df = load_logs(dataset_name=run_folder)
-    except Exception as e:
-        print(f"⚠️ Failed to load logs in {run_folder}: {e}")
-        return
-
-    # Check TT or SS/OB using the parent paths
-    # The structure is: exp_name / fault_name / run_name
-    exp_folder = run_folder.parent.parent
-
-    try:
-        if "TT" in str(exp_folder):
-            logs_df["message_norm"] = logs_df["message"].map(tt_normalizer)
-        else:
-            logs_df["message_norm"] = logs_df["message"].map(ss_ob_normalizer)
-
-        logs_df["message_template"] = ""
-        logs_df["template_id"] = -1
-
-        if "container_name" in logs_df.columns:
-            for container, group in logs_df.groupby("container_name"):
-                miner = TemplateExtractor()
-                templates = []
-                ids = []
-                for msg in group["message_norm"]:
-                    template, t_id = miner.extract_template(str(msg))
-                    templates.append(template)
-                    ids.append(t_id)
-
-                logs_df.loc[group.index, "message_template"] = templates
-                logs_df.loc[group.index, "template_id"] = ids
-        else:
-            miner = TemplateExtractor()
-            templates = []
-            ids = []
-            for msg in logs_df["message_norm"]:
-                template, t_id = miner.extract_template(str(msg))
-                templates.append(template)
-                ids.append(t_id)
-
-            logs_df["message_template"] = templates
-            logs_df["template_id"] = ids
-
-        # Save as logts_1.csv
-        logs_df.to_csv(out_dir / "logts_1.csv")
-    except Exception as e:
-        print(f"⚠️ Failed to prepare logs in {run_folder}: {e}")
+def run_heads(run_folder: Path) -> list:
+    """Distinct message heads of an RE2 run in time order (input of the dataset's template fit)."""
+    logs = pd.read_csv(run_folder / "logs.csv", usecols=["timestamp", "message"]).sort_values("timestamp", kind="stable")
+    return list(message_heads(logs["message"]).unique())
 
 
 def extract_samples(
     fault_folder: Path,
-    logsts_path: Path = None,
     metrics_path: Path = None,
     traces_path: Path = None,
     save: bool = False,
@@ -132,10 +76,7 @@ def extract_samples(
             raise Exception(f"Failed to load metrics in {fault_folder}: {e}")
 
         try:
-            if logsts_path is None:
-                logs_df = load_logs(dataset_name=fault_folder, file_name="logts_1.csv")
-            else:
-                logs_df = load_logs(logsts_path, file_name="logts_1.csv")
+            logs_df = load_logs(dataset_name=fault_folder, file_name="logs.csv")
         except Exception as e:
             raise Exception(f"Failed to load logs in {fault_folder}: {e}")
 
@@ -291,20 +232,17 @@ def extract_samples(
         type_feat = node_type_mask.view(1, N, 1).expand(T, N, 1)
 
         # Concatenate: Metrics + Logs + Type
-        # Re-Generate Logs features for ALL nodes (Infra will have 0 logs)
-        if load_from_cache:
-            log_features = pd.read_csv(save_folder / "log_features.csv")
-            log_features["window_start"] = pd.to_datetime(log_features["window_start"])
-        else:
-            log_features = None
-        minute_logs, log_features = prep_drain_features(
-            logs_df=logs_df,
-            features_df=log_features,
-            nodes=set(nodes_list),
-            minutes=fused.index,
-            input_freq=input_freq,
-        )
-        minute_logs = minute_logs.permute(1, 0, 2)  # [T, N, Log_Dim]
+        # Shared log features (preprocess.log_features) on the fused time grid; infra nodes have no logs.
+        step_of = {ts: i for i, ts in enumerate(fused.index)}
+        log_lines = pd.DataFrame({
+            "step": logs_df["datetime"].dt.floor(input_freq).map(step_of).fillna(-1).astype(int),
+            "node": logs_df["container_name"],
+            "head": message_heads(logs_df["message"]),
+            "above_info": is_above_info(logs_df["level"], logs_df["message"]),
+        })
+        template_map = load_template_map(save_folder.parent.parent / TEMPLATE_MAP_FILE)
+        log_x, node_log_mask, log_counts = log_tensor(log_lines, nodes_list, len(fused.index), template_map)
+        minute_logs = torch.from_numpy(log_x)  # [T, N, Log_Dim]
 
         # --- Compute per-node feature availability mask ---
         # metrics+traces: available if the {node}_{feature} column existed before zero-padding
@@ -318,13 +256,7 @@ def extract_samples(
             ],
             dtype=bool,
         )  # [N, len(mt_features)]
-        # logs: available if the node actually produced any log entries
-        _log_has_data = (minute_logs.abs().sum(dim=(0, 2)) > 0).cpu().numpy()  # [N]
-        node_log_mask = np.outer(
-            _log_has_data, np.ones(len(log_features), dtype=bool)
-        ).astype(
-            bool
-        )  # [N, log_dim]
+        # logs: node_log_mask from log_tensor (the node logs at least one line in the window)
         # type flag: always available for every node
         node_feature_mask = torch.tensor(
             np.concatenate(
@@ -338,7 +270,7 @@ def extract_samples(
             dtype=torch.bool,
         )  # [N, F_total]
 
-        features = features + log_features
+        features = features + list(LOG_FEATURES)
         total_features = torch.cat(
             [all_metric_features_tensor, minute_logs, type_feat], dim=2
         )
@@ -372,6 +304,7 @@ def extract_samples(
             try:
                 save_folder.mkdir(parents=True, exist_ok=True)
                 if graph_samples:
+                    write_template_counts(log_counts, save_folder)
                     save_sequence_h5(graph_samples, save_folder / "sequence.h5")
                     print(f"✅ Saved {save_folder}: " f"{len(graph_samples)} Samples")
                 # Write NaN report regardless of whether graph_samples is empty

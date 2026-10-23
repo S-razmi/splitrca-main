@@ -8,31 +8,21 @@ from tqdm import tqdm
 from functools import partial
 from concurrent.futures import ProcessPoolExecutor
 
-from preprocess.extract_samples import extract_samples, drain_logs
+from preprocess.extract_samples import extract_samples, run_heads
+from preprocess.log_features import TEMPLATE_MAP_FILE, fit_template_map
 from preprocess.metrics import find_common_features
 from preprocess.misc import get_processed_path
 from preprocess.aiops2020 import preprocess_aiops2020
 from preprocess.gaia import preprocess_gaia
 from preprocess.rcabench import INPUT_FREQ as RCABENCH_INPUT_FREQ, preprocess_rcabench
-
-
-def drain_worker(task):
-    dataset_path, processed_dir = task
-    try:
-        drain_logs(dataset_path, processed_dir)
-    except Exception as e:
-        print(f"❌ Error draining {dataset_path}: {e}")
+from preprocess.microcerl import INPUT_FREQ as MICROCERL_INPUT_FREQ, preprocess_microcerl
 
 
 def process_run(task, processed_dir, input_freq):
     run, feature_union = task
     try:
-        path = get_processed_path(run, processed_dir)
-        logts_path = path
-
         extract_samples(
             fault_folder=run,
-            logsts_path=logts_path,
             metrics_path=run,
             traces_path=run,
             save=True,
@@ -78,6 +68,28 @@ def main(args):
             num_workers=args.num_workers,
         )
         print(f"RCABench preprocessing complete: {output}")
+        return
+
+    if "microcerl" in normalized_groups:
+        if len(normalized_groups) != 1:
+            raise ValueError(
+                "MicroCERL preprocessing cannot be mixed with other data groups"
+            )
+        if args.mode != "extract":
+            raise ValueError("MicroCERL preprocessing supports only --mode extract")
+        if args.input_freq != MICROCERL_INPUT_FREQ:
+            raise ValueError(
+                f"MicroCERL preprocessing uses --input_freq {MICROCERL_INPUT_FREQ}, "
+                f"got {args.input_freq!r}"
+            )
+        output = preprocess_microcerl(
+            datapath=Path(args.datapath),
+            processed_dir=Path(args.processed_dir),
+            case_ids=args.microcerl_case_ids,
+            overwrite=args.overwrite,
+            num_workers=args.num_workers,
+        )
+        print(f"MicroCERL preprocessing complete: {output}")
         return
 
     if "gaia" in normalized_groups:
@@ -140,6 +152,20 @@ def main(args):
                 if run.is_dir():
                     tasks.append((run, common_features))
 
+    # One Drain template map per dataset, fitted on all its runs (before sharding, so every
+    # shard gets the same deterministic map); refitted only with --overwrite.
+    for experiment_name in dataset_names:
+        runs = sorted(run for run, _ in tasks if run.parent.parent == experiment_name)
+        if not runs:
+            continue
+        map_path = get_processed_path(runs[0], args.processed_dir).parent.parent / TEMPLATE_MAP_FILE
+        if map_path.exists() and not args.overwrite:
+            print(f"Reusing {map_path}")
+            continue
+        map_path.parent.mkdir(parents=True, exist_ok=True)
+        with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
+            fit_template_map(executor.map(run_heads, runs), map_path)
+
     if args.num_shards > 1:
         total_tasks = len(tasks)
         tasks = sorted(tasks, key=lambda t: str(t[0]))[
@@ -150,35 +176,10 @@ def main(args):
             f"{len(tasks)} of {total_tasks} runs."
         )
 
-    # --- PHASE 1: DRAIN (Optional) ---
-    if args.mode in ["full", "drain"]:
+    # --- FEATURE EXTRACTION ---
+    if args.mode == "extract":
         print("\n" + "=" * 40)
-        print("          PHASE 1: DRAIN LOGS")
-        print("=" * 40)
-        # Drain operates at Run level
-        drain_tasks = [(run, args.processed_dir) for run, _ in tasks]
-
-        if drain_tasks:
-            print(f"🚀 Found {len(drain_tasks)} runs to drain.")
-            if args.num_workers > 1:
-                with ProcessPoolExecutor(max_workers=args.num_workers) as executor:
-                    list(
-                        tqdm(
-                            executor.map(drain_worker, drain_tasks),
-                            total=len(drain_tasks),
-                            desc="Draining Runs",
-                        )
-                    )
-            else:
-                for t in tqdm(drain_tasks, desc="Draining Runs"):
-                    drain_worker(t)
-        else:
-            print("No runs found to drain.")
-
-    # --- PHASE 2: EXTRACTION ---
-    if args.mode in ["full", "extract"]:
-        print("\n" + "=" * 40)
-        print("      PHASE 2: FEATURE EXTRACTION")
+        print("      FEATURE EXTRACTION")
         print("=" * 40)
 
         if not tasks:
@@ -264,6 +265,12 @@ if __name__ == "__main__":
         help="Optional exact RCABench case directory names to preprocess.",
     )
     parser.add_argument(
+        "--microcerl_case_ids",
+        nargs="+",
+        default=None,
+        help="Optional MicroCERL case IDs (<service>_<fault>_<N>, e.g. carts-cloud_cpu_1).",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Explicitly replace existing dataset case artifacts.",
@@ -275,11 +282,11 @@ if __name__ == "__main__":
         type=str,
         default=["rcabench"],
     )
-    parser.add_argument(  # Add --drain flag
+    parser.add_argument(
         "--mode",
         type=str,
-        choices=["full", "drain", "extract"],
-        help="Execution mode: 'drain' (log parsing), 'extract' (feature extraction), or 'full' (both).",
+        choices=["extract"],
+        help="Execution mode: 'extract' (log templates are fitted as part of it).",
         default="extract",
     )
     parser.add_argument(

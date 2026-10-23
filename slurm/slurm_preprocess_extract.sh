@@ -48,8 +48,8 @@ echo " Input freq   : $INPUT_FREQ"
 echo " Workers      : $NUM_WORKERS"
 echo "=========================================="
 
-# Requires the drain phase (logts_1.csv) to already exist for this input_freq —
-# run slurm_preprocess.sh with MODE=drain (or full) first if it doesn't.
+# The dataset's log template map (processed_data/RE2/<dataset>/log_template_map.parquet)
+# is fitted on all runs first if it does not exist yet; every shard computes the same map.
 python run_preprocess.py \
     --data_group "$DATASET" \
     --mode extract \

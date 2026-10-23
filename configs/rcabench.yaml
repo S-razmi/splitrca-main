@@ -13,7 +13,7 @@ local_epoch: 5
 lr: 0.005
 batch_size: 1
 seed: 123
-num_repeats: 5
+num_repeats: 1
 # Cross-validation: split every dataset into 3 partitions and run 3 folds,
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
@@ -50,6 +50,20 @@ input_freq: 5s
 # 15 s and trace/log features every step, so they are kept. Patterns are
 # substring matches on the feature name.
 exclude_features:
+  # Trace/log features: only node-local ones are kept (each node sees only its own spans):
+  # trace-lat-mean/p95/p99/cv, trace-reqcount, log_above_info_ratio, log_n_templates.
+  # Critical-path and edge features need other services' spans; same list in every config.
+  - trace-cp-contribution
+  - trace-cp-ratio
+  - trace-in-edge-cv
+  - trace-in-edge-p95
+  - trace-in-edge-reqcount
+  - trace-out-edge-cv
+  - trace-out-edge-p95
+  - trace-out-edge-reqcount
+  - log_template_entropy
+  - log_template_jsd
+  - log_new_templates
   - jvm.
   - db.client.connections.
   - http.client.request.duration.
@@ -60,7 +74,7 @@ normalization_window_size: 12
 baseline_window: 30
 normalization: per_dataset_zscore
 spread_floor_frac: 0.05
-normalization_use_run_correction: true
+normalization_use_run_correction: false
 normalization_use_train_global: true
 normalization_use_asinh: true
 
@@ -85,7 +99,7 @@ z_std_floor: 0.001
 # A service broadcasts an alarm after k consecutive steps above its threshold;
 # RCA starts after node_alarm_count distinct services have broadcast.
 ad_threshold: local
-ad_node_quantile: 0.99
+ad_node_quantile: 0.95
 ad_fa_target: 0.05
 ad_calib_fraction: 0.25
 persist_k: 4

@@ -1,0 +1,368 @@
+<title>Trace vs Score Coupling</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: control bar over a full-width graph canvas, with an inspector column beside it (stacks under it on narrow screens). */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --fg: #1b2230; --muted: #5d6779; --line: #dde1e8;
+  --trace: #2f6db3; --corr: #d9711c; --both: #1f8a5b;
+  --node-lo: #e9edf3; --node-hi: #27324a; --node-stroke: #8a94a6; --sel: #c2185b;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12161d; --panel: #1a2029; --fg: #e4e8ef; --muted: #98a2b3; --line: #2c3442;
+  --trace: #6aa5ec; --corr: #f0994a; --both: #4cc28a;
+  --node-lo: #2a3240; --node-hi: #e8edf5; --node-stroke: #6b7586; --sel: #f06292; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12161d; --panel: #1a2029; --fg: #e4e8ef; --muted: #98a2b3; --line: #2c3442;
+  --trace: #6aa5ec; --corr: #f0994a; --both: #4cc28a;
+  --node-lo: #2a3240; --node-hi: #e8edf5; --node-stroke: #6b7586; --sel: #f06292; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px 32px; }
+.wrap { max-width: 1400px; margin: 0 auto; display: grid; gap: 16px; }
+header h1 { font-size: 22px; font-weight: 600; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+header p { margin: 4px 0 0; color: var(--muted); max-width: 75ch; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.ctl { display: grid; gap: 4px; min-width: 0; }
+.ctl > span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 500; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13px; padding: 5px 10px; border: 0; background: transparent; color: var(--fg); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+select, input[type="range"] { font: inherit; font-size: 13px; }
+select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); }
+.range { display: flex; gap: 8px; align-items: center; }
+.range output { font-family: var(--mono); font-size: 12px; min-width: 3.5ch; font-variant-numeric: tabular-nums; }
+label.chk { display: flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer; }
+button.plain { font: inherit; font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); cursor: pointer; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--sel); outline-offset: 2px; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1px; background: var(--line);
+  border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.stat { background: var(--panel); padding: 10px 12px; display: grid; gap: 2px; }
+.stat b { font-family: var(--mono); font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 12px; color: var(--muted); }
+.stat i { font-style: normal; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .main { grid-template-columns: minmax(0, 1fr); } }
+.canvas { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; position: relative; overflow: hidden; }
+.canvas svg { display: block; width: 100%; height: min(72vh, 760px); min-height: 420px; touch-action: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.legend div { display: flex; gap: 8px; align-items: center; }
+.legend svg { width: 28px; height: 10px; min-height: 0; }
+.ramp { width: 90px; height: 8px; border-radius: 2px; background: linear-gradient(90deg, var(--node-lo), var(--node-hi)); border: 1px solid var(--node-stroke); }
+.legend .mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.hint { position: absolute; right: 10px; top: 8px; font-size: 12px; color: var(--muted); pointer-events: none; }
+
+aside { display: grid; gap: 12px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.card h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; }
+.card h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 10px 0 4px; font-weight: 500; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+td, th { padding: 3px 4px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: 11px; }
+td.n, th.n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.click { cursor: pointer; }
+tr.click:hover td { background: color-mix(in srgb, var(--sel) 8%, transparent); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: var(--mono); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.tag { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; }
+.tag.both { color: var(--both); } .tag.trace { color: var(--trace); } .tag.corr { color: var(--corr); } .tag.none { color: var(--muted); }
+.lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.name { word-break: break-word; }
+
+.edge { fill: none; stroke-linecap: round; }
+.edge.trace { stroke: var(--trace); }
+.edge.corr { stroke: var(--corr); stroke-dasharray: 5 4; }
+.edge.both { stroke: var(--both); }
+.node circle { stroke: var(--node-stroke); stroke-width: 1.2; cursor: grab; }
+.node text { font-family: var(--mono); font-size: 10px; fill: var(--fg); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; pointer-events: none; }
+.node.rc circle { stroke-width: 2.4; }
+.dim { opacity: 0.12; }
+.node.sel circle { stroke: var(--sel); stroke-width: 3; }
+.edge.hl { stroke-width: 4 !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Trace vs score coupling</h1>
+    <p>Microservices with their mean anomaly score, linked two ways: by calls observed in traces and by how strongly their anomaly scores move together over SplitRCA test runs. Edge colour shows where the two graphs agree.</p>
+  </header>
+
+  <div class="controls" role="group" aria-label="Graph settings">
+    <div class="ctl"><span>Dataset</span><div class="seg" id="ds"></div></div>
+    <div class="ctl"><span>Period</span><div class="seg" id="seg"></div></div>
+    <div class="ctl"><span>Score</span>
+      <select id="score"><option value="ad_score_hist">detection score</option><option value="z_raw_hist">RCA z-score</option></select></div>
+    <div class="ctl"><span>Correlation method</span>
+      <select id="method">
+        <option value="pearson">Pearson</option><option value="spearman">Spearman</option>
+        <option value="lagxcorr">lagged cross-corr (±30 s)</option><option value="partial">partial corr</option>
+        <option value="coexceed">co-exceedance</option>
+      </select></div>
+    <div class="ctl"><span>Trace edge: seen in ≥ share of runs</span>
+      <div class="range"><input type="range" id="traceMin" min="0.05" max="1" step="0.05" value="0.5"><output id="traceMinOut"></output></div></div>
+    <div class="ctl"><span>Correlation edges: strongest K</span>
+      <div class="range"><input type="range" id="k" min="1" max="100" step="1" value="10"><output id="kOut"></output></div></div>
+    <div class="ctl"><span>&nbsp;</span>
+      <label class="chk"><input type="checkbox" id="matchK" checked> K = number of trace edges</label></div>
+    <div class="ctl"><span>&nbsp;</span>
+      <label class="chk"><input type="checkbox" id="sig"> only t ≥ 3 above run-shuffled null</label></div>
+    <div class="ctl"><span>Layout follows</span><div class="seg" id="layout"></div></div>
+    <div class="ctl"><span>&nbsp;</span><button class="plain" id="relayout" type="button">Re-run layout</button></div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="main">
+    <div class="canvas">
+      <svg id="graph" role="img" aria-label="Service graph with trace and correlation edges"></svg>
+      <div class="hint">drag nodes · scroll to zoom · click for details</div>
+      <div class="legend">
+        <div><svg viewBox="0 0 28 10"><line x1="2" y1="5" x2="26" y2="5" stroke="var(--both)" stroke-width="3"/></svg>in both graphs</div>
+        <div><svg viewBox="0 0 28 10"><line x1="2" y1="5" x2="26" y2="5" stroke="var(--trace)" stroke-width="2"/></svg>trace only</div>
+        <div><svg viewBox="0 0 28 10"><line x1="2" y1="5" x2="26" y2="5" stroke="var(--corr)" stroke-width="2" stroke-dasharray="5 4"/></svg>score correlation only</div>
+        <div><span class="mono" id="rampLo"></span><div class="ramp"></div><span class="mono" id="rampHi"></span></div>
+        <div class="mono">node fill = mean score in period · thick ring = was a root cause</div>
+      </div>
+    </div>
+    <aside>
+      <div class="card" id="detail"><h2>Details</h2><p>Click a service or hover an edge to see its scores, trace calls and strongest score relations.</p></div>
+    </aside>
+  </div>
+
+  <div class="lists">
+    <div class="card"><h2>Strongest correlations without a trace edge</h2><table id="corrOnly"></table></div>
+    <div class="card"><h2>Trace edges with the weakest correlation</h2><table id="traceOnly"></table></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script>
+const DATA = __DATA__;
+const DATASETS = Object.keys(DATA);
+const st = { ds: DATASETS.includes("RE2-TT") ? "RE2-TT" : DATASETS[0], seg: "fault", score: "ad_score_hist", method: "pearson",
+  traceMin: 0.5, k: 10, matchK: true, sig: false, layout: "trace", selected: null };
+const pos = {};  // layout positions per dataset + layout mode
+const short = n => n.replace(/^ts-/, "").replace(/-service$/, "").replace(/service$/, "");
+const fmt = (x, d = 3) => x == null ? "–" : (+x).toFixed(d);
+const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+function segButtons(id, opts, key) {
+  const el = document.getElementById(id);
+  el.innerHTML = "";
+  for (const [v, label] of opts) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label; b.setAttribute("aria-pressed", st[key] === v);
+    b.onclick = () => { st[key] = v; for (const x of el.children) x.setAttribute("aria-pressed", x === b);
+      if (key === "ds") st.selected = null; render(key === "ds" || key === "layout"); };
+    el.appendChild(b);
+  }
+}
+segButtons("ds", DATASETS.map(d => [d, d]), "ds");
+segButtons("seg", [["normal", "normal"], ["fault", "after injection"]], "seg");
+segButtons("layout", [["trace", "traces"], ["corr", "correlation"]], "layout");
+for (const id of ["score", "method"]) document.getElementById(id).onchange = e => { st[id] = e.target.value; render(st.layout === "corr"); };
+document.getElementById("traceMin").oninput = e => { st.traceMin = +e.target.value; render(false); };
+document.getElementById("k").oninput = e => { st.k = +e.target.value; st.matchK = false; document.getElementById("matchK").checked = false; render(false); };
+document.getElementById("matchK").onchange = e => { st.matchK = e.target.checked; render(false); };
+document.getElementById("sig").onchange = e => { st.sig = e.target.checked; render(false); };
+document.getElementById("relayout").onclick = () => { delete pos[st.ds + st.layout]; render(true); };
+
+// ---------------------------------------------------------------- edges
+function edgeSets() {
+  const D = DATA[st.ds], P = D.pairs.length, tr = D.trace[st.seg], R = D.rel[st.score][st.seg][st.method];
+  const trace = new Set();
+  for (let p = 0; p < P; p++) if (tr[p] != null && tr[p] >= st.traceMin) trace.add(p);
+  const cand = [];
+  for (let p = 0; p < P; p++) if (R.obs[p] != null && (!st.sig || (R.t[p] != null && R.t[p] >= 3))) cand.push(p);
+  cand.sort((a, b) => R.obs[b] - R.obs[a]);
+  const kInput = document.getElementById("k");
+  kInput.max = Math.max(1, Math.min(P, Math.max(3 * trace.size, 30)));
+  const k = st.matchK ? Math.max(1, trace.size) : Math.min(st.k, +kInput.max);
+  kInput.value = k; document.getElementById("kOut").textContent = k;
+  document.getElementById("traceMinOut").textContent = st.traceMin.toFixed(2);
+  const corr = new Set(cand.slice(0, k));
+  return { D, R, trace, corr, cand, P };
+}
+
+// ---------------------------------------------------------------- layout
+const svg = d3.select("#graph"), root = svg.append("g"), gE = root.append("g"), gN = root.append("g");
+const zoom = d3.zoom().scaleExtent([0.2, 6]).on("zoom", e => root.attr("transform", e.transform));
+svg.call(zoom).on("dblclick.zoom", null);
+svg.append("defs").html(["trace", "both"].map(c =>
+  `<marker id="arr-${c}" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+     <path d="M0,1 L10,5 L0,9 z" fill="var(--${c})"/></marker>`).join(""));
+
+function layoutNodes(E) {
+  const key = st.ds + st.layout;
+  const D = E.D, n = D.nodes.length;
+  if (pos[key]) return pos[key];
+  const links = [...(st.layout === "trace" ? traceLayoutEdges(E) : E.corr)].map(p => ({ source: D.pairs[p][0], target: D.pairs[p][1] }));
+  const nodes = D.nodes.map((d, i) => ({ i }));
+  const sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).distance(n > 30 ? 75 : 90).strength(0.5))
+    .force("charge", d3.forceManyBody().strength(n > 30 ? -260 : -400))
+    .force("collide", d3.forceCollide(n > 30 ? 22 : 30))
+    .force("x", d3.forceX(0).strength(0.05)).force("y", d3.forceY(0).strength(0.07)).stop();
+  for (let i = 0; i < 400; i++) sim.tick();
+  pos[key] = nodes.map(d => [d.x, d.y]);
+  return pos[key];
+}
+function traceLayoutEdges(E) {  // call graph from both periods, independent of the slider
+  const D = E.D, s = new Set();
+  for (const seg of ["normal", "fault"]) D.trace[seg].forEach((v, p) => { if (v != null && v >= 0.5) s.add(p); });
+  return s;
+}
+function fit(P) {
+  const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+  const box = svg.node().getBoundingClientRect();
+  const w = Math.max(...xs) - Math.min(...xs) + 120, h = Math.max(...ys) - Math.min(...ys) + 80;
+  const s = Math.min(box.width / w, box.height / h, 2.2);
+  const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+  svg.call(zoom.transform, d3.zoomIdentity.translate(box.width / 2 - s * cx, box.height / 2 - s * cy).scale(s));
+}
+
+// ---------------------------------------------------------------- render
+let E;
+function render(relayout) {
+  E = edgeSets();
+  const D = E.D, P = layoutNodes(E);
+  const scores = D.nodes.map(d => d.score[st.score][st.seg]);
+  const all = D.nodes.flatMap(d => [d.score[st.score].normal, d.score[st.score].fault]);
+  const lo = d3.min(all), hi = d3.max(all);
+  const color = d3.scaleLinear().domain([lo, hi]).range([cssVar("--node-lo"), cssVar("--node-hi")]).clamp(true);
+  document.getElementById("rampLo").textContent = fmt(lo, 2);
+  document.getElementById("rampHi").textContent = fmt(hi, 2);
+
+  const pairs = new Set([...E.trace, ...E.corr]);
+  const edges = [...pairs].map(p => ({ p, cat: E.trace.has(p) && E.corr.has(p) ? "both" : E.trace.has(p) ? "trace" : "corr" }));
+  const n = D.nodes.length, r = n > 30 ? 7 : 11;
+  const wObs = d3.scaleLinear().domain([0, d3.max(edges, e => E.R.obs[e.p]) || 1]).range([1, 5]);
+
+  gE.selectAll("line").data(edges, e => e.p).join("line")
+    .attr("class", e => `edge ${e.cat}`)
+    .attr("stroke-width", e => e.cat === "trace" ? 1 + 2 * D.trace[st.seg][e.p] : wObs(E.R.obs[e.p]) + (e.cat === "both" ? 1 : 0))
+    .attr("marker-end", e => e.cat !== "corr" && D.caller[e.p] != null ? `url(#arr-${e.cat})` : null)
+    .on("mouseenter", (ev, e) => showEdge(e.p)).on("mouseleave", () => showDetail());
+
+  const node = gN.selectAll("g.node").data(D.nodes.map((d, i) => ({ ...d, i })), d => st.ds + d.name).join(enter => {
+    const g = enter.append("g").attr("class", "node");
+    g.append("circle"); g.append("text").attr("dy", "-0.9em").attr("text-anchor", "middle");
+    g.append("title");
+    return g;
+  });
+  node.classed("rc", d => d.rc_runs > 0).classed("sel", d => st.selected === d.i)
+    .on("click", (ev, d) => { st.selected = st.selected === d.i ? null : d.i; render(false); })
+    .call(d3.drag().on("drag", (ev, d) => { P[d.i] = [ev.x, ev.y]; place(P, r); }));
+  node.select("circle").attr("r", r).attr("fill", d => color(scores[d.i]));
+  node.select("text").text(d => short(d.name));
+  node.select("title").text(d => `${d.name}\nmean score ${fmt(scores[d.i])}`);
+  place(P, r);
+  highlight();
+  if (relayout) fit(P);
+  stats(); lists(); showDetail();
+}
+function place(P, r) {
+  const D = DATA[st.ds];
+  gN.selectAll("g.node").attr("transform", d => `translate(${P[d.i][0]},${P[d.i][1]})`);
+  gE.selectAll("line").each(function (e) {
+    const [a, b] = D.pairs[e.p], c = D.caller[e.p];
+    const [s, t] = c === b ? [b, a] : [a, b];  // draw caller -> callee
+    const dx = P[t][0] - P[s][0], dy = P[t][1] - P[s][1], L = Math.hypot(dx, dy) || 1;
+    d3.select(this).attr("x1", P[s][0]).attr("y1", P[s][1])
+      .attr("x2", P[t][0] - dx / L * (r + 2)).attr("y2", P[t][1] - dy / L * (r + 2));
+  });
+}
+function highlight() {
+  const D = DATA[st.ds], s = st.selected;
+  gN.selectAll("g.node").classed("dim", d => s != null && d.i !== s &&
+    !gE.selectAll("line").data().some(e => D.pairs[e.p].includes(s) && D.pairs[e.p].includes(d.i)));
+  gE.selectAll("line").classed("dim", e => s != null && !D.pairs[e.p].includes(s));
+}
+
+// ---------------------------------------------------------------- panels
+function stats() {
+  const both = [...E.corr].filter(p => E.trace.has(p)).length;
+  const union = E.trace.size + E.corr.size - both;
+  const base = E.trace.size / E.P;
+  const trObs = [], otherObs = [];
+  E.R.obs.forEach((v, p) => { if (v != null) (E.trace.has(p) ? trObs : otherObs).push(v); });
+  const items = [
+    [E.trace.size, `<i style="background:var(--trace)"></i>trace edges`],
+    [E.corr.size, `<i style="background:var(--corr)"></i>correlation edges`],
+    [both, `<i style="background:var(--both)"></i>in both`],
+    [union ? fmt(both / union, 2) : "–", "Jaccard overlap"],
+    [E.corr.size ? `${(100 * both / E.corr.size).toFixed(0)}%` : "–", `of correlation edges are calls (random ${(100 * base).toFixed(0)}%)`],
+    [`${fmt(d3.mean(trObs), 3)} / ${fmt(d3.mean(otherObs), 3)}`, "mean relation: trace pairs / other pairs"],
+  ];
+  document.getElementById("stats").innerHTML = items.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join("");
+}
+function pairRow(p) {
+  const D = DATA[st.ds], [a, b] = D.pairs[p];
+  return `<tr class="click" data-p="${p}"><td class="name">${short(D.nodes[a].name)} – ${short(D.nodes[b].name)}</td>
+    <td class="n">${fmt(E.R.obs[p])}</td><td class="n">${fmt(E.R.run_null[p])}</td><td class="n">${fmt(E.R.t[p], 1)}</td><td class="n">${fmt(D.trace[st.seg][p], 2)}</td></tr>`;
+}
+const HEAD = `<tr><th>pair</th><th class="n">relation</th><th class="n">run null</th><th class="n">t</th><th class="n">trace</th></tr>`;
+function lists() {
+  const corrOnly = E.cand.filter(p => !E.trace.has(p)).slice(0, 10);
+  const traceOnly = [...E.trace].filter(p => E.R.obs[p] != null).sort((a, b) => E.R.obs[a] - E.R.obs[b]).slice(0, 10);
+  for (const [id, rows] of [["corrOnly", corrOnly], ["traceOnly", traceOnly]]) {
+    const t = document.getElementById(id);
+    t.innerHTML = HEAD + (rows.length ? rows.map(pairRow).join("") : `<tr><td colspan="5">none at these settings</td></tr>`);
+    t.querySelectorAll("tr.click").forEach(tr => {
+      tr.onmouseenter = () => showEdge(+tr.dataset.p, true);
+      tr.onmouseleave = () => showDetail();
+    });
+  }
+}
+function cat(p) { return E.trace.has(p) && E.corr.has(p) ? "both" : E.trace.has(p) ? "trace" : E.corr.has(p) ? "corr" : "none"; }
+const CAT = { both: "in both", trace: "trace only", corr: "correlation only", none: "not shown" };
+function showEdge(p, fromList) {
+  const D = DATA[st.ds], [a, b] = D.pairs[p], c = D.caller[p];
+  gE.selectAll("line").classed("hl", e => e.p === p);
+  const dir = c == null ? "no calls seen" : `${short(D.nodes[c].name)} → ${short(D.nodes[c === a ? b : a].name)}`;
+  document.getElementById("detail").innerHTML = `<h2 class="name">${D.nodes[a].name} – ${D.nodes[b].name}</h2>
+    <span class="tag ${cat(p)}">${CAT[cat(p)]}</span>
+    <h3>score relation (${st.method}, ${st.seg})</h3>
+    <dl class="kv"><dt>mean relation</dt><dd>${fmt(E.R.obs[p])}</dd><dt>run-shuffled null</dt><dd>${fmt(E.R.run_null[p])}</dd>
+    <dt>t over null</dt><dd>${fmt(E.R.t[p], 1)}</dd><dt>rank</dt><dd>${E.cand.indexOf(p) + 1 || "–"} / ${E.cand.length}</dd></dl>
+    <h3>traces</h3>
+    <dl class="kv"><dt>share of runs with calls</dt><dd>${fmt(D.trace[st.seg][p], 2)}</dd><dt>direction</dt><dd>${dir}</dd></dl>
+    <h3>raw data</h3>
+    <dl class="kv"><dt>|corr| of raw latency</dt><dd>${fmt(D.raw_latency[st.seg][p])}</dd></dl>`;
+}
+function showDetail() {
+  gE.selectAll("line").classed("hl", false);
+  const el = document.getElementById("detail"), D = DATA[st.ds], i = st.selected;
+  if (i == null) {
+    el.innerHTML = `<h2>${st.ds}</h2><p>${D.nodes.length} services, ${D.n_samples} test runs. Each correlation value is the mean over runs of the ${st.method} relation between two services' anomaly scores in the ${st.seg === "fault" ? "period after fault injection" : "normal period before injection"}. Click a service for its neighbours, or hover an edge.</p>`;
+    return;
+  }
+  const d = D.nodes[i], s = d.score[st.score];
+  const mine = D.pairs.map((pr, p) => [pr, p]).filter(([pr]) => pr.includes(i));
+  const trace = mine.filter(([, p]) => (D.trace[st.seg][p] ?? 0) > 0).sort((x, y) => D.trace[st.seg][y[1]] - D.trace[st.seg][x[1]]);
+  const top = mine.filter(([, p]) => E.R.obs[p] != null).sort((x, y) => E.R.obs[y[1]] - E.R.obs[x[1]]).slice(0, 8);
+  const other = pr => short(D.nodes[pr[0] === i ? pr[1] : pr[0]].name);
+  el.innerHTML = `<h2 class="name">${d.name}</h2>
+    <dl class="kv"><dt>mean score, normal</dt><dd>${fmt(s.normal)}</dd><dt>mean score, after injection</dt><dd>${fmt(s.fault)}</dd>
+    <dt>change</dt><dd>${(s.fault - s.normal >= 0 ? "+" : "") + fmt(s.fault - s.normal)}</dd><dt>root cause in runs</dt><dd>${d.rc_runs}</dd></dl>
+    <h3>strongest score relations</h3>
+    <table>${top.map(([pr, p]) => `<tr><td class="name">${other(pr)}</td><td class="n">${fmt(E.R.obs[p])}</td><td><span class="tag ${cat(p)}">${CAT[cat(p)]}</span></td></tr>`).join("")}</table>
+    <h3>trace neighbours (share of runs)</h3>
+    <table>${trace.length ? trace.map(([pr, p]) => `<tr><td class="name">${D.caller[p] === i ? "→ " : "← "}${other(pr)}</td><td class="n">${fmt(D.trace[st.seg][p], 2)}</td></tr>`).join("")
+      : `<tr><td>no calls in traces</td></tr>`}</table>`;
+}
+
+render(true);
+window.addEventListener("resize", () => fit(pos[st.ds + st.layout]));
+</script>

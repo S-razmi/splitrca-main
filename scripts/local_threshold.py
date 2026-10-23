@@ -12,7 +12,7 @@ Every method uses one alarm signal (unlatched) for all metrics: step F1/Prec/Rec
 per-sample balanced labels, detection = first alarm at/after onset, FA rate = alarmed share
 of pre-onset steps, FA runs = share of runs with any pre-onset alarm.
 
-Usage: python scripts/local_threshold.py [--hot_quantile 0.99] [--max_cases N]
+Usage: python scripts/local_threshold.py --root outputs/v2.0 [--hot_quantile 0.99] [--max_cases N]
 """
 
 import argparse
@@ -36,19 +36,18 @@ from preprocess.misc import calibration_indices  # noqa: E402
 from scripts.onset_perturbation import read_args  # noqa: E402
 from utils.utils import freq_to_seconds  # noqa: E402
 
-DATASETS = ["RE2-OB", "RE2-TT", "RCABENCH"]
-METHODS = {
-    "SplitRCA": Path("outputs"),
-    "SplitRCA (centralized)": Path("outputs/centralized"),
-    "Last value": Path("outputs/forecast_baselines/last_value"),
-    "Moving average": Path("outputs/forecast_baselines/moving_average"),
-    "Drift": Path("outputs/forecast_baselines/drift"),
-    "EWMA": Path("outputs/forecast_baselines/ewma"),
-    "AR": Path("outputs/forecast_baselines/ar"),
-    "Z-score (normal data)": Path("outputs/forecast_baselines/zscore"),
-    "Z-score, no AD warm-up": Path("outputs/forecast_baselines/zscore_no_ad_warmup"),
+DATASETS = ["RE2-OB", "RE2-TT", "RCABENCH", "MICROCERL-BOOKINFO_MICROCERL-HIPSTER_MICROCERL-SOCKSHOP"]
+METHODS = {  # run folders relative to --root
+    "SplitRCA": Path("."),
+    "SplitRCA (centralized)": Path("centralized"),
+    "Last value": Path("forecast_baselines/last_value"),
+    "Moving average": Path("forecast_baselines/moving_average"),
+    "Drift": Path("forecast_baselines/drift"),
+    "EWMA": Path("forecast_baselines/ewma"),
+    "AR": Path("forecast_baselines/ar"),
+    "Z-score (normal data)": Path("forecast_baselines/zscore"),
+    "Z-score, no AD warm-up": Path("forecast_baselines/zscore_no_ad_warmup"),
 }
-OUT_DIR = Path("outputs/local_threshold")
 
 
 def latest_run(root: Path, dataset: str) -> Path:
@@ -116,6 +115,7 @@ def load_runs(path: Path, args, ref_mean):
                     "id": f"{ft}/{g.attrs['run']}",
                     "score": mean_scaled_node_score(err, mask, ref_mean),
                     "stored_score": torch.from_numpy(g["ad_score_hist"][:]),
+                    "stored_pred": g["step_pred"][:].astype(int),
                     "labels": g["labels"][:].astype(int).tolist(),
                     "onset": int(g.attrs["t_fault"]) - int(args.window_size),
                     "present": present,
@@ -181,29 +181,30 @@ def summarize(rows, freq_s):
 
 
 def evaluate_method(method, dataset, cli):
-    run = latest_run(METHODS[method], dataset)
+    run = latest_run(cli.root / METHODS[method], dataset)
     folds = sorted(p for p in run.iterdir() if p.is_dir())
-    if len(folds) != 3:
-        raise ValueError(f"Expected 3 folds in {run}, found {len(folds)}")
+    if not folds or len(folds) % 3:
+        raise ValueError(f"Expected 3 folds per repeat in {run}, found {len(folds)}")
     res = {"global": [], "local": []}
     node_rows = []
-    for fold in folds:
-        args = read_args(fold / "training_log.txt", {})
+    # Every (fold, sub-dataset) pair is one client with its own calibration split and fit.
+    units = [(fold, v) for fold in folds for v in sorted(fold.glob("node_loss_map_*_val.h5"))]
+    for fold, val_path in units:
+        args = read_args(fold / "training_log.txt")
         warmup, fa_target = int(args.warmup_steps), float(args.ad_fa_target)
-        val_path = next(fold.glob("node_loss_map_*_val.h5"))
         with h5py.File(val_path, "r") as f:
             n_val = sum(len(f[ft]) for ft in f.keys())
         calib_idx = calibration_indices(n_val, float(args.ad_calib_fraction), args.seed)
         ref_mean = calib_reference(val_path, args, calib_idx)
         registry, val = load_runs(val_path, args, ref_mean)
-        _, test = load_runs(next(fold.glob("node_loss_map_*_test.h5")), args, ref_mean)
+        _, test = load_runs(val_path.with_name(val_path.name.replace("_val.h5", "_test.h5")), args, ref_mean)
         calib = [val[i] for i in calib_idx]
 
         g_thr = global_threshold(calib, warmup, fa_target)
         fitted = torch.stack([r["monitored"] for r in calib]).any(dim=0)
         thresh, k = fit_fold(calib, registry, warmup, cli.hot_quantile)
         for n in torch.nonzero(fitted).flatten().tolist():
-            node_rows.append({"method": method, "dataset": dataset, "fold": fold.name,
+            node_rows.append({"method": method, "dataset": dataset, "fold": fold.name, "file": val_path.name,
                               "node": registry[n], "thresh": float(thresh[n]), "k": int(k[n])})
 
         for r in list(test.values())[: cli.max_cases]:
@@ -234,13 +235,16 @@ def evaluate_method(method, dataset, cli):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--root", type=Path, required=True, help="outputs folder holding the runs, e.g. outputs/v2.0")
     p.add_argument("--hot_quantile", type=float, default=0.99)
+    p.add_argument("--tag", default="", help="appended to the output file names")
     p.add_argument("--datasets", nargs="+", default=DATASETS)
     p.add_argument("--methods", nargs="+", default=list(METHODS))
     p.add_argument("--max_cases", type=int, default=None, help="test runs per fold, for smoke tests")
     cli = p.parse_args()
-    suffix = f"_q{cli.hot_quantile}" + ("_smoke" if cli.max_cases else "")
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = f"_q{cli.hot_quantile}{cli.tag}" + ("_smoke" if cli.max_cases else "")
+    out_dir = cli.root / "local_threshold"
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     rows, nodes = [], []
     for dataset in cli.datasets:
@@ -250,9 +254,9 @@ def main():
             rows += r
             nodes += n
     df = pd.DataFrame(rows)
-    df.to_csv(OUT_DIR / f"summary{suffix}.csv", index=False)
-    pd.DataFrame(nodes).to_csv(OUT_DIR / f"node_thresholds{suffix}.csv", index=False)
-    with open(OUT_DIR / f"summary{suffix}.md", "w") as fh:
+    df.to_csv(out_dir / f"summary{suffix}.csv", index=False)
+    pd.DataFrame(nodes).to_csv(out_dir / f"node_thresholds{suffix}.csv", index=False)
+    with open(out_dir / f"summary{suffix}.md", "w") as fh:
         fh.write(f"hot_quantile={cli.hot_quantile}; k column: median [min-max] over nodes\n\n")
         for dataset, part in df.groupby("dataset", sort=False):
             fh.write(f"### {dataset}\n\n{part.drop(columns='dataset').to_markdown(index=False, floatfmt='.3f')}\n\n")

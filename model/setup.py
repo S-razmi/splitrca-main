@@ -33,6 +33,7 @@ from preprocess.misc import (
     get_split_report,
     calibration_indices,
 )
+from preprocess.log_features import fill_fold_log_features
 from preprocess.data_normalization import (
     normalize_dataset_per_dataset_robust,
     normalize_dataset_per_run,
@@ -151,6 +152,9 @@ def prepare_datasets(
             train_ratio=train_ratio,
             test_gets_remainder=dataset_dir.name == "AIOPS-2020",
         )
+
+    # Fold-dependent log features: normal data = the train runs' pre-fault steps.
+    fill_fold_log_features(train_ds, [val_ds, test_ds])
 
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)

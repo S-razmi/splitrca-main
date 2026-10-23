@@ -11,6 +11,12 @@ from preprocess.misc import (
 )
 from pathlib import Path
 
+# Runs left out of a dataset ("fault/run" under the dataset root). RE2-OB: these runs have a
+# different service set (frontend-external has no metrics / extra frontend-check container).
+EXCLUDED_RUNS = {
+    "RE2-OB": {"checkoutservice_disk/2", "checkoutservice_disk/3", "checkoutservice_loss/3"},
+}
+
 
 @dataclass
 class Data:
@@ -80,6 +86,9 @@ class FaultsDataset(Dataset):
         for fault in faults_dir:
             # list of 15 graphs
             for path in sorted(fault.iterdir(), key=lambda p: p.name):
+                if f"{fault.name}/{path.name}" in EXCLUDED_RUNS.get(root.name, ()):
+                    print(f"Excluding run {fault.name}/{path.name} (EXCLUDED_RUNS)")
+                    continue
                 if from_cache:
                     seq_path = path / "sequence.h5"
                     if seq_path.exists():
@@ -91,7 +100,6 @@ class FaultsDataset(Dataset):
                         )
                         sequence = extract_samples(
                             fault_folder=fault_folder,
-                            logsts_path=path,
                             traces_path=fault_folder,
                             metrics_path=fault_folder,
                             save=True,
@@ -104,7 +112,6 @@ class FaultsDataset(Dataset):
                     )
                     sequence = extract_samples(
                         fault_folder=fault_folder,
-                        logsts_path=path,
                         traces_path=fault_folder,
                         metrics_path=fault_folder,
                         save=True,
@@ -159,6 +166,14 @@ class FaultsDataset(Dataset):
                 self.samples.append(data)
                 self.fault_ids.append(fault.name)
                 self.run_ids.append(path.name)
+
+        # Every run must have the same service nodes in the same order (runs are stacked per node).
+        for s, fault_id, run_id in zip(self.samples, self.fault_ids, self.run_ids):
+            if list(s.node_info) != list(self.samples[0].node_info):
+                raise ValueError(
+                    f"{root.name}/{fault_id}/{run_id}: service nodes {list(s.node_info)} differ from "
+                    f"{self.fault_ids[0]}/{self.run_ids[0]}: {list(self.samples[0].node_info)}"
+                )
         print(f"Loaded {len(self.samples)} sequences from {root}")
 
     def __len__(self):

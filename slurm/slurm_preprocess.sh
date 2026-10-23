@@ -42,14 +42,14 @@ DATASET="${DATASETS[$SLURM_ARRAY_TASK_ID]}"
 echo "============================================"
 echo " Array task : $SLURM_ARRAY_TASK_ID"
 echo " Dataset    : $DATASET"
-echo " Mode       : ${MODE:-full}"
+echo " Mode       : ${MODE:-extract}"
 echo " Workers    : ${NUM_WORKERS:-4}"
 echo " Input freq : ${INPUT_FREQ:-15s}"
 echo "============================================"
 
 python run_preprocess.py \
     --data_group "$DATASET" \
-    --mode "${MODE:-full}" \
+    --mode "${MODE:-extract}" \
     --num_workers "${NUM_WORKERS:-4}" \
     --input_freq "${INPUT_FREQ:-15s}"
 
