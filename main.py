@@ -52,30 +52,12 @@ def process_splitrca(
         print(f"  🚫 Excluding features: {args.exclude_features}")
 
         dataset = prepare_datasets(
-            dataset=dataset_dir,
-            batch_size=args.batch_size,
+            dataset_dir,
+            args,
             seed=split_seed,
-            train_ratio=args.split_ratio,
-            use_logs=args.use_logs,
-            use_traces=args.use_traces,
-            use_metrics=args.use_metrics,
-            from_cache=args.from_cache,
-            input_freq=args.input_freq,
-            exclude_features=args.exclude_features,
-            normalization_window_size=args.normalization_window_size,
-            normalization=args.normalization,
-            baseline_window=args.baseline_window,
-            spread_floor_frac=args.spread_floor_frac,
-            normalization_use_run_correction=args.normalization_use_run_correction,
-            normalization_use_train_global=args.normalization_use_train_global,
-            normalization_use_asinh=args.normalization_use_asinh,
             cv_fold=cv_fold,
-            calib_fraction=args.ad_calib_fraction,
-            calib_seed=args.seed,
+            exclude_features=args.exclude_features,
         )
-        if not dataset:
-            print(f"  ⚠️  No data loaded for {dataset_dir.name}, skipping.")
-            continue
 
         # 2. Build per-node models + server for this dataset
         clients, server, _ = setup_fn(dataset, args)
@@ -176,7 +158,7 @@ def parse_args():
     config_parser.add_argument(
         "--config",
         type=str,
-        default="configs/microcerl.yaml",
+        default="configs/aiops2020.yaml",
         help="Path to a YAML file of default argument values.",
     )
     config_args, _ = config_parser.parse_known_args()
@@ -239,7 +221,14 @@ def parse_args():
         torch.manual_seed(args.seed)
         torch.cuda.manual_seed(args.seed)
 
-    args.device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.device == "gpu":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "device: gpu, but CUDA is not available (pass --device cpu to run on CPU)"
+            )
+        args.device = "cuda"
+    elif args.device != "cpu":
+        raise ValueError(f"device must be 'gpu' or 'cpu', got {args.device!r}")
 
     if isinstance(args.data_group, list):
         args.data_group_name = "_".join(args.data_group)

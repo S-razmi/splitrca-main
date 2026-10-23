@@ -110,11 +110,11 @@ def normalize_dataset_per_dataset_zscore(
     val_ds,
     test_ds,
     spread_floor_frac,
-    margin=50,
-    baseline_window=150,
-    use_run_correction=True,
-    use_train_global=True,
-    use_asinh=True,
+    margin,
+    baseline_window,
+    use_run_correction,
+    use_train_global,
+    use_asinh,
 ):
     """
     Normalize each item using a single global scale learned from the
@@ -205,7 +205,7 @@ def normalize_dataset_per_dataset_zscore(
 
         return median, spread
 
-    def get_normal_statistics(ds, margin=50):
+    def get_normal_statistics(ds, margin):
         """
         Calculate global normalization statistics from all normal
         training observations, after removing each run's own baseline
@@ -336,7 +336,7 @@ def normalize_dataset_per_dataset_robust(
     train_ds,
     val_ds,
     test_ds,
-    margin=50,
+    margin,
 ):
     """
     Normalize each item using robust statistics calculated from
@@ -361,7 +361,7 @@ def normalize_dataset_per_dataset_robust(
         normalized_test_ds
     """
 
-    def get_normal_statistics(ds, margin=50):
+    def get_normal_statistics(ds, margin):
         """
         Calculate robust normalization statistics from all normal
         training observations in the dataset.

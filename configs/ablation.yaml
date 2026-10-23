@@ -1,7 +1,7 @@
 # Component ablations for the active trace-PageRank and detector paths.
 # Every experiment runs on every dataset below (unless it lists `datasets`), with
 # that dataset's own main config; `common` is applied to every job.
-# Each job: num_repeats repeats from the dataset config (5: seeds seed .. seed+4), each over all CV folds.
+# Each job: num_repeats repeats from the dataset config (seeds seed, seed+1, ...), each over all CV folds.
 datasets:
   RE2-OB: configs/re2-ob.yaml
   RE2-TT: configs/re2-tt.yaml
@@ -13,7 +13,7 @@ common:
   ad_use_persistence: true
   ad_use_quorum: true
   ad_latch_broadcasts: true
-  normalization_use_run_correction: true
+  normalization_use_run_correction: false
   normalization_use_train_global: true
   normalization_use_asinh: true
 experiments:

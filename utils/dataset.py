@@ -11,12 +11,6 @@ from preprocess.misc import (
 )
 from pathlib import Path
 
-# Runs left out of a dataset ("fault/run" under the dataset root). RE2-OB: these runs have a
-# different service set (frontend-external has no metrics / extra frontend-check container).
-EXCLUDED_RUNS = {
-    "RE2-OB": {"checkoutservice_disk/2", "checkoutservice_disk/3", "checkoutservice_loss/3"},
-}
-
 
 @dataclass
 class Data:
@@ -64,12 +58,13 @@ class FaultsDataset(Dataset):
     def __init__(
         self,
         root,
-        from_cache=False,
-        input_freq="1min",
-        exclude_features=None,
-        use_logs=True,
-        use_traces=True,
-        use_metrics=True,
+        from_cache,
+        input_freq,
+        exclude_features,
+        use_logs,
+        use_traces,
+        use_metrics,
+        excluded_runs,
     ):
         self.samples = []
         self.fault_ids = []
@@ -83,11 +78,13 @@ class FaultsDataset(Dataset):
             key=lambda p: p.name,
         )
 
+        found_excluded = set()
         for fault in faults_dir:
             # list of 15 graphs
             for path in sorted(fault.iterdir(), key=lambda p: p.name):
-                if f"{fault.name}/{path.name}" in EXCLUDED_RUNS.get(root.name, ()):
-                    print(f"Excluding run {fault.name}/{path.name} (EXCLUDED_RUNS)")
+                if f"{fault.name}/{path.name}" in excluded_runs:
+                    print(f"Excluding run {fault.name}/{path.name} (excluded_runs)")
+                    found_excluded.add(f"{fault.name}/{path.name}")
                     continue
                 if from_cache:
                     seq_path = path / "sequence.h5"
@@ -166,6 +163,10 @@ class FaultsDataset(Dataset):
                 self.samples.append(data)
                 self.fault_ids.append(fault.name)
                 self.run_ids.append(path.name)
+
+        missing = set(excluded_runs) - found_excluded
+        if missing:
+            raise ValueError(f"{root.name}: excluded_runs not found in the dataset: {sorted(missing)}")
 
         # Every run must have the same service nodes in the same order (runs are stacked per node).
         for s, fault_id, run_id in zip(self.samples, self.fault_ids, self.run_ids):

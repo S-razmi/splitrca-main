@@ -920,7 +920,7 @@ class RCAClient:
           * RCA (triggered): same score, but the window starts
             rca_pre_trigger_sec before the first alarm — no ground truth.
         """
-        save_pickles = bool(getattr(self.args, "save_pickles", False))
+        save_pickles = bool(self.args.save_pickles)
         sample_diag_data = {} if save_pickles and save_dir else None
 
         window_size = self.args.window_size

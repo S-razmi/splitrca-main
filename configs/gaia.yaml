@@ -1,3 +1,7 @@
+# GAIA MicroSS memory anomalies (30 s steps; preprocess/gaia.py). Method settings are
+# those of configs/rcabench.yaml; only data-specific values (sampling rate, windows,
+# metric exclusions) differ. Logs are not preprocessed yet (use_logs: false).
+
 model: lstm
 device: gpu
 enable_fl: false
@@ -5,14 +9,19 @@ hidden: 64
 
 num_rounds: 1
 local_epoch: 5
-lr: 0.002
+lr: 0.005
 batch_size: 1
 seed: 123
-num_repeats: 5
+num_repeats: 1
 # Cross-validation: split every dataset into 3 partitions and run 3 folds,
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
-cross_validation: false
+cross_validation: true
+# Split used when cross_validation is false: manifest (the preprocessor's
+# dataset_manifest.json) or random (split_ratio).
+split_source: manifest
+# Random split only: the test set takes all runs left after train and val.
+split_test_gets_remainder: false
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3
@@ -30,6 +39,11 @@ outbase: outputs
 processed_dir: processed_data
 repeat: null
 data_group: [GAIA]
+# Runs left out of the dataset ("fault/run").
+excluded_runs: []
+# true: a node keeps only the features present in every training case (checked on val/test);
+# false: a node keeps every feature it has in any training case.
+features_in_every_case: true
 window_size: 5
 horizon: 1
 split_ratio: 0.4
@@ -43,6 +57,17 @@ input_freq: 30s
 # counters GAIA never populates for this cgroup/kernel. Excluding them keeps
 # every model from spending a feature slot and an error term on a constant.
 exclude_features:
+  # Trace features: only node-local ones are kept (each node sees only its own spans):
+  # trace-lat-mean/p95/p99/cv, trace-reqcount. Critical-path and edge features need
+  # other services' spans; same list in every config.
+  - trace-cp-contribution
+  - trace-cp-ratio
+  - trace-in-edge-cv
+  - trace-in-edge-p95
+  - trace-in-edge-reqcount
+  - trace-out-edge-cv
+  - trace-out-edge-p95
+  - trace-out-edge-reqcount
   - docker_cpu_core_16_pct
   - docker_cpu_core_16_ticks
   - docker_cpu_core_17_pct
@@ -88,12 +113,13 @@ exclude_features:
   - docker_network_outbound_errors
 
 normalization_window_size: 20
-# GAIA uses an explicit 3-step (90 second) pre-fault exclusion in model/setup.py.
 # Each case contains 120 normal steps followed by 20 fault steps.
 baseline_window: 60
+# Steps right before the fault left out of the per_dataset_zscore normal statistics.
+normalization_margin_steps: 3
 normalization: per_dataset_zscore
 spread_floor_frac: 0.05
-normalization_use_run_correction: true
+normalization_use_run_correction: false
 normalization_use_train_global: true
 normalization_use_asinh: true
 
@@ -118,7 +144,7 @@ z_std_floor: 0.001
 # A service broadcasts an alarm after k consecutive steps above its threshold;
 # RCA starts after node_alarm_count distinct services have broadcast.
 ad_threshold: local
-ad_node_quantile: 0.99
+ad_node_quantile: 0.95
 ad_fa_target: 0.05
 ad_calib_fraction: 0.25
 persist_k: 2
@@ -134,8 +160,8 @@ rca_pre_trigger_sec: 60
 rca_score: node_mean
 rca_feature_topk: null
 rca_feature_std_floor: null
-# rca_use_zscore: true standardizes the RCA node evidence (per node against its warm-up
-# steps for node_mean; per feature against the pre-onset steps for feature_topk);
+# rca_use_zscore: true standardizes the RCA node evidence against the error mean/std
+# of the calibration runs (per node for node_mean, per feature for feature_topk);
 # false ranks with the raw forecast error (ablation).
 rca_use_zscore: true
 ad_window: 3

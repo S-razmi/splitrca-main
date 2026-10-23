@@ -45,7 +45,7 @@ class AblationConfig:
             return cached
 
         cfg = cls()
-        config_path = getattr(args, "ablation_config", None)
+        config_path = args.ablation_config
         json_keys: set[str] = set()
         if config_path:
             with open(config_path) as f:
@@ -63,7 +63,7 @@ class AblationConfig:
                 if value is not None:
                     overrides[field_name] = value
 
-        if getattr(args, "disabled_signals", None):
+        if args.disabled_signals:
             enabled = dict(cfg.enabled_signals)
             for sig in args.disabled_signals:
                 if sig not in enabled:

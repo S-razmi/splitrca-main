@@ -13,7 +13,7 @@ from utils.utils import freq_to_seconds
 
 def _estimate_communication_cost(clients, rounds: int, args) -> int:
     """Approximate FL bytes exchanged for model sync/aggregation."""
-    if not getattr(args, "enable_fl", False):
+    if not args.enable_fl:
         return 0
     total_param_bytes = 0
     for client in clients:
@@ -236,7 +236,7 @@ def run_env(
             }
 
             all_round_fingerprints = (
-                {} if getattr(args, "save_pickles", False) else None
+                {} if args.save_pickles else None
             )
 
             _round_node_recon: dict = {}  # {client_name: {node_name: float}}
@@ -266,7 +266,7 @@ def run_env(
                     "per_node_val_loss", {}
                 )
 
-                if getattr(args, "eval_train", False):
+                if args.eval_train:
                     if recon_only:
                         train_eval_results = _with_nan_scores(
                             client.reconstruction_loss(loader_name="train_eval")
@@ -374,7 +374,7 @@ def run_env(
             w_train_avg_5 = weighted_avg("train_avg_5")
             w_train_trig_avg_5 = weighted_avg("train_trig_avg_5")
 
-            _eval_train_enabled = getattr(args, "eval_train", False)
+            _eval_train_enabled = args.eval_train
             print("-" * 75)
             print(f"Global Round {round_idx} Summary | Total Samples: {total_samples}")
             print(
@@ -467,7 +467,7 @@ def run_env(
             # Each node's weights are saved independently when its
             # validation reconstruction error improves vs. its own history.
             # ----------------------------------------------------
-            if not getattr(args, "load_weights", ""):
+            if not args.load_weights:
                 # Aggregate per-node recon across clients (average)
                 _node_recon_agg: dict = {}
                 for _client_node_recon in _round_node_recon.values():
@@ -502,7 +502,7 @@ def run_env(
                                 p: t.cpu().clone() for p, t in _sd.items()
                             }
                             _improved_nodes.append(f"{_node_name}({_avg_recon:.4f})")
-                            if getattr(args, "save_weights", False) and _weights_dir:
+                            if args.save_weights and _weights_dir:
                                 os.makedirs(_weights_dir, exist_ok=True)
                                 torch.save(
                                     _best_node_weights[_node_name],
@@ -515,7 +515,7 @@ def run_env(
                         f"  Best weights updated for {len(_improved_nodes)} node(s): {_summary}{_ellipsis}"
                         + (
                             f" → {_weights_dir}/"
-                            if getattr(args, "save_weights", False) and _weights_dir
+                            if args.save_weights and _weights_dir
                             else ""
                         )
                     )
@@ -527,7 +527,7 @@ def run_env(
     # the in-memory snapshot so that parallel SLURM jobs cannot interfere via a
     # shared checkpoint file. Train and val are not re-evaluated with them: the
     # val/train_eval results and node_loss_map files are those of the last round.
-    if _best_node_weights and not getattr(args, "load_weights", ""):
+    if _best_node_weights and not args.load_weights:
         print(
             f"\nRestoring best per-node weights from memory for test evaluation ({len(_best_node_weights)} nodes)..."
         )
@@ -538,7 +538,7 @@ def run_env(
     # -----------------------------------------------------------
     # Post-Training: Test Evaluation (only when --test is set)
     # -----------------------------------------------------------
-    if not getattr(args, "test", False):
+    if not args.test:
         return
 
     print(f"\n{'='*75}")

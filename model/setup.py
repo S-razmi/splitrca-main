@@ -45,12 +45,6 @@ from preprocess.data_normalization import (
 
 warnings.filterwarnings("ignore")
 
-# Datasets whose preprocessor writes the train/validation/test assignment into
-# dataset_manifest.json (instead of a random split at load time).
-MANIFEST_SPLIT_DATASETS = {"GAIA", "RCABENCH"}
-# Steps immediately before the fault excluded from per_dataset_zscore stats.
-NORMALIZATION_MARGIN_STEPS = {"GAIA": 3, "RCABENCH": 6}
-
 
 def _manifest_splits(dataset_dir: Path, dataset: FaultsDataset):
     manifest_path = dataset_dir / "dataset_manifest.json"
@@ -90,68 +84,45 @@ def _manifest_splits(dataset_dir: Path, dataset: FaultsDataset):
     )
 
 
-def prepare_datasets(
-    dataset,
-    normalization_window_size,
-    batch_size=1,
-    seed=None,
-    train_ratio=0.3,
-    use_logs=True,
-    use_traces=True,
-    use_metrics=True,
-    from_cache=False,
-    input_freq="1min",
-    exclude_features=None,
-    normalization="window",
-    baseline_window=150,
-    spread_floor_frac=None,
-    normalization_use_run_correction=True,
-    normalization_use_train_global=True,
-    normalization_use_asinh=True,
-    cv_fold=None,
-    calib_fraction=None,
-    calib_seed=None,
-):
+def prepare_datasets(dataset, args, seed, cv_fold, exclude_features):
     """
-    Load, split, and normalise a single dataset directory.
+    Load, split, and normalise a single dataset directory with the settings in `args` (the config).
     Returns splitedData = {dataset_name: {"train": ..., "val": ..., "test": ...}}
 
-    cv_fold: None for the regular split; otherwise the cross-validation fold
-    (0..2) — the dataset is partitioned into 3 parts (preprocess.misc.cv_partitions,
-    seeded by `seed`) and this fold trains/validates/tests on one part each.
-    This replaces the manifest split of MANIFEST_SPLIT_DATASETS as well.
-    calib_fraction / calib_seed: select the calibration val runs for the
-    calib_zscore / calib_minmax normalizations (same runs as the client's threshold).
+    seed: split seed; cv_fold: None for the split of args.split_source, otherwise the
+    cross-validation fold (0..2, preprocess.misc.cv_fold_split). exclude_features is passed
+    separately because tuning scripts use their own lists.
     """
     dataset_dir = Path(dataset)
     if not dataset_dir.exists():
-        print(f"⚠️ Skipping {dataset_dir}, not found")
-        return {}
+        raise FileNotFoundError(f"Dataset directory not found: {dataset_dir}")
 
     dataset = FaultsDataset(
         dataset_dir,
-        from_cache=from_cache,
-        input_freq=input_freq,
+        from_cache=args.from_cache,
+        input_freq=args.input_freq,
         exclude_features=exclude_features,
-        use_logs=use_logs,
-        use_traces=use_traces,
-        use_metrics=use_metrics,
+        use_logs=args.use_logs,
+        use_traces=args.use_traces,
+        use_metrics=args.use_metrics,
+        excluded_runs=args.excluded_runs,
     )
     if len(dataset) == 0:
-        print(f"⚠️ {dataset_dir.name}: dataset is empty, skipping")
-        return {}
+        raise ValueError(f"{dataset_dir.name}: dataset is empty")
 
     if cv_fold is not None:
         train_ds, val_ds, test_ds = cv_fold_split(dataset, seed=seed, fold=cv_fold)
-    elif dataset_dir.name in MANIFEST_SPLIT_DATASETS:
+    elif args.split_source == "manifest":
         train_ds, val_ds, test_ds = _manifest_splits(dataset_dir, dataset)
-    else:
+    elif args.split_source == "random":
         train_ds, val_ds, test_ds = sample_split(
             dataset,
             seed=seed,
-            train_ratio=train_ratio,
-            test_gets_remainder=dataset_dir.name == "AIOPS-2020",
+            train_ratio=args.split_ratio,
+            test_gets_remainder=args.split_test_gets_remainder,
         )
+    else:
+        raise ValueError(f"split_source must be 'manifest' or 'random', got {args.split_source!r}")
 
     # Fold-dependent log features: normal data = the train runs' pre-fault steps.
     fill_fold_log_features(train_ds, [val_ds, test_ds])
@@ -159,10 +130,11 @@ def prepare_datasets(
     # Build a split report BEFORE normalization (indices still line up with the raw dataset)
     split_report = get_split_report(train_ds, val_ds, test_ds, dataset)
 
+    normalization = args.normalization
     if normalization in ("zscore", "minmax", "rolling"):
         train_ds, val_ds, test_ds = normalize_dataset_per_run(
             train_ds, val_ds, test_ds, method=normalization,
-            window_size=normalization_window_size,
+            window_size=args.normalization_window_size,
         )
     elif normalization == "diff":
         train_ds, val_ds, test_ds = normalize_dataset_per_fault_diff(
@@ -173,28 +145,26 @@ def prepare_datasets(
             train_ds,
             val_ds,
             test_ds,
+            margin=args.normalization_margin_steps,
         )
     elif normalization == "per_dataset_zscore":
-        if spread_floor_frac is None:
+        if args.spread_floor_frac is None:
             raise ValueError(
                 "spread_floor_frac is required for normalization='per_dataset_zscore'"
             )
-        normalization_margin = NORMALIZATION_MARGIN_STEPS.get(dataset_dir.name, 50)
         train_ds, val_ds, test_ds = normalize_dataset_per_dataset_zscore(
             train_ds,
             val_ds,
             test_ds,
-            spread_floor_frac=spread_floor_frac,
-            margin=normalization_margin,
-            baseline_window=baseline_window,
-            use_run_correction=normalization_use_run_correction,
-            use_train_global=normalization_use_train_global,
-            use_asinh=normalization_use_asinh,
+            spread_floor_frac=args.spread_floor_frac,
+            margin=args.normalization_margin_steps,
+            baseline_window=args.baseline_window,
+            use_run_correction=args.normalization_use_run_correction,
+            use_train_global=args.normalization_use_train_global,
+            use_asinh=args.normalization_use_asinh,
         )
     elif normalization in ("calib_zscore", "calib_minmax"):
-        if calib_fraction is None or calib_seed is None:
-            raise ValueError(f"normalization={normalization!r} needs calib_fraction and calib_seed")
-        calib = calibration_indices(len(val_ds), calib_fraction, calib_seed)
+        calib = calibration_indices(len(val_ds), float(args.ad_calib_fraction), args.seed)
         train_ds, val_ds, test_ds = normalize_dataset_calib(
             train_ds, val_ds, test_ds, calib, method=normalization.removeprefix("calib_")
         )
@@ -211,13 +181,9 @@ def prepare_datasets(
     # collate_sequence processes exactly one sequence at a time (stateful rolling
     # window logic in client.py is incompatible with true batching).  Any
     # batch_size > 1 would silently drop all but the first sample per batch.
-    if batch_size != 1:
-        import warnings
-
-        warnings.warn(
-            f"batch_size={batch_size} is ignored: collate_sequence processes one "
-            "sequence at a time. DataLoaders will use batch_size=1.",
-            stacklevel=2,
+    if args.batch_size != 1:
+        raise ValueError(
+            f"batch_size={args.batch_size}: collate_sequence processes one sequence at a time; set batch_size: 1"
         )
     train_loader = DataLoader(
         train_ds, batch_size=1, shuffle=True, collate_fn=collate_sequence
@@ -357,7 +323,7 @@ def setup_devices(splited_data, args):
         print(f"  [{ds}] Node registry ({len(node_registry)} service nodes)")
 
         # --- Per-node available feature indices (empty dict = use all features) ---
-        require_every_case = ds == "GAIA"
+        require_every_case = args.features_in_every_case
         node_feature_indices = collect_node_feature_indices(
             splited_data[ds]["train"], require_every_case=require_every_case
         )

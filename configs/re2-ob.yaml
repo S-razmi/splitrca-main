@@ -25,6 +25,11 @@ num_repeats: 1
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
 cross_validation: true
+# Split used when cross_validation is false: manifest (the preprocessor's
+# dataset_manifest.json) or random (split_ratio).
+split_source: random
+# Random split only: the test set takes all runs left after train and val.
+split_test_gets_remainder: false
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3
@@ -47,6 +52,15 @@ outbase: outputs
 processed_dir: processed_data
 repeat: null
 data_group: [RE2-OB]
+# Runs left out of the dataset ("fault/run"): these RE2-OB runs have a different service
+# set (frontend-external has no metrics / extra frontend-check container).
+excluded_runs: 
+  - checkoutservice_disk/2
+  - checkoutservice_disk/3
+  - checkoutservice_loss/3
+# true: a node keeps only the features present in every training case (checked on val/test);
+# false: a node keeps every feature it has in any training case.
+features_in_every_case: false
 window_size: 200
 horizon: 1
 split_ratio: 0.4
@@ -88,6 +102,8 @@ exclude_features:
 # ── Normalization ────────────────────────────────────────────────────────
 normalization_window_size: 100
 baseline_window: 371
+# Steps right before the fault left out of the per_dataset_zscore normal statistics.
+normalization_margin_steps: 50
 normalization: per_dataset_zscore
 # per_dataset_zscore: each run's early-window IQR is floored at this fraction
 # of the feature's pooled raw std over normal training data, and the final

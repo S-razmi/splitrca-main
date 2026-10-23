@@ -71,7 +71,7 @@ def setup_centralized(splited_data, args):
 
         node_registry = collect_all_nodes(dataloaders["train"])
         # Same per-node feature selection as splitrca (model.setup.setup_devices).
-        require_every_case = ds == "GAIA"
+        require_every_case = args.features_in_every_case
         node_feature_indices = collect_node_feature_indices(
             dataloaders["train"], require_every_case=require_every_case
         )

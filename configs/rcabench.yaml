@@ -18,6 +18,11 @@ num_repeats: 1
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
 cross_validation: true
+# Split used when cross_validation is false: manifest (the preprocessor's
+# dataset_manifest.json) or random (split_ratio).
+split_source: manifest
+# Random split only: the test set takes all runs left after train and val.
+split_test_gets_remainder: false
 weight_decay: 0.0001
 lr_factor: 0.2
 lr_patience: 3
@@ -35,6 +40,11 @@ outbase: outputs
 processed_dir: processed_data
 repeat: null
 data_group: [RCABENCH]
+# Runs left out of the dataset ("fault/run").
+excluded_runs: []
+# true: a node keeps only the features present in every training case (checked on val/test);
+# false: a node keeps every feature it has in any training case.
+features_in_every_case: false
 window_size: 6
 horizon: 1
 split_ratio: 0.4
@@ -72,6 +82,8 @@ exclude_features:
 
 normalization_window_size: 12
 baseline_window: 30
+# Steps right before the fault left out of the per_dataset_zscore normal statistics.
+normalization_margin_steps: 6
 normalization: per_dataset_zscore
 spread_floor_frac: 0.05
 normalization_use_run_correction: false
