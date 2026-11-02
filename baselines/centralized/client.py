@@ -14,7 +14,7 @@ unchanged from model/client.py.
 import numpy as np
 import torch
 
-from model.client import RCAClient
+from model.client import RCAClient, present_in_run
 
 # Key of the single joint model in node_models / weights. run_env selects best
 # weights per key of per_node_val_loss, so the joint model is selected by the
@@ -66,10 +66,10 @@ class CentralizedRCAClient(RCAClient):
             start += width
         self.num_joint_features = start
 
-    def _joint_series(self, x, node_info):
-        """[T, N, F] sample tensor -> ([T, F_joint] joint series, [N_registry] present).
+    def _joint_series(self, x, sample):
+        """[T, N, F] tensor of `sample` -> ([T, F_joint] joint series, [N_registry] present).
 
-        A registry node absent from this sample (or without features) is not
+        A registry node absent from this sample (present_in_run) is not
         present: its columns are zero — the normalized mean — and it is
         excluded from the loss and from every score, as in splitrca.
         """
@@ -77,9 +77,9 @@ class CentralizedRCAClient(RCAClient):
         present = torch.zeros(len(self.node_registry), dtype=torch.bool)
         for reg_idx, name in enumerate(self.node_registry):
             feat_idx = self.node_feature_indices[name]
-            if name not in node_info or not feat_idx:
+            if not present_in_run(sample, name, feat_idx):
                 continue
-            joint[:, self.node_slices[name]] = x[:, node_info[name][0], feat_idx]
+            joint[:, self.node_slices[name]] = x[:, sample.node_info[name][0], feat_idx]
             present[reg_idx] = True
         return joint, present
 
@@ -129,7 +129,7 @@ class CentralizedRCAClient(RCAClient):
                     x = self._baseline_shift(sample, x)
 
                 # Same normal segment as splitrca: x[: t_f - 10]
-                joint, present = self._joint_series(x[: t_f - 10], sample.node_info)
+                joint, present = self._joint_series(x[: t_f - 10], sample)
                 if not present.any():
                     raise RuntimeError(
                         f"No registry node present in training sample {sample.run}"
@@ -213,7 +213,7 @@ class CentralizedRCAClient(RCAClient):
                 t_fault = fault_idx[0].item()
                 node_info = sample.node_info
 
-                joint, present = self._joint_series(seq, node_info)
+                joint, present = self._joint_series(seq, sample)
                 windows = self._windows(joint)
                 raw_output = torch.cat(
                     [

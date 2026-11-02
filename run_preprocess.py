@@ -15,7 +15,10 @@ from preprocess.misc import get_processed_path
 from preprocess.aiops2020 import preprocess_aiops2020
 from preprocess.gaia import preprocess_gaia
 from preprocess.rcabench import INPUT_FREQ as RCABENCH_INPUT_FREQ, preprocess_rcabench
-from preprocess.microcerl import INPUT_FREQ as MICROCERL_INPUT_FREQ, preprocess_microcerl
+from preprocess.microcerl import (
+    INPUT_FREQ as MICROCERL_INPUT_FREQ,
+    preprocess_microcerl,
+)
 
 
 def process_run(task, processed_dir, input_freq):
@@ -158,7 +161,10 @@ def main(args):
         runs = sorted(run for run, _ in tasks if run.parent.parent == experiment_name)
         if not runs:
             continue
-        map_path = get_processed_path(runs[0], args.processed_dir).parent.parent / TEMPLATE_MAP_FILE
+        map_path = (
+            get_processed_path(runs[0], args.processed_dir).parent.parent
+            / TEMPLATE_MAP_FILE
+        )
         if map_path.exists() and not args.overwrite:
             print(f"Reusing {map_path}")
             continue
@@ -280,7 +286,7 @@ if __name__ == "__main__":
         nargs="+",
         help="specify the group of datasets",
         type=str,
-        default=["rcabench"],
+        default=["microcerl"],
     )
     parser.add_argument(
         "--mode",

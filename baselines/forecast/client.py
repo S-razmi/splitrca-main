@@ -22,7 +22,7 @@ import math
 
 import torch
 
-from model.client import RCAClient
+from model.client import RCAClient, present_in_run
 
 FORECASTERS = ("last_value", "moving_average", "drift", "ewma", "ar", "zscore")
 
@@ -78,7 +78,7 @@ class ForecastBaselineClient(RCAClient):
                 raise RuntimeError(f"No injection point for the sample {sample.run}")
             normal = sample.x[: fault_idx[0].item() - 10]
             for name in self.node_registry:
-                if name in sample.node_info:
+                if present_in_run(sample, name, self.node_feature_indices[name]):
                     idx = sample.node_info[name][0]
                     parts[name].append(normal[:, idx, self.node_feature_indices[name]])
         for name, p in parts.items():
@@ -173,7 +173,7 @@ class ForecastBaselineClient(RCAClient):
             present = torch.zeros(num_registry, dtype=torch.bool)
             for reg_idx, name in enumerate(self.node_registry):
                 feat_idx = self.node_feature_indices[name]
-                if name not in node_info or not feat_idx:
+                if not present_in_run(sample, name, feat_idx):
                     continue
                 present[reg_idx] = True
                 x = seq[:, node_info[name][0], feat_idx]

@@ -255,6 +255,9 @@ def metric_tensor(case: MicroCERLCase, nodes: list[str]):
         n, f = nodes.index(node), METRIC_FEATURES.index(feat)
         x[:, n, f] = values[col].to_numpy()
         mask[n, f] = True
+    # A deployment with no running pod is exported as all-zero columns (0 CPU, 0 MB memory):
+    # mark it as having no metrics in this case, the same as a deployment without columns.
+    mask[(x == 0).all(axis=(0, 2))] = False
     return x, mask, start
 
 
