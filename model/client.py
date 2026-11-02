@@ -15,6 +15,9 @@ from model.scoring import (
     raw_error_scores,
     detect,
     fit_local_threshold,
+    fit_spot,
+    spot_peaks,
+    spot_stream,
     first_true,
     rank_nodes,
     feature_topk_zscore,
@@ -166,6 +169,14 @@ def get_recon_method(model_name, horizon: int = 1):
 # (cache / usage / working set) shifting together as they do between real runs.
 
 
+def present_in_run(sample, node_name, feat_idx):
+    """A node is present in a run iff it is in the run's node_info and the run has at least one
+    of the features its model uses (node_feature_mask); otherwise its input is only placeholders."""
+    if node_name not in sample.node_info or not feat_idx:
+        return False
+    return bool(sample.node_feature_mask[sample.node_info[node_name][0], feat_idx].any())
+
+
 def normal_levels(x, normal_end, node_info, shift_idx):
     """{node: [len(shift_idx)] median of the selected features over x[:normal_end]}."""
     if normal_end < 1:
@@ -273,6 +284,8 @@ class RCAClient:
         self.train_nodes = None
         # Calibration-run error reference (score_calibration=calib_set), set in evaluate().
         self._calib_ref = None
+        # Per-node SPOT calibration states (ad_threshold=spot), set in _detection_threshold().
+        self._spot_fits = None
 
         # Baseline-shift augmentation (see fit_level_offset_distribution). The
         # offset distribution is fitted lazily on the first train() call.
@@ -405,8 +418,8 @@ class RCAClient:
                     node_opt = self.node_optimizers[node_name]
                     node_idx = node_info[node_name][0]
                     feat_idx = self.node_feature_indices[node_name]
-                    if not feat_idx:
-                        continue
+                    if not present_in_run(sample, node_name, feat_idx):
+                        continue  # no features of this node in this run
                     # Slice this node's features across the window
                     node_opt.zero_grad()
                     raw_output = node_model(input_windows[:, :, node_idx, feat_idx])
@@ -548,8 +561,8 @@ class RCAClient:
                     local_idx, _ = node_info[node_name]
                     node_model = self.node_models[node_name]
                     feat_idx = self.node_feature_indices[node_name]
-                    if not feat_idx:
-                        continue  # no available signal in this run's fitted feature axis
+                    if not present_in_run(sample, node_name, feat_idx):
+                        continue  # no features of this node in this run → absent
                     present[reg_idx] = True
                     raw_output = node_model(input_window[:, :, local_idx, feat_idx])
                     target = seq[window_size:, local_idx, feat_idx]
@@ -735,8 +748,7 @@ class RCAClient:
         if self.args.rca_score == "node_mean":
             return z_raw
         if self.args.score_calibration == "calib_set":
-            ref = self._calib_reference()
-            ref_mu, ref_sd = ref["sq_mu"], ref["sq_sd"]
+            ref_mu, ref_sd = self._run_reference("sq", feature_err, int(self.args.warmup_steps))
         else:
             if not 1 < int(onset) <= feature_err.shape[0]:
                 raise ValueError(f"onset must be in (1, T={feature_err.shape[0]}], got {onset}")
@@ -758,8 +770,8 @@ class RCAClient:
         std_floor = float(self.args.z_std_floor)
         if self.args.score_calibration == "per_run":
             return zscore_hist(per_step_nll, warmup, present, log=False, std_floor=std_floor)
-        ref = self._calib_reference()
-        z = (per_step_nll - ref["nll_mu"]) / ref["nll_sd"].clamp_min(std_floor)
+        nll_mu, nll_sd = self._run_reference("nll", per_step_nll, warmup)
+        z = (per_step_nll - nll_mu) / nll_sd.clamp_min(std_floor)
         z[:, ~present] = 0.0
         return z
 
@@ -777,7 +789,7 @@ class RCAClient:
         centered on the run's warm-up mean (per_run) or the calibration-run mean (calib_set)."""
         abs_err = feature_err.sqrt()
         if self.args.score_calibration == "calib_set":
-            ref_mean = self._calib_reference()["abs_mu"]
+            ref_mean, _ = self._run_reference("abs", abs_err, warmup)
         else:
             if not 0 < warmup < abs_err.shape[0]:
                 raise ValueError(f"warmup must be in (0, T={abs_err.shape[0]}), got {warmup}")
@@ -796,10 +808,25 @@ class RCAClient:
             raise RuntimeError("score_calibration=calib_set: _fit_calib_reference() has not run")
         return self._calib_ref
 
+    def _run_reference(self, stat, x, warmup):
+        """(mean, std) reference of `stat` (abs, sq or nll) for one run's x [T, N(, F)]: the
+        calibration-run values, except for nodes never present in a calibration run, which take
+        the mean/std of this run's first `warmup` steps (as score_calibration=per_run)."""
+        ref = self._calib_reference()
+        mu, sd = ref[f"{stat}_mu"].clone(), ref[f"{stat}_sd"].clone()
+        uncal = ~ref["calibrated"]
+        if uncal.any():
+            if not 1 < warmup < x.shape[0]:
+                raise ValueError(f"warmup must be in (1, T={x.shape[0]}), got {warmup}")
+            mu[uncal] = x[:warmup][:, uncal].mean(dim=0)
+            sd[uncal] = x[:warmup][:, uncal].std(dim=0)
+        return mu, sd
+
     def _fit_calib_reference(self):
         """Pool the forecast errors of the pre-fault steps [0, onset) of the calibration
         runs: per (node, feature) mean |err|, mean/std of the squared error, and per
-        node mean/std of the node error. Replaces the per-run warm-up/pre-onset references."""
+        node mean/std of the node error. Replaces the per-run warm-up/pre-onset references.
+        Nodes never present in a calibration run are marked uncalibrated (_run_reference)."""
         N = len(self.node_registry)
         sq_parts, mask_parts, nll_parts, present_parts = [], [], [], []
         for rec in self.infer("val", sample_indices=set(self._calib_indices())):
@@ -820,9 +847,8 @@ class RCAClient:
         has_features = torch.tensor(
             [bool(self.node_feature_indices[n]) for n in self.node_registry]
         )
-        missing = [self.node_registry[i] for i in range(N) if has_features[i] and node_count[i] == 0]
-        if missing:
-            raise ValueError(f"Nodes never present in the calibration runs: {missing}")
+        calibrated = (node_count > 0) | ~has_features  # featureless nodes are never present
+        uncalibrated = [self.node_registry[i] for i in range(N) if not calibrated[i]]
 
         def masked_mean_std(x, m):
             count = m.sum(dim=0).clamp_min(1)
@@ -830,14 +856,18 @@ class RCAClient:
             var = (((x - mu) ** 2) * m).sum(dim=0) / (count - 1).clamp_min(1)
             return mu, var.sqrt()
 
-        abs_mu, _ = masked_mean_std(sq.sqrt(), mask)
+        abs_mu, abs_sd = masked_mean_std(sq.sqrt(), mask)
         sq_mu, sq_sd = masked_mean_std(sq, mask)
         nll_mu, nll_sd = masked_mean_std(nll, pres)
         self._calib_ref = {
-            "abs_mu": abs_mu, "sq_mu": sq_mu, "sq_sd": sq_sd, "nll_mu": nll_mu, "nll_sd": nll_sd,
+            "abs_mu": abs_mu, "abs_sd": abs_sd, "sq_mu": sq_mu, "sq_sd": sq_sd,
+            "nll_mu": nll_mu, "nll_sd": nll_sd, "calibrated": calibrated,
         }
         print(f"  Score reference fitted on {len(sq_parts)} calibration runs "
               f"({int(node_count.max())} normal steps)")
+        if uncalibrated:
+            print(f"  {len(uncalibrated)} node(s) never present in the calibration runs use each "
+                  f"run's warm-up as reference: {uncalibrated}")
 
     def _detection_threshold(self):
         """Detection thresholds and persistence, fitted on the normal steps [warmup, onset) of the
@@ -846,10 +876,14 @@ class RCAClient:
             thresh = ad_node_quantile of its scores, k = longest run of consecutive steps above
             it + 1 (no calibration exceedance fires). Nodes never monitored get NaN / 0.
           * ad_threshold=global: one threshold, the (1 - ad_fa_target) quantile of the
-            max-over-monitored-nodes score, and k = persist_k for every node."""
+            max-over-monitored-nodes score, and k = persist_k for every node.
+          * ad_threshold=spot: per node, the SPOT initialization (fit_spot) on the same scores;
+            returns the initial z_q [N] and k [N] and keeps the states for _run_threshold().
+            A node with fewer than ad_spot_min_peaks peaks gets the local rule above instead.
+        Nodes without a fit here (k = 0) get their threshold from each run's warm-up (_run_threshold)."""
         mode = self.args.ad_threshold
-        if mode not in ("local", "global"):
-            raise ValueError(f"ad_threshold must be 'local' or 'global', got {mode!r}")
+        if mode not in ("local", "global", "spot"):
+            raise ValueError(f"ad_threshold must be 'local', 'global' or 'spot', got {mode!r}")
         warmup = int(self.args.warmup_steps)
         calib = set(self._calib_indices())
 
@@ -872,10 +906,42 @@ class RCAClient:
                   f"of {len(calib)}/{len(self.dataLoader['val'])} val runs)")
             return threshold, int(self.args.persist_k)
 
+        N = len(self.node_registry)
         quantile = float(self.args.ad_node_quantile)
         if not 0.0 < quantile < 1.0:
             raise ValueError(f"ad_node_quantile must be in (0, 1), got {quantile}")
-        N = len(self.node_registry)
+        if mode == "spot":
+            q, level = float(self.args.ad_spot_q), float(self.args.ad_spot_level)
+            min_peaks = int(self.args.ad_spot_min_peaks)
+            if not 0.0 < level < 1.0:
+                raise ValueError(f"ad_spot_level must be in (0, 1), got {level}")
+            if min_peaks < 2:
+                raise ValueError(f"ad_spot_min_peaks must be >= 2 (GPD has 2 parameters), got {min_peaks}")
+            thresh = torch.full((N,), float("nan"))
+            k = torch.zeros(N, dtype=torch.long)
+            self._spot_fits = [None] * N
+            few_peaks = []
+            for n in range(N):
+                runs = [sc[:, n] for sc, mon in normal if mon[n]]
+                if not runs:
+                    continue
+                if len(spot_peaks(runs, level)[2]) < min_peaks:
+                    thresh[n], k[n] = fit_local_threshold(runs, quantile)
+                    few_peaks.append(self.node_registry[n])
+                else:
+                    self._spot_fits[n] = fit_spot(runs, level, q, self.node_registry[n])
+                    thresh[n], k[n] = self._spot_fits[n]["z"], self._spot_fits[n]["k"]
+            fitted = k > 0
+            gammas = [f["gamma"] for f in self._spot_fits if f is not None]
+            print(f"  SPOT thresholds for {len(gammas)} nodes (q={q}, level={level}, normal steps "
+                  f"of {len(calib)}/{len(self.dataLoader['val'])} val runs); GPD shape median "
+                  f"{float(np.median(gammas)) if gammas else float('nan'):.3f}; persistence k median "
+                  f"{int(k[fitted].median())}, range [{int(k[fitted].min())}, {int(k[fitted].max())}]")
+            if few_peaks:
+                print(f"  {len(few_peaks)} node(s) with < {min_peaks} SPOT peaks use the {quantile} "
+                      f"quantile of their calibration scores: {few_peaks}")
+            return thresh, k
+
         thresh = torch.full((N,), float("nan"))
         k = torch.zeros(N, dtype=torch.long)
         for n in range(N):
@@ -889,6 +955,28 @@ class RCAClient:
               f"persistence k median {int(k[fitted].median())}, range "
               f"[{int(k[fitted].min())}, {int(k[fitted].max())}]")
         return thresh, k
+
+    def _run_threshold(self, ad_score, monitored, warmup, thresh, k):
+        """This run's detection (threshold [T, N], k [N]) from the calibration fit (thresh, k) of
+        _detection_threshold(); for ad_threshold=spot it is streamed along the run (spot_stream),
+        except for nodes that got the quantile rule (too few SPOT peaks), which stays fixed.
+        A monitored node without calibration fit (k = 0) takes the ad_node_quantile of its scores
+        on this run's warm-up and k = longest run above it + 1 (fit_local_threshold)."""
+        if self.args.ad_threshold == "global":
+            return thresh, k
+        quantile = float(self.args.ad_node_quantile)
+        if not 0.0 < quantile < 1.0:
+            raise ValueError(f"ad_node_quantile must be in (0, 1), got {quantile}")
+        run_thresh = thresh.to(ad_score.dtype).expand(ad_score.shape).clone()
+        run_k = k.clone()
+        for n in torch.nonzero(monitored, as_tuple=True)[0].tolist():
+            if k[n] == 0:
+                run_thresh[:, n], run_k[n] = fit_local_threshold([ad_score[:warmup, n]], quantile)
+            elif self.args.ad_threshold == "spot" and self._spot_fits[n] is not None:
+                run_thresh[:, n] = spot_stream(
+                    ad_score[:, n], self._spot_fits[n], warmup, float(self.args.ad_spot_q)
+                )
+        return run_thresh, run_k
 
     def evaluate(
         self,
@@ -904,7 +992,9 @@ class RCAClient:
         over its features of |error| minus the feature's mean over the run's first
         `warmup_steps` steps (score_calibration=per_run) or over the normal steps of
         the calibration runs (calib_set). Thresholds and persistence k come from
-        _detection_threshold() (per node for ad_threshold=local).
+        _detection_threshold() (per node for ad_threshold=local; for ad_threshold=spot the
+        threshold also moves along each run; nodes never monitored in calibration use the
+        run's warm-up, _run_threshold()).
           * Node alarm: a monitored service alarms while its score has been above
             its threshold for its k consecutive steps (never in the warm-up).
           * Per-step prediction: 1 iff at least node_alarm_count services alarm at
@@ -1024,7 +1114,10 @@ class RCAClient:
             )
 
             # --- Detection ---
-            service, _ = self._monitored_nodes(node_info, present)
+            service, monitored = self._monitored_nodes(node_info, present)
+            run_threshold, run_persist_k = self._run_threshold(
+                ad_score, monitored, warmup, ad_threshold, ad_persist_k
+            )
             # `trigger` marks every step at which >= node_alarm_count services hold
             # their persistence condition (unlatched). It is the per-step prediction
             # (MCC/F1/precision/recall, FA rate); its first step at or after injection
@@ -1036,12 +1129,12 @@ class RCAClient:
                 use_quorum=self.args.ad_use_quorum,
             )
             alarm, _ = detect(
-                ad_score, warmup, ad_threshold, ad_persist_k, present,
+                ad_score, warmup, run_threshold, run_persist_k, present,
                 service, node_alarm_count,
                 latch_broadcasts=self.args.ad_latch_broadcasts, **detect_kwargs,
             )
             trigger, stat = detect(
-                ad_score, warmup, ad_threshold, ad_persist_k, present,
+                ad_score, warmup, run_threshold, run_persist_k, present,
                 service, node_alarm_count, latch_broadcasts=False, **detect_kwargs,
             )
             step_pred = trigger

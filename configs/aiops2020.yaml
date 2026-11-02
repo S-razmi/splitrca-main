@@ -86,16 +86,26 @@ min_normal_eval_steps: 60
 z_std_floor: 0.001
 # Detection runs on each monitored service node. Node score = max over its
 # features of |forecast error| minus the feature's calibration-run mean.
-# ad_threshold: local (main method) — every node, on its own scores on the normal
-# steps of the calibration runs (a fixed random ad_calib_fraction of the
-# validation runs), sets its threshold to the ad_node_quantile of those scores and
-# its persistence k to the longest run of consecutive steps above it + 1, so no
-# calibration exceedance fires. No information is exchanged between nodes.
+# ad_threshold: spot (main method) — SPOT (Siffer et al., KDD 2017) per node: on its
+# own scores on the normal steps of the calibration runs (a fixed random
+# ad_calib_fraction of the validation runs) a Generalized Pareto is fitted to the
+# excesses over their ad_spot_level quantile t; the threshold is the score exceeded
+# with probability ad_spot_q under that tail. During each run the threshold is
+# updated online: steps between t and the threshold are added as peaks and the GPD
+# is refitted; alarm steps are not. Persistence k = longest calibration run above
+# the initial threshold + 1. A node with fewer than ad_spot_min_peaks calibration
+# peaks (too few scores for a GPD fit) uses the local rule below on its calibration
+# scores instead. No information is exchanged between nodes.
+# ad_threshold: local — same per-node fit, but the threshold is the fixed
+# ad_node_quantile of the node's calibration scores.
 # ad_threshold: global (ablation) — one threshold, the (1 - ad_fa_target)
 # quantile of the max-over-services score, and k = persist_k for every node.
 # A service broadcasts an alarm after k consecutive steps above its threshold;
 # RCA starts after node_alarm_count distinct services have broadcast.
-ad_threshold: local
+ad_threshold: spot
+ad_spot_q: 0.001
+ad_spot_level: 0.98
+ad_spot_min_peaks: 10
 ad_node_quantile: 0.95
 ad_fa_target: 0.05
 ad_calib_fraction: 0.25

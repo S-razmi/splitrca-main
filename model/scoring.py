@@ -7,6 +7,7 @@ per_run) or pooled over the calibration runs (score_calibration calib_set).
 
 import math
 
+import numpy as np
 import torch
 
 
@@ -128,8 +129,9 @@ def detect(
     """Detect independently at services, then aggregate their alarm broadcasts.
 
     Each monitored service alarms after its score has exceeded its threshold for
-    its persist_k consecutive steps. ``thresh`` / ``persist_k`` are one value for
-    all nodes or one per node ([N] tensors, the local thresholds). A broadcast is
+    its persist_k consecutive steps. ``thresh`` is one value for all nodes, one per
+    node ([N], local thresholds) or one per step and node ([T, N], streaming SPOT);
+    ``persist_k`` is one value or one per node ([N]). A broadcast is
     latched for the rest of the run if ``latch_broadcasts``. The system alarm (and
     triggered RCA) starts once ``node_alarm_count`` distinct services have broadcast.
 
@@ -146,10 +148,10 @@ def detect(
         raise ValueError(f"node_alarm_count must be >= 1, got {node_alarm_count}")
     if not 0 <= warmup <= T:
         raise ValueError(f"warmup must be in [0, T={T}], got {warmup}")
-    thresh = torch.as_tensor(thresh, dtype=z_log.dtype).expand(N)
+    thresh = torch.as_tensor(thresh, dtype=z_log.dtype).expand(T, N)
     persist_k = torch.as_tensor(persist_k, dtype=torch.long).expand(N)
     monitored = present.bool() & service.bool() if service_only else present.bool()
-    if torch.isnan(thresh[monitored]).any():
+    if torch.isnan(thresh[:, monitored]).any():
         raise ValueError("a monitored node has no threshold (never monitored in calibration)")
     if (persist_k[monitored] < 1).any():
         raise ValueError(f"persist_k must be >= 1, got {persist_k[monitored].tolist()}")
@@ -161,7 +163,8 @@ def detect(
     score = z_log.masked_fill(~monitored.unsqueeze(0), -math.inf)
     score[:warmup] = -math.inf
     k = persist_k if use_persistence else torch.ones_like(persist_k)
-    node_alarm = persistent_hot(score, thresh, k)
+    # only monitored nodes can alarm (persistent_hot counts k = 0, a node without a fit, as hot)
+    node_alarm = persistent_hot(score, thresh, k) & monitored.unsqueeze(0)
     node_broadcast = (
         torch.cummax(node_alarm.long(), dim=0).values.bool()
         if latch_broadcasts
@@ -172,9 +175,10 @@ def detect(
 
 
 def persistent_hot(score: torch.Tensor, thresh: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
-    """[T, N] bool: node n has scored above thresh[n] for the last k[n] steps (inclusive)."""
+    """[T, N] bool: node n has scored above its threshold for the last k[n] steps (inclusive).
+    thresh is [N] (fixed per node) or [T, N] (per step)."""
     T, N = score.shape
-    hot = (score > thresh.unsqueeze(0)).long()
+    hot = (score > thresh).long()
     csum = torch.cat([torch.zeros(1, N, dtype=torch.long), torch.cumsum(hot, dim=0)])
     t = torch.arange(T).unsqueeze(1)
     start = (t + 1 - k.unsqueeze(0)).clamp_min(0)
@@ -196,6 +200,83 @@ def longest_run(mask: torch.Tensor) -> int:
         run = run + 1 if v else 0
         longest = max(longest, run)
     return longest
+
+
+# ── SPOT (Siffer et al., "Anomaly Detection in Streams with Extreme Value Theory", KDD 2017) ──
+
+def fit_gpd(peaks: np.ndarray):
+    """MLE (gamma, sigma) of a Generalized Pareto fitted to the excesses `peaks` (> 0). Grimshaw's
+    reduction: for x = gamma / sigma the MLE gamma is mean(log(1 + x * peaks)); x is chosen on a grid."""
+    y_mean, y_max = float(peaks.mean()), float(peaks.max())
+    x = np.concatenate([
+        -np.geomspace(1e-4, 1.0, 200, endpoint=False) / y_max,  # gamma < 0 (needs 1 + x * y > 0)
+        np.geomspace(1e-4, 1e3, 400) / y_mean,                   # gamma > 0
+    ])
+    gamma = np.log1p(x[:, None] * peaks[None, :]).mean(axis=1)
+    loglik = -np.log(gamma / x) - gamma - 1  # profile log-likelihood per peak
+    loglik[gamma <= -1] = -np.inf  # the GPD likelihood is unbounded for gamma < -1
+    best = int(np.argmax(loglik))
+    # x -> 0 is the exponential tail (gamma = 0, sigma = mean excess, loglik = -log(mean) - 1)
+    if loglik[best] <= -math.log(y_mean) - 1:
+        return 0.0, y_mean
+    return float(gamma[best]), float(gamma[best] / x[best])
+
+
+def spot_quantile(t: float, gamma: float, sigma: float, n: int, n_peaks: int, q: float) -> float:
+    """SPOT threshold z_q: the value exceeded with probability q under the GPD tail above t
+    (n observations, n_peaks of them above t)."""
+    r = q * n / n_peaks
+    if gamma == 0.0:
+        return t - sigma * math.log(r)
+    return t + sigma / gamma * (r ** (-gamma) - 1)
+
+
+def spot_peaks(normal_runs, level: float):
+    """(pooled scores, t, peaks) of SPOT's initialization on normal scores (list of 1-D tensors):
+    t = level quantile of the pooled scores, peaks = the excesses over t."""
+    scores = torch.cat(normal_runs).double().numpy()
+    t = float(np.quantile(scores, level))
+    return scores, t, scores[scores > t] - t
+
+
+def fit_spot(normal_runs, level: float, q: float, name: str) -> dict:
+    """SPOT initialization of node `name` on its normal calibration scores (list of 1-D tensors, one
+    per run): t = level quantile, GPD on the excesses over t, z = z_q. Persistence k = longest run
+    of consecutive steps above z + 1 (as fit_local_threshold). Returns the SPOT state."""
+    scores, t, peaks = spot_peaks(normal_runs, level)
+    if len(peaks) < 2:
+        raise ValueError(
+            f"SPOT: node {name} needs >= 2 calibration peaks above t={t:.4g}, got {len(peaks)} "
+            f"({len(np.unique(scores))} distinct values in {len(scores)} normal scores, "
+            f"range [{scores.min():.4g}, {scores.max():.4g}])"
+        )
+    if q >= len(peaks) / len(scores):
+        raise ValueError(f"ad_spot_q={q} must be below the peak rate {len(peaks) / len(scores):.4g}")
+    gamma, sigma = fit_gpd(peaks)
+    z = spot_quantile(t, gamma, sigma, len(scores), len(peaks), q)
+    k = max(longest_run(r > z) for r in normal_runs) + 1
+    return {"t": t, "peaks": peaks, "n": len(scores), "z": z, "k": k, "gamma": gamma, "sigma": sigma}
+
+
+def spot_stream(score: torch.Tensor, fit: dict, start: int, q: float) -> torch.Tensor:
+    """[T] SPOT threshold of one node along a run (Algorithm 1), restarted from the calibration
+    state `fit`. From step `start` on: x > z is an alarm (no update); t < x <= z is a new peak
+    (GPD refit, z updated); else only n grows. thresh[i] is the z that step i is judged against."""
+    t, z, n = fit["t"], fit["z"], fit["n"]
+    peaks = list(fit["peaks"])
+    thresh = torch.full((len(score),), z, dtype=torch.float64)
+    for i, x in enumerate(score.tolist()):
+        if i < start:
+            continue
+        thresh[i] = z
+        if x > z:
+            continue
+        n += 1
+        if x > t:
+            peaks.append(x - t)
+            gamma, sigma = fit_gpd(np.array(peaks))
+            z = spot_quantile(t, gamma, sigma, n, len(peaks), q)
+    return thresh
 
 
 def step_alarms(

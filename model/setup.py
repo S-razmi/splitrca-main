@@ -220,16 +220,23 @@ def prepare_datasets(dataset, args, seed, cv_fold, exclude_features):
 def collect_all_nodes(train_loader):
     """
     Scan ALL training samples to build the full union of service-node names.
+    A node needs at least one available feature (node_feature_mask) in at least one training
+    sample; without one it has no data to train its model on and is left out (printed).
     Returns a sorted list of service node names for a deterministic, stable ordering.
     """
-    all_nodes = set()
+    all_nodes, no_features = set(), set()
     for sample in train_loader:
         if not sample:
             continue
-        node_info = sample[0].get("node_info", {})
+        node_info = sample[0].node_info
+        mask = sample[0].node_feature_mask
         for name, info in node_info.items():
             if info[1] == 1:  # is_service_node flag
-                all_nodes.add(name)
+                (all_nodes if mask[info[0]].any() else no_features).add(name)
+    no_features -= all_nodes
+    if no_features:
+        print(f"  Left out {len(no_features)} service node(s) with no feature in any training "
+              f"sample: {sorted(no_features)}")
     return sorted(all_nodes)
 
 
