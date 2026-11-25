@@ -41,6 +41,9 @@ DATASETS = {
     "MICROCERL-BOOKINFO": "processed_data/MICROCERL/MICROCERL-BOOKINFO",
     "MICROCERL-HIPSTER": "processed_data/MICROCERL/MICROCERL-HIPSTER",
     "MICROCERL-SOCKSHOP": "processed_data/MICROCERL/MICROCERL-SOCKSHOP",
+    "MICROCERL-BOOKINFO-ALL": "processed_data/MICROCERL/MICROCERL-BOOKINFO-ALL",
+    "MICROCERL-HIPSTER-ALL": "processed_data/MICROCERL/MICROCERL-HIPSTER-ALL",
+    "MICROCERL-SOCKSHOP-ALL": "processed_data/MICROCERL/MICROCERL-SOCKSHOP-ALL",
 }
 MICROCERL_SYSTEM = {v[0]: k for k, v in microcerl.SYSTEMS.items()}
 
@@ -292,9 +295,10 @@ def jobs_for(dataset: str, limit: int | None):
         return [(dataset, s, Path("data") / dataset / s.parent.parent.name / s.parent.name) for s in seqs]
     if dataset == "RCABENCH":
         return [(dataset, s, Path("data/rcabench") / s.parent.name) for s in seqs]
-    system = MICROCERL_SYSTEM[dataset]
+    all_apps = dataset.endswith(microcerl.ALL_SUFFIX)
+    system = MICROCERL_SYSTEM[dataset.removesuffix(microcerl.ALL_SUFFIX)]
     cases = microcerl.find_cases(Path("data/microcerl") / system, [])
-    nodes = microcerl.find_nodes(cases)
+    nodes = microcerl.find_nodes_all(cases) if all_apps else microcerl.find_nodes(cases)
     by_id = {c.case_id: c for c in cases}
     return [(dataset, s, (by_id[f"{s.parent.parent.name}_{s.parent.name}"], nodes)) for s in seqs]
 
