@@ -1,0 +1,44 @@
+# SplitRCA v3 agent protocol study (scripts/agent_protocol_study.py). One setting for every dataset.
+# L (rca_window) and pre_trigger (rca_pre_trigger_sec) come from each dataset's own config.
+protocol:
+  eps_rel: 0.001    # stop value = eps_rel x the agent's total start score (numerical, not tuned)
+  list_len: 5       # pods per report
+  d: 0.1            # message delay in seconds
+  link_alarm_severity: 2.0   # link alarm stand-in: an own link with severity above it (until the M5 detector)
+  link_check_sec: 30         # alarm mode: check window of the rolling link alarm (seconds)
+  link_check_min_calls: 5    # alarm mode: calls needed in the check window
+  forward:          # default protocol (forward-only plan, Section 2.6)
+    alpha: 0.6      # share of a pushed pod's score passed on
+    mu: 0.25        # blame per ln(weight)
+    blame_gate: 1.0 # blame on links with weight above it (1: no gate)
+    hops: 1         # an agent sends only at its own alarm start
+  two_round:        # comparison protocol (method spec Sections 5.3 to 6.2)
+    tau: 2.0        # strong limit: blame on links with severity above it
+    mu: 0.25
+    alpha: 0.6
+    beta: 0.3       # weight of callee -> caller edges (times the severity)
+    rounds: 2       # exchange rounds
+    cap: agent      # round cap counted from each agent's own start (incident: from the first start, as the reference)
+# Saved Nov 9 cv3 runs (node_loss_map_*_{val,test}.h5); settings are read from each run's repeats_avg_report.txt.
+runs:
+  RE2-OB: outputs/RE2-OB/trace_pagerank/20261109_124450_repeats1_cv3_seed123
+  RE2-TT: outputs/RE2-TT/trace_pagerank/20261109_124922_repeats1_cv3_seed123
+  RCABENCH: outputs/RCABENCH/trace_pagerank/20261109_132145_repeats1_cv3_seed123
+  MICROCERL: outputs/MICROCERL-BOOKINFO_MICROCERL-HIPSTER_MICROCERL-SOCKSHOP/trace_pagerank/20261109_123706_repeats1_cv3_seed123
+# Baselines without agent-to-agent messages, with the reference design values (protocol_stages_study.py).
+baselines:
+  mu: 0.25
+  blame_gate: 2.0
+  alpha: 0.6
+  beta: 0.3
+bootstrap: 2000
+# Alarm mode: rolling stand-in link alarm (plan feedback A6), mean of the last link_check_sec over the p95 of the RCA-window
+# length before it, with at least link_check_min_calls calls in the check window; threshold protocol.link_alarm_severity.
+# Link anomaly score (method spec 11.1, model/link_score.py); used with --blame link_score (forward protocol).
+link_score:
+  roll_sec: 30          # trailing window of the lat / err / drop series
+  min_calls: 5          # fewer calls in the window: lat and err unknown
+  floors: {lat: 0.001, err: 0.01, drop: 1.0}   # minimum scale of each component z-score
+  cap: 10               # link score cap (RCA only)
+  mu_grid: [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5]   # blame = mu_z x mean link score over the incident window
+  g_grid: [2, 3, 4]     # link-score gate: blame when the mean link score is at least g
