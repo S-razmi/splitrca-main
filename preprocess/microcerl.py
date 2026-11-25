@@ -158,6 +158,167 @@ def instance_node(instance: str, case: MicroCERLCase, nodes: set) -> str | None:
     return node
 
 
+# --- All applications as candidates (MICROCERL-<SYSTEM>-ALL) -----------------
+# The services of every namespace folder of a run (all folders but "node") are nodes, named "<namespace>/<service>";
+# each namespace keeps its own naming rule (the 5-char suffix rule applies to cloud-sock-shop only).
+
+ALL_SUFFIX = "-ALL"
+SOCKSHOP_NAMESPACE = "cloud-sock-shop"
+
+
+def run_namespaces(case: MicroCERLCase) -> list[str]:
+    """Namespace folders of the run with a metrics/svc_metric.csv (one hipster2 folder has an empty metrics folder; it
+    counts as not deployed in that run)."""
+    return sorted(d.name for d in case.run_dir.iterdir()
+                  if d.is_dir() and d.name != "node" and (d / "metrics" / "svc_metric.csv").is_file())
+
+
+def ns_node(deployment: str, namespace: str) -> str:
+    """Deployment of a namespace -> '<namespace>/<service>'."""
+    if namespace == SOCKSHOP_NAMESPACE:
+        m = SOCKSHOP_SUFFIX_RE.fullmatch(deployment)
+        if m is None:
+            raise ValueError(f"sock-shop deployment without suffix: {deployment!r}")
+        deployment = m.group(1)
+    return f"{namespace}/{deployment}"
+
+
+def ns_pod_node(pod: str, namespace: str) -> str | None:
+    """Pod <deployment>-<rs-hash>-<pod-hash> of a namespace -> node, or None for an external deployment."""
+    parts = pod.rsplit("-", 2)
+    if len(parts) != 3:
+        raise ValueError(f"unexpected pod name {pod!r}")
+    return None if parts[0] in EXTERNAL_DEPLOYMENTS else ns_node(parts[0], namespace)
+
+
+def ns_instance_node(instance: str, namespaces: list[str], nodes: set, case_id: str) -> str | None:
+    """Trace instance '<pod>.<namespace>-<ip>' -> node with the rule of its own namespace; None for an external caller
+    or a namespace without a folder in the run (e.g. istio-system)."""
+    if instance == EXTERNAL_INSTANCE:
+        return None
+    pod, rest = instance.split(".", 1)
+    namespace = rest.rsplit("-", 1)[0]
+    if namespace not in namespaces:
+        return None
+    node = ns_pod_node(pod, namespace)
+    if node is not None and node not in nodes:
+        raise ValueError(f"{case_id}: trace instance {instance!r} maps to unknown node {node!r}")
+    return node
+
+
+def find_nodes_all(cases: list[MicroCERLCase]) -> list[str]:
+    """Union of the nodes of every namespace over all cases (svc_metric.csv headers only)."""
+    nodes = set()
+    for case in cases:
+        for ns in run_namespaces(case):
+            header = pd.read_csv(case.run_dir / ns / "metrics" / "svc_metric.csv", nrows=0)
+            nodes |= {ns_node(c.split("&")[0], ns) for c in header.columns if "&" in c}
+    return sorted(nodes)
+
+
+def metric_tensor_all(case: MicroCERLCase, nodes: list[str]):
+    """metric_tensor over every namespace, on the window of the faulty namespace. Another namespace with a missing step
+    or a NaN value in the window has no metrics in this case (mask False); it is returned in `absent`."""
+    steps = None
+    x_parts, absent = {}, []
+    for ns in run_namespaces(case):
+        df = pd.read_csv(case.run_dir / ns / "metrics" / "svc_metric.csv", dtype=str)
+        df = df[df["timestamp"] != "timestamp"]
+        t = pd.to_datetime(df["timestamp"], format="%Y-%m-%d %H:%M:%S", utc=True).astype("int64") / 1e9
+        if ns == case.namespace:
+            start, steps = step_range(case, t.min())
+        x_parts[ns] = (df, t)
+    x = np.zeros((steps, len(nodes), len(METRIC_FEATURES)), dtype=np.float32)
+    mask = np.zeros((len(nodes), len(METRIC_FEATURES)), dtype=bool)
+    for ns, (df, t) in x_parts.items():
+        bins = np.floor((t - case.inject_time) / STEP_SECONDS).astype(int) - start
+        keep = (bins >= 0) & (bins < steps)
+        d, b = df[keep], bins[keep]
+        cols = {}
+        for col in d.columns:
+            if "&" not in col:
+                continue
+            raw, feat = col.split("&", 1)
+            if feat in EXCLUDED_METRICS:
+                continue
+            if feat not in METRIC_FEATURES:
+                raise ValueError(f"{case.case_id}: undeclared metric {feat!r} in {ns}")
+            key = (ns_node(raw, ns), feat)
+            if key in cols:
+                raise ValueError(f"{case.case_id}: two deployments map to {key}")
+            cols[key] = col
+        values = d[list(cols.values())].apply(pd.to_numeric).groupby(b.to_numpy()).mean()
+        bad = bool(set(range(steps)) - set(values.index)) or values.isna().any().any()
+        if bad and ns == case.namespace:
+            raise ValueError(f"{case.case_id}: incomplete metrics of the faulty namespace {ns}")
+        if bad:
+            absent.append(ns)
+            continue
+        for (node, feat), col in cols.items():
+            n, f = nodes.index(node), METRIC_FEATURES.index(feat)
+            x[:, n, f] = values[col].to_numpy()
+            mask[n, f] = True
+    mask[(x == 0).all(axis=(0, 2))] = False  # deployments without a running pod (all-zero columns)
+    return x, mask, start, absent
+
+
+def load_spans_all(case: MicroCERLCase, nodes: list[str]):
+    """load_spans over the trace files of every namespace. A call seen in two namespaces' files (same trace id, caller
+    and callee instance and timestamps) is kept once; calls between namespaces are kept."""
+    node_set, namespaces = set(nodes), run_namespaces(case)
+    spans, edges, seen = [], [], set()
+    for ns in namespaces:
+        for name in ("normal.pkl", "abnormal.pkl"):
+            path = case.run_dir / ns / "trace" / name
+            if not path.is_file():
+                continue
+            with open(path, "rb") as f:
+                records = pickle.load(f) or []
+            for r in records:
+                tid, ts, lat, status = r["traceId"], r["timestamp"], r["latency"], r["http_status"]
+                last_server = {}
+                for i, (src_inst, dst_inst) in enumerate(r["call_instance"]):
+                    key = (tid, src_inst, dst_inst, ts[2 * i], ts[2 * i + 1])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    cid = "-".join(map(str, key))
+                    caller = ns_instance_node(src_inst, namespaces, node_set, case.case_id)
+                    callee = ns_instance_node(dst_inst, namespaces, node_set, case.case_id)
+                    client_id = None
+                    if caller is not None and ts[2 * i] > 0:
+                        client_id = f"{cid}-c"
+                        spans.append((tid, client_id, last_server.get(caller), caller, lat[2 * i] / 1e3, status[2 * i], ts[2 * i] / 1e6))
+                        if callee is not None:
+                            edges.append((ts[2 * i] / 1e6 - case.inject_time, caller, callee, "call", lat[2 * i] / 1e3,
+                                          client_err(status[2 * i])))
+                    if callee is not None and ts[2 * i + 1] > 0:
+                        server_id = f"{cid}-s"
+                        spans.append((tid, server_id, client_id, callee, lat[2 * i + 1] / 1e3, status[2 * i + 1], ts[2 * i + 1] / 1e6))
+                        last_server[callee] = server_id
+    spans = pd.DataFrame(spans, columns=["traceID", "spanID", "parentSpanID", "serviceName", "duration", "statusCode", "time"])
+    edges = pd.DataFrame(edges, columns=["t", "caller", "callee", "kind", "lat", "err"])
+    return spans, edges
+
+
+def load_log_records_all(case: MicroCERLCase, nodes: list[str]) -> pd.DataFrame:
+    """load_log_records over the log folders of every namespace (a namespace without a log folder has no logs)."""
+    rows = []
+    for ns in run_namespaces(case):
+        for path in sorted((case.run_dir / ns / "log").glob("*.pkl")):
+            node = ns_pod_node(re.sub(r"(_full)?\.pkl$", "", path.name), ns)
+            if node is None:
+                continue
+            if node not in nodes:
+                raise ValueError(f"{case.case_id}: log file {ns}/{path.name} maps to unknown node {node!r}")
+            with open(path, "rb") as f:
+                records = pickle.load(f)
+            if records is None:
+                continue
+            rows += [(r["timestampUnix"] / 1e3, node, r["severity"], r["message"]) for r in records]
+    return pd.DataFrame(rows, columns=["t", "node", "severity", "message"])
+
+
 # --- Case discovery ----------------------------------------------------------
 
 
@@ -285,30 +446,55 @@ def load_spans(case: MicroCERLCase, nodes: list[str]):
                 client_id = f"{tid}-{i}-c"
                 spans.append((tid, client_id, last_server.get(caller), caller, lat[2 * i] / 1e3, status[2 * i], ts[2 * i] / 1e6))
                 if callee is not None:
-                    edges.append((ts[2 * i] / 1e6 - case.inject_time, caller, callee, "call", lat[2 * i] / 1e3))
+                    edges.append((ts[2 * i] / 1e6 - case.inject_time, caller, callee, "call", lat[2 * i] / 1e3,
+                                  client_err(status[2 * i])))
             if callee is not None and ts[2 * i + 1] > 0:
                 server_id = f"{tid}-{i}-s"
                 spans.append((tid, server_id, client_id, callee, lat[2 * i + 1] / 1e3, status[2 * i + 1], ts[2 * i + 1] / 1e6))
                 last_server[callee] = server_id
     spans = pd.DataFrame(spans, columns=["traceID", "spanID", "parentSpanID", "serviceName", "duration", "statusCode", "time"])
-    edges = pd.DataFrame(edges, columns=["t", "caller", "callee", "kind", "lat"])
+    edges = pd.DataFrame(edges, columns=["t", "caller", "callee", "kind", "lat", "err"])
     return spans, edges
 
 
-def trace_tensor(case: MicroCERLCase, nodes: list[str], start: int, steps: int):
-    spans, edges = load_spans(case, nodes)
+def client_err(status) -> float:
+    """Error flag of a call from its client-side HTTP status: >= 500 or 0 (no response) is an error, -1 is unknown."""
+    if status == -1:
+        return float("nan")
+    return float(status >= 500 or status == 0)
+
+
+def clip_edges(edges: pd.DataFrame, case_id: str, start: int, steps: int) -> pd.DataFrame:
+    """Edges inside the case's sequence window [start, start + steps) steps from injection."""
+    edges = edges[(edges["t"] >= start * STEP_SECONDS) & (edges["t"] < (start + steps) * STEP_SECONDS)]
+    if edges.empty:
+        raise ValueError(f"{case_id}: no service-to-service trace edges")
+    return edges.sort_values(["t", "caller", "callee"], ignore_index=True)
+
+
+def trace_tensor(case: MicroCERLCase, nodes: list[str], start: int, steps: int, all_apps: bool = False):
+    """all_apps: the trace features are computed one namespace at a time (prep_trace_tt_ob smooths over the steps of
+    its whole table, so a service's features would otherwise depend on other applications' spans); the coverage check
+    uses the spans of the faulty namespace, as the one-application dataset."""
+    spans, edges = (load_spans_all if all_apps else load_spans)(case, nodes)
     bins = np.floor((spans["time"] - case.inject_time) / STEP_SECONDS).astype(int) - start
     keep = (bins >= 0) & (bins < steps)
     spans, bins = spans[keep].copy(), bins[keep]
-    normal_bins = len(set(bins[bins < -start]))
-    fault_bins = len(set(bins[bins >= -start]))
+    own = spans["serviceName"].str.startswith(case.namespace + "/") if all_apps else np.ones(len(spans), dtype=bool)
+    normal_bins = len(set(bins[own & (bins < -start)]))
+    fault_bins = len(set(bins[own & (bins >= -start)]))
     if normal_bins < MIN_TRACE_BINS_PER_CLASS or fault_bins < MIN_TRACE_BINS_PER_CLASS:
         raise ValueError(f"{case.case_id}: insufficient trace coverage; normal_bins={normal_bins}, fault_bins={fault_bins}")
     # A 5 s-aligned origin keeps prep_trace_tt_ob's floor(input_freq) on the case grid.
     origin = pd.Timestamp("2000-01-01", tz="UTC")
     spans["datetime"] = origin + pd.to_timedelta(bins * STEP_SECONDS, unit="s")
-    wide, _ = prep_trace_tt_ob(spans.drop(columns="time"), input_freq=INPUT_FREQ, smooth_span=5)
-    wide = wide.reindex(pd.date_range(origin, periods=steps, freq=INPUT_FREQ)).fillna(0.0)
+    index = pd.date_range(origin, periods=steps, freq=INPUT_FREQ)
+    groups = spans["serviceName"].str.split("/").str[0] if all_apps else pd.Series("", index=spans.index)
+    parts = []
+    for _, part in spans.groupby(groups.to_numpy()):
+        w, _ = prep_trace_tt_ob(part.drop(columns="time").copy(), input_freq=INPUT_FREQ, smooth_span=5)
+        parts.append(w.reindex(index).fillna(0.0))
+    wide = pd.concat(parts, axis=1) if parts else pd.DataFrame(index=index)
 
     x = np.zeros((steps, len(nodes), len(TRACE_FEATURES)), dtype=np.float32)
     mask = np.zeros((len(nodes), len(TRACE_FEATURES)), dtype=bool)
@@ -318,10 +504,7 @@ def trace_tensor(case: MicroCERLCase, nodes: list[str], start: int, steps: int):
                 x[:, n, f] = wide[f"{node}_{feat}"].to_numpy(dtype=np.float32)
                 mask[n, f] = True
 
-    edges = edges[(edges["t"] >= start * STEP_SECONDS) & (edges["t"] < (start + steps) * STEP_SECONDS)]
-    if edges.empty:
-        raise ValueError(f"{case.case_id}: no service-to-service trace edges")
-    return x, mask, edges.sort_values(["t", "caller", "callee"], ignore_index=True)
+    return x, mask, clip_edges(edges, case.case_id, start, steps)
 
 
 def load_log_records(case: MicroCERLCase, nodes: list[str]) -> pd.DataFrame:
@@ -339,9 +522,9 @@ def load_log_records(case: MicroCERLCase, nodes: list[str]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["t", "node", "severity", "message"])
 
 
-def log_tensor(case: MicroCERLCase, nodes: list[str], start: int, steps: int, template_map: dict):
+def log_tensor(case: MicroCERLCase, nodes: list[str], start: int, steps: int, template_map: dict, all_apps: bool = False):
     """Shared log features (preprocess.log_features) on the case grid, plus per-step template counts."""
-    logs = load_log_records(case, nodes)
+    logs = (load_log_records_all if all_apps else load_log_records)(case, nodes)
     lines = pd.DataFrame({
         "step": np.floor((logs["t"] - case.inject_time) / STEP_SECONDS).astype(int) - start,
         "node": logs["node"],
@@ -353,36 +536,46 @@ def log_tensor(case: MicroCERLCase, nodes: list[str], start: int, steps: int, te
 
 def case_heads(job) -> list[str]:
     """Distinct message heads of a case in time order (input of the dataset's template fit)."""
-    case, nodes = job
-    logs = load_log_records(case, nodes).sort_values("t", kind="stable")
+    case, nodes, all_apps = job
+    logs = (load_log_records_all if all_apps else load_log_records)(case, nodes).sort_values("t", kind="stable")
     return list(message_heads(logs["message"]).unique())
 
 
-def build_case(case: MicroCERLCase, nodes: list[str], template_map: dict):
-    """Return (x [T, N, F], mask [N, F], edges, first step, log template counts) for one case."""
-    metric_x, metric_mask, start = metric_tensor(case, nodes)
+def root_node(case: MicroCERLCase, all_apps: bool) -> str:
+    return f"{case.namespace}/{case.root_cause}" if all_apps else case.root_cause
+
+
+def build_case(case: MicroCERLCase, nodes: list[str], template_map: dict, all_apps: bool = False):
+    """Return (x [T, N, F], mask [N, F], edges, first step, log template counts, namespaces without metrics)."""
+    absent = []
+    if all_apps:
+        metric_x, metric_mask, start, absent = metric_tensor_all(case, nodes)
+    else:
+        metric_x, metric_mask, start = metric_tensor(case, nodes)
     steps = metric_x.shape[0]
-    trace_x, trace_mask, edges = trace_tensor(case, nodes, start, steps)
-    log_x, log_mask, log_counts = log_tensor(case, nodes, start, steps, template_map)
+    trace_x, trace_mask, edges = trace_tensor(case, nodes, start, steps, all_apps)
+    log_x, log_mask, log_counts = log_tensor(case, nodes, start, steps, template_map, all_apps)
     x = np.concatenate([trace_x, metric_x, log_x], axis=2)
     mask = np.concatenate([trace_mask, metric_mask, log_mask], axis=1)
     if not np.isfinite(x).all():
         raise ValueError(f"{case.case_id}: non-finite features")
-    if case.root_cause not in nodes:
-        raise ValueError(f"{case.case_id}: root cause {case.root_cause} is not a node")
-    if not mask[nodes.index(case.root_cause)].any():
-        raise ValueError(f"{case.case_id}: root cause {case.root_cause} has no features")
-    return x, mask, edges, start, log_counts
+    root = root_node(case, all_apps)
+    if root not in nodes:
+        raise ValueError(f"{case.case_id}: root cause {root} is not a node")
+    if not mask[nodes.index(root)].any():
+        raise ValueError(f"{case.case_id}: root cause {root} has no features")
+    return x, mask, edges, start, log_counts, absent
 
 
 # --- Writing -----------------------------------------------------------------
 
 
-def write_case(output_root: Path, case: MicroCERLCase, nodes: list[str], overwrite: bool):
+def write_case(output_root: Path, case: MicroCERLCase, nodes: list[str], overwrite: bool, all_apps: bool = False):
     case_dir = output_root / f"{case.service_folder}_{case.fault}" / str(case.num)
     if case_dir.exists() and not overwrite:
         raise FileExistsError(f"MicroCERL output exists for {case.case_id}; pass --overwrite")
-    x, mask, edges, start, log_counts = build_case(case, nodes, load_template_map(output_root / TEMPLATE_MAP_FILE))
+    x, mask, edges, start, log_counts, absent = build_case(case, nodes, load_template_map(output_root / TEMPLATE_MAP_FILE),
+                                                           all_apps)
     steps = x.shape[0]
     timestamps = case.inject_time + (start + np.arange(steps)) * STEP_SECONDS
     labels = (np.arange(steps) >= -start).astype(np.int8)
@@ -393,7 +586,7 @@ def write_case(output_root: Path, case: MicroCERLCase, nodes: list[str], overwri
             "x": x_tensor[i],
             "label": int(labels[i]),
             "timestamp": float(timestamps[i]),
-            "root_cause": case.root_cause,
+            "root_cause": root_node(case, all_apps),
             "fault_type": case.fault_type,
             "experiment": f"{case.service_folder}_{case.fault}",
             "run": case.case_id,
@@ -410,13 +603,21 @@ def write_case(output_root: Path, case: MicroCERLCase, nodes: list[str], overwri
     write_template_counts(log_counts, case_dir)
     seq_tmp.replace(case_dir / "sequence.h5")
     edge_tmp.replace(case_dir / "trace_edges.parquet")
+    if all_apps:  # the caller-side record names its destination, so the caller-side table is the joined table
+        local_tmp = case_dir / "trace_edges_local.parquet.tmp"
+        edges.assign(group=None, named=True)[["t", "caller", "callee", "kind", "group", "lat", "err", "named"]].to_parquet(local_tmp, index=False)
+        local_tmp.replace(case_dir / "trace_edges_local.parquet")
+        cross = edges["caller"].str.split("/").str[0] != edges["callee"].str.split("/").str[0]
+        info = {"absent_namespaces": absent, "cross_namespace_calls": int(cross.sum()), "calls": len(edges),
+                "nodes_with_features": int(mask.any(axis=1).sum())}
+        (case_dir / "all_apps_info.json").write_text(json.dumps(info))
     return set(edges[["caller", "callee", "kind"]].itertuples(index=False, name=None)), -start, steps + start
 
 
 def _process(job):
-    output_root, case, nodes, overwrite = job
+    output_root, case, nodes, overwrite, all_apps = job
     try:
-        return case, write_case(output_root, case, nodes, overwrite), None
+        return case, write_case(output_root, case, nodes, overwrite, all_apps), None
     except ValueError as exc:
         return case, None, str(exc)
 
@@ -427,7 +628,10 @@ def preprocess_microcerl(
     case_ids: list[str] | None,
     overwrite: bool,
     num_workers: int,
+    all_apps: bool = False,
 ) -> list[Path]:
+    """all_apps: write MICROCERL-<SYSTEM>-ALL with the services of every namespace as nodes (the existing datasets are
+    not touched)."""
     source_root = Path(datapath) / SOURCE_DIRNAME
     if not source_root.is_dir():
         raise NotADirectoryError(f"MicroCERL source directory not found: {source_root}")
@@ -436,9 +640,12 @@ def preprocess_microcerl(
 
     outputs, seen_ids = [], set()
     for system, (dataset, namespace) in SYSTEMS.items():
+        if all_apps:
+            dataset = dataset + ALL_SUFFIX
         rejected = []
         all_cases = find_cases(source_root / system, rejected)
-        nodes = find_nodes(all_cases)  # from all cases, so a subset run keeps the same node axis
+        # from all cases, so a subset run keeps the same node axis
+        nodes = find_nodes_all(all_cases) if all_apps else find_nodes(all_cases)
         cases = all_cases
         if case_ids is not None:
             cases = [c for c in cases if c.case_id in case_ids]
@@ -452,8 +659,8 @@ def preprocess_microcerl(
         map_path = output_root / TEMPLATE_MAP_FILE
         if not map_path.exists() or (overwrite and case_ids is None):
             with Pool(num_workers) as pool:
-                fit_template_map(pool.imap(case_heads, [(c, nodes) for c in all_cases]), map_path)
-        jobs = [(output_root, case, nodes, overwrite) for case in cases]
+                fit_template_map(pool.imap(case_heads, [(c, nodes, all_apps) for c in all_cases]), map_path)
+        jobs = [(output_root, case, nodes, overwrite, all_apps) for case in cases]
         topology, written = set(), {}
         with Pool(num_workers) as pool:
             for i, (case, result, error) in enumerate(pool.imap_unordered(_process, jobs), 1):
@@ -482,11 +689,13 @@ def preprocess_microcerl(
             "signals": {"metrics": True, "traces": True, "logs": True},
             "excluded_metrics": sorted(EXCLUDED_METRICS),
             "fault_types": {k: v[0] for k, v in FAULT_TYPES.items()},
-            "root_cause_rule": "service folder name (bookinfo: + '-v1' for details/productpage/ratings)",
+            "root_cause_rule": "service folder name (bookinfo: + '-v1' for details/productpage/ratings)"
+            + (", prefixed by its namespace" if all_apps else ""),
+            "candidates": "services of every namespace folder, '<namespace>/<service>'" if all_apps else "the system's namespace",
             "cases": [
                 {
                     "event_id": case_id,
-                    "root_cause": case.root_cause,
+                    "root_cause": root_node(case, all_apps),
                     "fault_type": case.fault_type,
                     "inject_time": pd.Timestamp(case.inject_time, unit="s", tz="UTC").isoformat(),
                     "recover_time": pd.Timestamp(case.recover_time, unit="s", tz="UTC").isoformat(),

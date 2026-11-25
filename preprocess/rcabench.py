@@ -721,7 +721,9 @@ def _case_heads(case: RCABenchCase) -> list[str]:
     return list(message_heads(logs["message"]).unique())
 
 
-def _trace_tensor(case: RCABenchCase):
+def _trace_frame(case: RCABenchCase):
+    """Spans of the model nodes inside the case window, with the error flag of each span (Error status or HTTP >= 500).
+    Returns (frame, buckets)."""
     cols = [
         "time",
         "trace_id",
@@ -730,6 +732,7 @@ def _trace_tensor(case: RCABenchCase):
         "service_name",
         "duration",
         "attr.status_code",
+        "attr.http.response.status_code",
         "span_name",
         "attr.span_kind",
     ]
@@ -743,6 +746,9 @@ def _trace_tensor(case: RCABenchCase):
             "attr.status_code": "statusCode",
         }
     )
+    frame["err"] = (
+        (frame["statusCode"] == "Error") | (frame.pop("attr.http.response.status_code") >= 500)
+    ).astype(float)
     frame["parentSpanID"] = frame["parentSpanID"].replace("", np.nan)
     # A few exported spans name themselves as parent; such a link is not a
     # call and would make every parent-chain walk loop forever.
@@ -757,39 +763,18 @@ def _trace_tensor(case: RCABenchCase):
     rel = (frame["time"].astype("int64") / 1e9) - case.normal_start
     buckets = np.floor(rel / STEP_SECONDS).astype(int)
     keep = (buckets >= 0) & (buckets < SEQUENCE_STEPS)
-    frame, rel, buckets = frame[keep].copy(), rel[keep], buckets[keep]
-    observed = set(buckets.tolist())
-    normal_bins = sum(b < NORMAL_STEPS for b in observed)
-    fault_bins = sum(b >= NORMAL_STEPS for b in observed)
-    if normal_bins < MIN_TRACE_BINS_PER_CLASS or fault_bins < MIN_TRACE_BINS_PER_CLASS:
-        raise ValueError(
-            f"{case.case_id}: insufficient trace coverage; normal_bins={normal_bins}, "
-            f"fault_bins={fault_bins}"
-        )
-    origin = pd.Timestamp("2000-01-01", tz="UTC")
-    frame["datetime"] = origin + pd.to_timedelta(buckets * STEP_SECONDS, unit="s")
-    wide, _ = prep_trace_tt_ob(
-        frame.drop(columns=["span_name", "attr.span_kind"]),
-        input_freq=INPUT_FREQ,
-        smooth_span=5,
-    )
-    index = pd.date_range(origin, periods=SEQUENCE_STEPS, freq=INPUT_FREQ)
-    wide = wide.reindex(index).fillna(0.0)
-    x = np.zeros((SEQUENCE_STEPS, len(NODES), len(TRACE_FEATURES)), dtype=np.float32)
-    mask = np.zeros((len(NODES), len(TRACE_FEATURES)), dtype=bool)
-    for n_idx, node in enumerate(NODES):
-        for f_idx, feature in enumerate(TRACE_FEATURES):
-            column = f"{node}_{feature}"
-            if column in wide.columns:
-                x[:, n_idx, f_idx] = wide[column].to_numpy(dtype=np.float32)
-                mask[n_idx, f_idx] = True
+    return frame[keep].copy(), buckets[keep]
 
-    # Per-call edges: a span whose parent belongs to another service is a call
-    # parent-service -> span-service; its latency is the parent (client) span's.
+
+def call_edges(frame: pd.DataFrame, case: RCABenchCase) -> pd.DataFrame:
+    """Joined per-call edges [t, caller, callee, kind, lat, err]: a span whose parent belongs to another service is a
+    call parent-service -> span-service, with the parent (client) span's latency and error flag; SQL client spans are
+    calls into the datastore node with their own latency and error flag."""
     spans = frame.drop_duplicates("spanID").set_index("spanID")
     children = frame.assign(
         caller=frame["parentSpanID"].map(spans["serviceName"]),
         lat=frame["parentSpanID"].map(spans["duration"]),
+        err=frame["parentSpanID"].map(spans["err"]),
         t=(frame["time"].astype("int64") / 1e9) - case.inject_time,
     )
     children = children[
@@ -804,7 +789,7 @@ def _trace_tensor(case: RCABenchCase):
         )
         children = children[fan_out == 1]
     calls = children.assign(callee=children["serviceName"], kind="call")[
-        ["t", "caller", "callee", "kind", "lat"]
+        ["t", "caller", "callee", "kind", "lat", "err"]
     ].dropna()
     sql = frame[
         (frame["attr.span_kind"] == "Client")
@@ -818,12 +803,42 @@ def _trace_tensor(case: RCABenchCase):
             "callee": DATASTORE_NODE,
             "kind": "db",
             "lat": sql["duration"],
+            "err": sql["err"],
         }
     ).dropna()
-    edges = pd.concat([calls, db], ignore_index=True)
     if calls.empty:
         raise ValueError(f"{case.case_id}: no resolved cross-service trace edges")
-    return x, mask, edges.sort_values(["t", "caller", "callee"], ignore_index=True)
+    return pd.concat([calls, db], ignore_index=True).sort_values(["t", "caller", "callee"], ignore_index=True)
+
+
+def _trace_tensor(case: RCABenchCase):
+    frame, buckets = _trace_frame(case)
+    observed = set(buckets.tolist())
+    normal_bins = sum(b < NORMAL_STEPS for b in observed)
+    fault_bins = sum(b >= NORMAL_STEPS for b in observed)
+    if normal_bins < MIN_TRACE_BINS_PER_CLASS or fault_bins < MIN_TRACE_BINS_PER_CLASS:
+        raise ValueError(
+            f"{case.case_id}: insufficient trace coverage; normal_bins={normal_bins}, "
+            f"fault_bins={fault_bins}"
+        )
+    origin = pd.Timestamp("2000-01-01", tz="UTC")
+    frame["datetime"] = origin + pd.to_timedelta(buckets * STEP_SECONDS, unit="s")
+    wide, _ = prep_trace_tt_ob(
+        frame.drop(columns=["span_name", "attr.span_kind", "err"]),
+        input_freq=INPUT_FREQ,
+        smooth_span=5,
+    )
+    index = pd.date_range(origin, periods=SEQUENCE_STEPS, freq=INPUT_FREQ)
+    wide = wide.reindex(index).fillna(0.0)
+    x = np.zeros((SEQUENCE_STEPS, len(NODES), len(TRACE_FEATURES)), dtype=np.float32)
+    mask = np.zeros((len(NODES), len(TRACE_FEATURES)), dtype=bool)
+    for n_idx, node in enumerate(NODES):
+        for f_idx, feature in enumerate(TRACE_FEATURES):
+            column = f"{node}_{feature}"
+            if column in wide.columns:
+                x[:, n_idx, f_idx] = wide[column].to_numpy(dtype=np.float32)
+                mask[n_idx, f_idx] = True
+    return x, mask, call_edges(frame, case)
 
 
 def build_case(case: RCABenchCase, template_map: dict):

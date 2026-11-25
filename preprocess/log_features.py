@@ -51,12 +51,15 @@ DELIMITERS = re.compile(r'[{}\[\]()",=]')
 MAX_TOKENS = 20
 
 
-def is_above_info(level_field: pd.Series, message: pd.Series) -> pd.Series:
+def log_level(level_field: pd.Series, message: pd.Series) -> pd.Series:
     """Level field (upper-cased) when filled, else the first level token in the message, else UNKNOWN."""
     field = level_field.fillna("").astype(str).str.strip().str.upper()
     parsed = message.astype(str).str.extract(LEVEL_RE, expand=False).fillna("UNKNOWN")
-    level = field.where(field != "", parsed).replace(LEVEL_ALIASES)
-    return level.isin(ABOVE_INFO)
+    return field.where(field != "", parsed).replace(LEVEL_ALIASES)
+
+
+def is_above_info(level_field: pd.Series, message: pd.Series) -> pd.Series:
+    return log_level(level_field, message).isin(ABOVE_INFO)
 
 
 def mask_message(message: str) -> str:

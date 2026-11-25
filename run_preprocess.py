@@ -91,6 +91,7 @@ def main(args):
             case_ids=args.microcerl_case_ids,
             overwrite=args.overwrite,
             num_workers=args.num_workers,
+            all_apps=args.microcerl_all_apps,
         )
         print(f"MicroCERL preprocessing complete: {output}")
         return
@@ -269,6 +270,11 @@ if __name__ == "__main__":
         nargs="+",
         default=None,
         help="Optional exact RCABench case directory names to preprocess.",
+    )
+    parser.add_argument(
+        "--microcerl_all_apps",
+        action="store_true",
+        help="MicroCERL: write MICROCERL-<SYSTEM>-ALL, with the services of every namespace as candidates",
     )
     parser.add_argument(
         "--microcerl_case_ids",

@@ -39,6 +39,8 @@ DB_OP_RE = re.compile(
     r"^(find|update|insert|delete|count|aggregate|getMore|remove|save)\s"
 )
 DB_SUFFIXES = ("-mongo", "-mysql")
+# Raw trace service names that differ from the model node name (RE2-OB traces call the frontend 'frontendservice').
+TRACE_SERVICE_ALIASES = {"frontendservice": "frontend"}
 
 EDGE_COLUMNS = [
     "bucket",
@@ -125,6 +127,7 @@ def _load_spans(trace_csv: Path) -> pd.DataFrame:
         raise ValueError(f"{trace_csv}: trace CSV contains no data rows")
     df = pd.concat(batches, ignore_index=True)
     df = df.dropna(subset=["spanID", "serviceName"])
+    df["serviceName"] = df["serviceName"].replace(TRACE_SERVICE_ALIASES)
     if df["spanID"].duplicated().any():
         df = df.drop_duplicates(subset="spanID", keep="first")
     return df
@@ -163,6 +166,7 @@ def build_run_edge_table(
         )
         cross = cross[~cross["parentSpanID"].isin(ambiguous_parent_ids)].copy()
     cross["lat"] = cross["parentSpanID"].map(span_duration)
+    cross["err"] = cross["parentSpanID"].map(span_err)
     if cross["lat"].isna().any():
         missing = int(cross["lat"].isna().sum())
         raise ValueError(
@@ -257,10 +261,13 @@ def extract_call_edges(
     trace_csv: Path, inject_time: int, known_nodes: set[str]
 ) -> pd.DataFrame:
     """One row per call between known nodes: ``t`` (seconds relative to injection),
-    caller, callee, kind and caller-side ``lat`` — the trace_edges.parquet schema."""
+    caller, callee, kind, caller-side ``lat`` and ``err`` — the trace_edges.parquet schema.
+    err is 1 when the caller-side span has statusCode > 0, 0 when it is 0, NaN when not recorded."""
     df = _load_spans(trace_csv)
+    df["err"] = (df["statusCode"] > 0).astype(float).where(df["statusCode"].notna())
 
     span_service = df.set_index("spanID")["serviceName"]
+    span_err = df.set_index("spanID")["err"]
     span_duration = df.set_index("spanID")["duration"]
     span_start = df.set_index("spanID")["startTimeMillis"]
     df["caller"] = df["parentSpanID"].map(span_service)
@@ -278,6 +285,7 @@ def extract_call_edges(
         )
         cross = cross[~cross["parentSpanID"].isin(ambiguous_parent_ids)].copy()
     cross["lat"] = cross["parentSpanID"].map(span_duration)
+    cross["err"] = cross["parentSpanID"].map(span_err)
     cross["t"] = cross["parentSpanID"].map(span_start) // 1000 - inject_time
     if cross[["lat", "t"]].isna().any().any():
         missing = int(cross[["lat", "t"]].isna().any(axis=1).sum())
@@ -297,13 +305,13 @@ def extract_call_edges(
 
     edges = pd.concat(
         [
-            cross[["caller", "callee", "kind", "t", "lat"]],
-            db[["caller", "callee", "kind", "t", "lat"]],
+            cross[["caller", "callee", "kind", "t", "lat", "err"]],
+            db[["caller", "callee", "kind", "t", "lat", "err"]],
         ],
         ignore_index=True,
     )
     edges = edges[edges["caller"].isin(known_nodes) & edges["callee"].isin(known_nodes)]
-    return edges[["t", "caller", "callee", "kind", "lat"]].sort_values(
+    return edges[["t", "caller", "callee", "kind", "lat", "err"]].sort_values(
         ["t", "caller", "callee"], ignore_index=True
     )
 
