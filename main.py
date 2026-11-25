@@ -95,6 +95,14 @@ def repeat_splitrca(args, setup_fn=setup_devices):
             "cross_validation averages the per-fold test results; it needs test=true."
         )
     folds = list(range(CV_NUM_PARTITIONS)) if args.cross_validation else [None]
+    if (
+        args.cross_validation and getattr(args, "cv_folds", None) is not None
+    ):  # e.g. a fold-0 pilot
+        folds = [int(f) for f in args.cv_folds]
+        if not set(folds) <= set(range(CV_NUM_PARTITIONS)):
+            raise ValueError(
+                f"cv_folds must be in 0..{CV_NUM_PARTITIONS - 1}, got {folds}"
+            )
 
     # All repeats live under one shared root folder
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -158,7 +166,7 @@ def parse_args():
     config_parser.add_argument(
         "--config",
         type=str,
-        default="configs/aiops2020.yaml",
+        default="configs/rcabench.yaml",
         help="Path to a YAML file of default argument values.",
     )
     config_args, _ = config_parser.parse_known_args()
