@@ -9,6 +9,7 @@ from torch.utils.data import DataLoader, Subset
 from model.models import (
     NodeLocalModel,
     NodeDummyModel,
+    NodeZScoreModel,
     NodeTCNModel,
     Globalsplitrca,
     GlobalTCNsplitrca,
@@ -370,6 +371,12 @@ def setup_devices(splited_data, args):
                 m = NodeLocalModel(node_feat_count, args.hidden, horizon=args.horizon)
             elif args.model in ("dummy", "per_node_dummy"):
                 m = NodeDummyModel(node_feat_count, args.hidden, horizon=args.horizon)
+            elif args.model == "zscore":
+                if args.normalization != "per_dataset_zscore":
+                    raise ValueError(
+                        f"model zscore needs normalization per_dataset_zscore, got {args.normalization!r}"
+                    )
+                m = NodeZScoreModel(node_feat_count, horizon=args.horizon)
             elif args.model == "tcn":
                 m = NodeTCNModel(
                     node_feat_count,

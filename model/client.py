@@ -141,6 +141,7 @@ _RECON_METHODS = {
     "gru": DeterministicMethod,
     "tcn": DeterministicMethod,
     "transformer": DeterministicMethod,
+    "zscore": DeterministicMethod,
 }
 
 
@@ -345,6 +346,8 @@ class RCAClient:
         on only its own node's feature slice.
         Phase A (Normal Data): Backprop updates.
         """
+        if self.args.model == "zscore":
+            return  # nothing to fit: the input is already z-scored on the normal training data
         train_loader = self.dataLoader["train"]
         device = self.args.device
         # num_nodes = len(self.node_models)
@@ -660,12 +663,12 @@ class RCAClient:
         ]
         window_sec = int(self.args.rca_window) * step_sec
         # Every dataset reads the precomputed per-run edge cache; raw traces are
-        # never parsed during evaluation (RE2: preprocess/build_re2_trace_edges.py).
+        # never parsed during evaluation (RE2: preprocess/build_trace_edges.py).
         edge_parquet = Path(sample.artifact_dir) / "trace_edges.parquet"
         if not edge_parquet.is_file():
             raise FileNotFoundError(
                 f"{edge_parquet} missing; build the trace edge cache first "
-                "(RE2: python preprocess/build_re2_trace_edges.py --datasets <names>)"
+                "(RE2: python preprocess/build_trace_edges.py --datasets <names>)"
             )
         by_offset = build_window_edge_summaries_from_parquet(
             edge_parquet=edge_parquet,

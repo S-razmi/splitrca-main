@@ -571,6 +571,22 @@ class NodeDummyModel(nn.Module):
         )  # [..., horizon, F]
 
 
+class NodeZScoreModel(nn.Module):
+    """Predicts 0 for every step: the per_dataset_zscore input is already the z-score
+    against the normal training data, so the forecast error is the z-score itself."""
+
+    def __init__(self, num_features: int, horizon: int = 1):
+        super().__init__()
+        self.num_features = num_features
+        self.horizon = horizon
+        # Non-trainable parameter so the per-node optimizer can be built.
+        self._dummy = nn.Parameter(torch.zeros(1), requires_grad=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x: [W, window_size, F] -> zeros [W, horizon, F]."""
+        return x.new_zeros(x.shape[0], self.horizon, self.num_features)
+
+
 class Globalsplitrca(nn.Module):
     def __init__(self, num_node_features=830, hidden_dim=64, max_window_size=50):
         super().__init__()
