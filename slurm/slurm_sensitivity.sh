@@ -35,7 +35,7 @@ echo "Using repository: $REPO_DIR"
 mkdir -p slurm_logs sensitivity_job_configs
 
 # Fail before training if the RE2 trace edge cache is incomplete.
-python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
+python preprocess/build_trace_edges.py --datasets RE2-OB RE2-TT --check
 
 N_EXPERIMENTS=$(python scripts/sensitivity_experiments.py --print_count)
 if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then

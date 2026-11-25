@@ -66,7 +66,7 @@ set -u
 echo "Using Python: $(which python)"
 
 # Evaluation reads the RE2 trace edge cache; fail early if it is incomplete.
-python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
+python preprocess/build_trace_edges.py --datasets RE2-OB RE2-TT --check
 
 echo "=========================================="
 echo " Array task : $SLURM_ARRAY_TASK_ID"

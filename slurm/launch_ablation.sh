@@ -21,7 +21,7 @@ if [[ ! -x "$PYTHON_BIN" ]]; then
     exit 1
 fi
 # Evaluation reads the RE2 trace edge cache; refuse to submit if it is incomplete.
-"$PYTHON_BIN" preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
+"$PYTHON_BIN" preprocess/build_trace_edges.py --datasets RE2-OB RE2-TT --check
 N_EXPERIMENTS=$("$PYTHON_BIN" scripts/ablation_experiments.py --config "$ABLATION_SPEC" --print_count)
 if [[ ! "$N_EXPERIMENTS" =~ ^[1-9][0-9]*$ ]]; then
     echo "Invalid ablation experiment count: $N_EXPERIMENTS" >&2

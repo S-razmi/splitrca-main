@@ -14,7 +14,7 @@ if [[ ! -x "$PYTHON_BIN" ]]; then
     exit 1
 fi
 # Evaluation reads the RE2 trace edge cache; refuse to submit if it is incomplete.
-"$PYTHON_BIN" preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
+"$PYTHON_BIN" preprocess/build_trace_edges.py --datasets RE2-OB RE2-TT --check
 
 ARRAY_JOB_ID=$(sbatch --parsable \
     --chdir="$REPO_DIR" \

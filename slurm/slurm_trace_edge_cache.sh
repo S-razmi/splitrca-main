@@ -10,7 +10,7 @@
 #SBATCH --output=slurm_logs/trace_edge_cache.%j.out
 #SBATCH --error=slurm_logs/trace_edge_cache.%j.err
 
-# Builds the RE2 trace edge cache (preprocess/build_re2_trace_edges.py) that
+# Builds the trace edge cache (preprocess/build_trace_edges.py) that
 # trace-PageRank evaluation reads. Run it once before any experiment; the
 # ablation/sensitivity launchers refuse to submit while the cache is incomplete.
 #
@@ -31,8 +31,8 @@ echo "=== SLURM trace edge cache started on $(hostname) at $(date) ==="
 
 : "${SLURM_SUBMIT_DIR:?run this script through sbatch}"
 REPO_DIR="$SLURM_SUBMIT_DIR"
-if [[ ! -f "$REPO_DIR/preprocess/build_re2_trace_edges.py" ]]; then
-    echo "Submit from the splitrca repository root; preprocess/build_re2_trace_edges.py not found in $REPO_DIR" >&2
+if [[ ! -f "$REPO_DIR/preprocess/build_trace_edges.py" ]]; then
+    echo "Submit from the splitrca repository root; preprocess/build_trace_edges.py not found in $REPO_DIR" >&2
     exit 1
 fi
 cd "$REPO_DIR"
@@ -62,7 +62,7 @@ echo " Workers    : $NUM_WORKERS"
 echo " Overwrite  : ${OVERWRITE:-0}"
 echo "=========================================="
 
-python -W ignore::RuntimeWarning preprocess/build_re2_trace_edges.py \
+python -W ignore::RuntimeWarning preprocess/build_trace_edges.py \
     --datasets "${DATASET_LIST[@]}" \
     --processed_dir processed_data \
     --datapath data \
@@ -70,6 +70,6 @@ python -W ignore::RuntimeWarning preprocess/build_re2_trace_edges.py \
     ${OVERWRITE_ARGS[@]+"${OVERWRITE_ARGS[@]}"}
 
 # Fails the job if any run still has no cache file.
-python preprocess/build_re2_trace_edges.py --datasets "${DATASET_LIST[@]}" --check
+python preprocess/build_trace_edges.py --datasets "${DATASET_LIST[@]}" --check
 
 echo "=== Trace edge cache completed at $(date) ==="

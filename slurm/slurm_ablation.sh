@@ -36,7 +36,7 @@ echo "Using repository: $REPO_DIR"
 mkdir -p slurm_logs ablation_job_configs
 
 # Fail before training if the RE2 trace edge cache is incomplete.
-python preprocess/build_re2_trace_edges.py --datasets RE2-OB RE2-TT --check
+python preprocess/build_trace_edges.py --datasets RE2-OB RE2-TT --check
 
 # Each array task is one (dataset, experiment) pair from the ablation spec.
 echo "Ablation spec: $SPLITRCA_ABLATION_SPEC"
