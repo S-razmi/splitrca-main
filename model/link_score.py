@@ -9,6 +9,9 @@ score is s = min(max(z_lat, z_err, z_drop, 0), cap); a link without calls in its
 
 import numpy as np
 import pandas as pd
+import torch
+
+from model.scoring import fit_local_threshold, fit_spot, persistent_hot, spot_peaks, spot_stream
 
 COMPONENTS = ("lat", "err", "drop")
 
@@ -76,3 +79,111 @@ def window_mean(s, start, length):
     """Mean of the known link scores over steps [start, start + length); NaN when none is known."""
     w = s[start:start + length]
     return float(np.nanmean(w)) if np.isfinite(w).any() else np.nan
+
+
+# --- Link alarm of method v4 (Section 2.3, main code) -----------------------------------------------------------------
+
+
+def agent_link_stat(table, host, T, sec, step, warmup, floor):
+    """{agent: [T]} largest z-score over the agent's own outgoing links, NaN at steps where none of them has a value.
+    A link's value at step j is the log of the mean latency of its calls in [sec(j), sec(j) + step) (sec: seconds from
+    the fault). Its z-score is against its own values in the warm-up steps [0, warmup), with the spread at least
+    `floor`; a link with fewer than 2 warm-up values takes no part. table: calls (t, caller, callee, lat); host: {pod: agent}."""
+    j = np.floor((table["t"].to_numpy(float) - sec(0)) / step).astype(int)
+    calls = table.assign(j=j)[(j >= 0) & (j < T)]
+    per = calls.groupby(["caller", "callee", "j"])["lat"].mean()
+    out = {}
+    for (c, v), g in per.groupby(level=[0, 1]):
+        g = g[g > 0]
+        x = np.full(T, np.nan)
+        x[g.index.get_level_values("j")] = np.log(g.to_numpy())
+        base = x[:warmup][np.isfinite(x[:warmup])]
+        if len(base) < 2:
+            continue
+        z = (x - base.mean()) / max(base.std(), floor)
+        with np.errstate(invalid="ignore"):
+            out[host[c]] = np.fmax(out.get(host[c], np.full(T, np.nan)), z)
+    return out
+
+
+HOST_SIGNALS = ["latency", "errors", "stop"]  # the host monitor: signals over all calls made by an agent's pods
+
+
+def host_stats(calls, host, T, sec, step, warmup, floor):
+    """{signal: {agent: [T]}} over all calls made by the agent's pods in each step, whatever the pod. latency: z-score
+    of the log mean latency against the warm-up steps (spread at least floor), NaN in a step without calls. errors:
+    failed share of the calls, NaN without calls or without an error record. stop: 1 - calls / mean calls of a
+    warm-up step. An agent without the data of a signal has no entry for it."""
+    j = np.floor((calls["t"].to_numpy(float) - sec(0)) / step).astype(int)
+    calls = calls.assign(j=j, agent=calls["caller"].map(host))[(j >= 0) & (j < T)]
+    out = {s: {} for s in HOST_SIGNALS}
+    for h, g in calls.groupby("agent"):
+        per = g.groupby("j").agg(lat=("lat", "mean"), err=("err", "mean"), n=("lat", "size")).reindex(range(T))
+        lat, n = per["lat"].to_numpy(float), per["n"].fillna(0).to_numpy(float)
+        x = np.full(T, np.nan)
+        x[lat > 0] = np.log(lat[lat > 0])
+        base = x[:warmup][np.isfinite(x[:warmup])]
+        if len(base) >= 2:
+            out["latency"][h] = (x - base.mean()) / max(base.std(), floor)
+        if per["err"].notna().any():
+            out["errors"][h] = per["err"].to_numpy(float)
+        if n[:warmup].sum() > 0:
+            out["stop"][h] = 1.0 - n / n[:warmup].mean()
+    return out
+
+
+def read_calls(path, names):
+    """(calls, links) of one run, columns t, caller, callee, lat, err. calls: every call made by a candidate pod of
+    `names` (host monitor). links: the calls between two different candidates (link table of the ranking)."""
+    calls = pd.read_parquet(path, columns=["t", "caller", "callee", "lat", "err"])
+    calls = calls[calls["caller"].isin(names)]
+    return calls, calls[calls["callee"].notna() & calls["callee"].isin(names) & (calls["caller"] != calls["callee"])]
+
+
+def read_link_table(path, names):
+    """Link calls of one run between the candidate pods `names`, without self-calls (the links of read_calls)."""
+    return read_calls(path, names)[1]
+
+
+def fit_link_limits(link_normal, mode, quantile, level, q, min_peaks):
+    """One link-alarm limit per agent, fitted on its link statistic in the calibration runs (link_normal: {agent: [1-D
+    tensor per run]}): SPOT, or the quantile rule when it has fewer than min_peaks peaks (spot), or the quantile rule
+    (local). Returns ({agent: ('spot', state) | ('fixed', limit, k)}, agents that got the quantile rule)."""
+    if mode == "global":
+        raise ValueError("the link alarm has one limit per agent; ad_threshold=global is not supported")
+    fits, few = {}, []
+    for h, runs in sorted(link_normal.items()):
+        runs = [r for r in runs if len(r)]
+        if not runs:
+            continue
+        if mode == "spot" and len(spot_peaks(runs, level)[2]) >= min_peaks:
+            fits[h] = ("spot", fit_spot(runs, level, q, f"link alarm {h}"))
+        else:
+            fits[h] = ("fixed", *fit_local_threshold(runs, quantile))
+            few.append(h)
+    return fits, few
+
+
+def agent_link_alarm(stat, fits, warmup, q, quantile, use_persistence):
+    """{agent: [T] bool} link alarm of one run: the agent's statistic (agent_link_stat) above its limit for its k last
+    steps. Limit: the agent's fit (fit_link_limits), streamed along the run for SPOT; an agent without a fit takes the
+    quantile rule on this run's warm-up. Steps without a value never alarm."""
+    out = {}
+    for h, x in stat.items():
+        known = np.nonzero(np.isfinite(x))[0]
+        fit = fits.get(h)
+        if fit is None:
+            base = x[:warmup][np.isfinite(x[:warmup])]
+            fit = ("fixed", *fit_local_threshold([torch.from_numpy(base)], quantile))
+        thresh = np.full(len(x), np.inf)
+        if fit[0] == "fixed":
+            thresh[known], k = fit[1], fit[2]
+        else:  # SPOT runs on the known steps only
+            start = int((known < warmup).sum())
+            thresh[known] = spot_stream(torch.from_numpy(x[known]), fit[1], start, q).numpy()
+            k = fit[1]["k"]
+        k = k if use_persistence else 1  # as the pod alarm (node_alarms)
+        score = torch.from_numpy(np.where(np.isfinite(x), x, -np.inf))
+        score[:warmup] = -np.inf
+        out[h] = persistent_hot(score[:, None], torch.from_numpy(thresh)[:, None], torch.tensor([k]))[:, 0].numpy()
+    return out

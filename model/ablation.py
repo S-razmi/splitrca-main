@@ -22,7 +22,6 @@ def str2bool(value):
 class AblationConfig:
     use_floor_removal: bool = True
     use_confidence_weighting: bool = True
-    use_trace_pagerank: bool = False
     num_probe_channels: int = 4
     use_gs_rca: bool = True
     enabled_signals: dict[str, bool] = field(
@@ -132,8 +131,6 @@ class AblationConfig:
             parts.append("no_floor")
         if not self.use_confidence_weighting:
             parts.append("no_confidence")
-        if self.use_trace_pagerank:
-            parts.append("trace_pagerank")
         if self.num_probe_channels == 1:
             parts.append("one_scalar")
         disabled = [sig for sig, enabled in self.enabled_signals.items() if not enabled]
@@ -152,7 +149,7 @@ class AblationConfig:
             parts.append(self.ad_mode + "_ad")
         if self.signal_vote_threshold != 3:
             parts.append(f"vote_{self.signal_vote_threshold}of4")
-        return "_".join(parts) if parts else "default"
+        return "_".join(["agents"] + parts)
 
     def save(self, out_dir: str | Path) -> str:
         path = Path(out_dir) / "ablation_config.json"

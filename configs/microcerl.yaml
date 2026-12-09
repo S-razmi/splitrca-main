@@ -53,6 +53,10 @@ split_ratio: 0.4
 use_logs: true
 use_metrics: true
 use_traces: false
+# The pods' outgoing-call features (call_features.h5 of preprocess/call_features.py): none = not loaded, add = next
+# to the trace features of all spans of the pod, only = in their place. They are trace features, so they need
+# use_traces and give the link score, not the pod score.
+call_features: none
 from_cache: true
 input_freq: 5s
 # No metric is excluded. The container metrics (svc_metric.csv) refresh every 30 s
@@ -115,7 +119,7 @@ z_std_floor: 0.001
 # RCA starts after node_alarm_count distinct services have broadcast.
 ad_threshold: spot
 ad_spot_q: 0.001
-ad_spot_level: 0.98
+ad_spot_level: 0.90
 ad_spot_min_peaks: 10
 ad_node_quantile: 0.95
 ad_fa_target: 0.05
@@ -142,18 +146,27 @@ rca_use_zscore: true
 ad_window: 3
 rca_lookback: 0
 
-# ── Trace-PageRank RCA (model/trace_pagerank.py) ─────────────────────────
-# Personalized PageRank over the call graph observed in the traces of the RCA
-# window: restart at each node's anomaly evidence, follow caller->callee edges
-# weighted by latency degradation (post mean / pre P95; calls_latency also
-# multiplies by the post-onset call count), plus callee->caller edges at
-# tpr_backward_weight x the forward weight. use_trace_pagerank: false ranks by
-# the node evidence alone.
-# Tuned on RE2/RCABench validation runs (alpha 0.5-0.7 and backward 0.1-0.5 are flat).
-use_trace_pagerank: true
-tpr_alpha: 0.6
-tpr_backward_weight: 0.0
-tpr_weighting: latency
+
+# ── Agent RCA, method v5 (model/agent_protocol.py agent_rca) ─────────────
+# One agent per host; forward protocol over its own outgoing links, blame ln(slowdown) with weight 1.
+# link_table: link latencies per run (MicroCERL: the proxy table, others: the caller's own spans).
+link_table: proxy_edges.parquet
+agent_alpha: 0.6        # share of a pushed pod's score passed on
+agent_eps_rel: 0.001    # stop value = agent_eps_rel x the agent's total start score
+agent_hops: 1           # used by the one-hop rule only (agent_protocol: onehop)
+agent_protocol: threshold        # threshold = Method v5; onehop = the earlier one-hop rule (ablation)
+agent_send_threshold: 0.0        # theta: a sum for a pod of another agent is sent when it is above this.
+                                 # 0.0 = no send limit, every score is sent. fitted = one trained limit per agent
+                                 # (ad_node_quantile of its largest fault-free outbox sum in the calibration runs)
+agent_earliest_timestamp: true   # a waiting agent takes over an earlier timestamp from a score message
+agent_msg_delay: 0.1    # message delay in seconds
+agent_list_len: 5       # pods per report to the aggregator
+link_z_floor: 0.1       # agent alarm: least spread of the warm-up log latency
+agent_alarm: host       # what wakes an agent next to its pod alarms. host = host monitor: latency, failed share and
+                        # count of all calls made by the agent's pods; link = link alarm of Method v5 (latency of
+                        # the agent's own links)
+agent_error_edges: true # true: a link also counts as degraded when its failed share rises
+                        # (weight = larger of the slowdown and 1 + the rise); false: slowdown only (Method v5)
 
 
 ablation_config: null
@@ -167,6 +180,9 @@ eval_mode: full
 save_weights: false
 eval_train: true
 save_pickles: true
+# true: every evaluation also writes agent_inputs_<dataset>_<loader>.pkl, the agent view of each run
+# (pod evidence, pod alarms, hosts), read by scripts/agent_stress_test.py.
+save_agent_inputs: false
 test: true
 load_weights: null
 
