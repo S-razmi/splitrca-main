@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 from preprocess.extract_samples import extract_samples
 from utils.h5_io import load_sequence_h5
+from preprocess.call_features import NAMES as CALL_FEATURES, load_call_features
 from preprocess.misc import (
     get_original_path,
     TRACE_FEATURE_PREFIX,
@@ -65,7 +66,10 @@ class FaultsDataset(Dataset):
         use_traces,
         use_metrics,
         excluded_runs,
+        call_features,
     ):
+        if call_features not in ("none", "add", "only"):
+            raise ValueError(f"call_features must be none, add or only, got {call_features!r}")
         self.samples = []
         self.fault_ids = []
         self.run_ids = []
@@ -114,6 +118,12 @@ class FaultsDataset(Dataset):
                         save=True,
                         input_freq=input_freq,
                     )
+                if call_features != "none":  # the pods' outgoing-call features (preprocess/call_features.py), as more columns
+                    cx, cmask, cnames = load_call_features(path)
+                    mask = sequence["node_feature_mask"]
+                    sequence["x"] = torch.cat([sequence["x"], torch.from_numpy(cx)], dim=2)
+                    sequence["node_feature_mask"] = torch.cat([mask, torch.from_numpy(cmask).to(mask.dtype)], dim=1)
+                    sequence["feature_names"] = list(sequence["feature_names"]) + cnames
                 service_names = [
                     n for n, v in sequence["node_info"].items() if v[1] == 1
                 ]
@@ -137,6 +147,7 @@ class FaultsDataset(Dataset):
                     for i, name in enumerate(feature_names)
                     if not (exclude_features and any(p in name for p in exclude_features))
                     and not (name.startswith(TRACE_FEATURE_PREFIX) and not use_traces)
+                    and not (call_features == "only" and name.startswith(TRACE_FEATURE_PREFIX) and name not in CALL_FEATURES)
                     and not (name.startswith(LOG_FEATURE_PREFIXES) and not use_logs)
                     and not (
                         not name.startswith(TRACE_FEATURE_PREFIX)

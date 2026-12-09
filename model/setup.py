@@ -107,6 +107,7 @@ def prepare_datasets(dataset, args, seed, cv_fold, exclude_features):
         use_traces=args.use_traces,
         use_metrics=args.use_metrics,
         excluded_runs=args.excluded_runs,
+        call_features=args.call_features,
     )
     if len(dataset) == 0:
         raise ValueError(f"{dataset_dir.name}: dataset is empty")

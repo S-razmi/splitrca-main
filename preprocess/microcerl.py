@@ -464,6 +464,37 @@ def client_err(status) -> float:
     return float(status >= 500 or status == 0)
 
 
+def proxy_edges(case: MicroCERLCase, nodes: set, all_apps: bool = False):
+    """Link table from the proxy (metrics/call.csv): one row per link and 5 s with its p50 latency, columns as the trace
+    tables (kind 'proxy', err unknown). Empty or zero values are left out. Returns (table, names that map to no node)."""
+    rows, unmatched = [], set()
+    for ns in (run_namespaces(case) if all_apps else [case.namespace]):
+        df = pd.read_csv(case.run_dir / ns / "metrics" / "call.csv", dtype=str)
+        df = df[df["timestamp"] != "timestamp"]
+        t = pd.to_datetime(df["timestamp"], format="%Y-%m-%d %H:%M:%S", utc=True).astype("int64") / 1e9 - case.inject_time
+        for col in df.columns:
+            if not col.endswith("&p50"):
+                continue
+            caller_raw, callee_raw = col[: -len("&p50")].split("_")
+            if caller_raw == "unknown" or caller_raw in EXTERNAL_DEPLOYMENTS:
+                continue  # a caller outside the cluster has no agent
+            name = (lambda r: ns_node(r, ns)) if all_apps else (lambda r: metric_node(r, case.system))
+            try:
+                caller, callee = name(caller_raw), name(callee_raw)
+            except ValueError:  # sock-shop rule on a name of another namespace
+                caller = callee = None
+            if caller not in nodes or callee not in nodes:
+                unmatched.add(f"{ns}:{col}")
+                continue
+            lat = pd.to_numeric(df[col], errors="coerce").to_numpy()
+            keep = np.isfinite(lat) & (lat > 0)
+            rows.append(pd.DataFrame({"t": t.to_numpy()[keep], "caller": caller, "callee": callee, "kind": "proxy",
+                                      "lat": lat[keep], "err": np.nan}))
+    if not rows:
+        raise ValueError(f"{case.case_id}: no proxy link maps to two nodes")
+    return pd.concat(rows, ignore_index=True).sort_values(["t", "caller", "callee"], ignore_index=True), sorted(unmatched)
+
+
 def clip_edges(edges: pd.DataFrame, case_id: str, start: int, steps: int) -> pd.DataFrame:
     """Edges inside the case's sequence window [start, start + steps) steps from injection."""
     edges = edges[(edges["t"] >= start * STEP_SECONDS) & (edges["t"] < (start + steps) * STEP_SECONDS)]

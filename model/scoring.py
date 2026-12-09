@@ -160,11 +160,7 @@ def detect(
     else:
         stat = torch.zeros(T, dtype=z_log.dtype, device=z_log.device)
 
-    score = z_log.masked_fill(~monitored.unsqueeze(0), -math.inf)
-    score[:warmup] = -math.inf
-    k = persist_k if use_persistence else torch.ones_like(persist_k)
-    # only monitored nodes can alarm (persistent_hot counts k = 0, a node without a fit, as hot)
-    node_alarm = persistent_hot(score, thresh, k) & monitored.unsqueeze(0)
+    node_alarm = node_alarms(z_log, warmup, thresh, persist_k, monitored, use_persistence)
     node_broadcast = (
         torch.cummax(node_alarm.long(), dim=0).values.bool()
         if latch_broadcasts
@@ -172,6 +168,16 @@ def detect(
     )
     alarm = node_broadcast.sum(dim=1) >= (node_alarm_count if use_quorum else 1)
     return alarm, stat
+
+
+def node_alarms(z_log, warmup, thresh, persist_k, monitored, use_persistence=True):
+    """[T, N] bool alarm of each monitored node: score above its threshold for its last k steps, never in the warm-up.
+    thresh [T, N], persist_k [N], monitored [N] bool (as expanded in detect())."""
+    score = z_log.masked_fill(~monitored.unsqueeze(0), -math.inf)
+    score[:warmup] = -math.inf
+    k = persist_k if use_persistence else torch.ones_like(persist_k)
+    # only monitored nodes can alarm (persistent_hot counts k = 0, a node without a fit, as hot)
+    return persistent_hot(score, thresh, k) & monitored.unsqueeze(0)
 
 
 def persistent_hot(score: torch.Tensor, thresh: torch.Tensor, k: torch.Tensor) -> torch.Tensor:

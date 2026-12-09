@@ -1,0 +1,144 @@
+# Agent stress test, Part A (scripts/agent_stress_test.py synthetic). The method settings (window, hops, alpha, ...)
+# come from the dataset config passed as --method_config; times here are in steps of that config's input_freq.
+# Values marked (M2) are first guesses, to be replaced by the values measured in the real runs.
+seed: 0
+# Send limit theta of every agent. The dataset config's agent_send_threshold (fitted on calibration runs) is not used:
+# the synthetic world has no calibration runs, and the fitting rule gives 0 there (checked 2026-12-04).
+send_threshold: 0.0
+trials: 100         # faults per cell
+trials_large: 50     # faults per cell with at least large_pods pods
+large_pods: 5000
+
+world:
+  normal_steps: 60      # steps before the fault; at least rca_window + pre-trigger steps, and more than warmup_steps
+  tail_steps: 24        # steps after the first incident window; at least the longest alarm delay
+  app_size: 50          # pods per application (growth apps)
+  depth: 6              # layers of calls per application
+  fanout: 2             # a layer has fanout times the pods of the layer above
+  chain_len: 5          # related pods: the faulty pod and the pods that call it, up to an entry pod
+  own_time_spread: 0.5  # spread of the log of a pod's own processing time
+  lat_noise: 0.1        # spread of the log latency of a link from step to step (M2)
+  slow_factor: 10.0     # the fault multiplies the faulty pod's own processing time by this (M2)
+  z_autocorr: 0.5       # step-to-step correlation of the pod evidence noise (M2)
+  root_evidence: 3.0    # z added to the faulty pod during the fault (M2)
+  caller_evidence: 1.5  # z added to its direct caller (M2)
+  caller_decay: 0.5     # factor per further call up the chain (M2)
+
+alarms:
+  p_detect_root: 0.8      # the faulty pod raises a pod alarm (M2)
+  p_detect_caller: 0.5    # each other related pod raises a pod alarm (M2)
+  p_detect_link: 0.8      # the link into the faulty pod raises a link alarm at its caller's agent (M2)
+  p_detect_link_up: 0.4   # each other link of the chain raises a link alarm (M2)
+  p_false_pod: 0.01       # an unrelated pod has one false alarm in the run (M2)
+  p_false_link: 0.01      # an agent has one false link alarm in the run (M2)
+  alarm_delay_max: 6      # an alarm starts 0..alarm_delay_max steps after the fault
+  false_alarm_len: 4      # steps a false alarm lasts
+  order_gap: 3            # F5: steps between the alarms of neighbouring chain pods, entry pod first
+  F6: {p_false_pod: 0.1, p_false_link: 0.1}   # F6: false-alarm probabilities
+
+# Placement names: same, blocks<k>, alt<k> (k from 2 to chain_len - 1), each (every related pod on its own agent).
+# Failure codes: anchor (the probabilities above), F0, F1a, F1b, F2a..F2d each with _root or _mid, F3, F4, F5, F6,
+# F7_root, F7_mid (the faulty pod's agent raises no alarm and a link has no slowdown: the link into the faulty pod,
+# or a middle link of the chain).
+# Part B (real faults, scripts/stress_real.py).
+# placements: recorded (the recorded hosts), random<k> (pods dealt at random to k agents), each (one agent per pod).
+# failures: natural, root_agent_silent, root_and_callers_silent, root_links_flat, root_agent_silent_links_flat,
+# root_no_evidence. The run of 2026-12-04 used placements [recorded, random10, random20, each], all six failures and
+# the first two variants.
+# variants: tried one after the other. send_limit: fitted (per agent on the calibration runs, as the method) or a
+# number for every agent. wake: none (the method), links, collector or all (model/agent_protocol.py simulate_threshold).
+# alarm: link (the method's link alarm), host (the host monitor: latency, failed share and call count over all calls
+# made by an agent's pods, scripts/stress_real.py host_stats) or host_no_calls (the host monitor without the call
+# count), forecast_sum or forecast_max (alarm on the link z-scores of the agent's pods, their total or the largest;
+# scripts/stress_real.py forecast_stat). edges: latency (a link counts by its slowdown, the method), errors (by the larger of the slowdown and 1 +
+# the rise of its failed share), errors+calls (as errors, and a link whose calls per second fall by more than 90%
+# gets at least the weight 1 + the share of the fall; model/agent_protocol.py link_slowdowns) or none (no link is used:
+# the pods are ranked by their anomaly score only, and no score is passed between agents).
+# Parts removed or simplified (model/agent_protocol.py simulate_threshold): send_limit list (an amount is sent when it
+# is above the sender's own fifth-highest pod score), blame log (the method), one, none or forecast, shares weight (the method)
+# or equal, push true (the method) or false (no score is passed on, blame only), link_filter true (the method: only
+# links with a weight above 1 are used) or false (score is also passed on over the other links; they add no blame).
+# The run of 2026-12-05 (worst case) used the variants method, no send limit (send_limit 0.0), wake-up over links
+# (wake links) and collector query (wake collector), all with alarm link and edges latency.
+real:
+  placements: [recorded]
+  placement_seed: 0
+  failures: [natural, root_agent_silent]
+  variants:
+    # The runs tagged host_fold* and base_fold* (2026-12-05) used, with blame log, shares weight and push true:
+    #   method (alarm link, edges latency), host monitor (host, latency), error edges (link, errors),
+    #   host monitor + error edges (host, errors), score only (link, none), score only + host monitor (host, none).
+    # The run tagged ablate_fold* (2026-12-05): the new method (alarm host, edges errors) with parts removed or simplified:
+    #   {name: full, send_limit: fitted, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true}
+    #   {name: no send limit, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true}
+    #   {name: send above own list, send_limit: list, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true}
+    #   {name: equal split, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: equal, push: true}
+    #   {name: no blame, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: none, shares: weight, push: true}
+    #   {name: no forwarding, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: false}
+    #   {name: edges on/off, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: none, shares: equal, push: true}
+    #   {name: one vote per edge, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: one, shares: equal, push: true}
+    # The run tagged nofilter_fold* (2026-12-07): the new method without send limit, with and without the link filter:
+    #   {name: no send limit, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    #   {name: no link filter, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: false}
+    # The run tagged wakeall_fold* (2026-12-07): the same method, and the collector waking every agent after the first report:
+    #   {name: no send limit, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    #   {name: collector wakes all, send_limit: 0.0, wake: all, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    # The run tagged calls_fold* (2026-12-07): links whose calls fall by more than 90% as degraded edges, and the new
+    # method without the call-count alarm:
+    #   {name: full, send_limit: fitted, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    #   {name: full + call-drop edges, send_limit: fitted, wake: none, alarm: host, edges: errors+calls, blame: log, shares: weight, push: true, link_filter: true}
+    #   {name: no send limit, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    #   {name: no send limit + call-drop edges, send_limit: 0.0, wake: none, alarm: host, edges: errors+calls, blame: log, shares: weight, push: true, link_filter: true}
+    #   {name: full without call-count alarm, send_limit: fitted, wake: none, alarm: host_no_calls, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    # run tagged linkz_fold* (2026-12-07), on saved runs of the forecaster with call features (use_traces).
+    # blame forecast = the blame of a degraded link is the link evidence of its caller (mean link z-score of the
+    # caller's window, floored at 0) in place of ln(weight); nothing else changes.
+    # alarm forecast_sum = next to the pod alarm, an agent alarms when the total of its pods' link z-scores is above
+    # its limit (fitted as the other alarms); forecast_max = the same with the largest link z-score of its pods.
+    - {name: no send limit, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    - {name: no blame, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: none, shares: weight, push: true, link_filter: true}
+    - {name: link score as blame, send_limit: 0.0, wake: none, alarm: host, edges: errors, blame: forecast, shares: weight, push: true, link_filter: true}
+    - {name: link score as alarm, send_limit: 0.0, wake: none, alarm: forecast_sum, edges: errors, blame: log, shares: weight, push: true, link_filter: true}
+    - {name: link score as blame and alarm, send_limit: 0.0, wake: none, alarm: forecast_sum, edges: errors, blame: forecast, shares: weight, push: true, link_filter: true}
+    - {name: link score as blame and alarm per pod, send_limit: 0.0, wake: none, alarm: forecast_max, edges: errors, blame: forecast, shares: weight, push: true, link_filter: true}
+
+sweeps:
+  S1:   # more pods, agents fixed
+    sizes: [[50, 50], [100, 50], [250, 50], [500, 50], [1000, 50], [2500, 50], [5000, 50]]
+    growth: [apps, one_app]
+    placements: all
+    failures: [F0, anchor]
+  S2:   # more agents, pods fixed
+    sizes: [[1000, 1], [1000, 5], [1000, 10], [1000, 25], [1000, 50], [1000, 100], [1000, 250], [1000, 500]]
+    growth: [apps]
+    placements: all
+    failures: [F0, anchor]
+  S3:   # pods and agents together, 10 pods per agent
+    sizes: [[50, 5], [100, 10], [500, 50], [1000, 100], [5000, 500]]
+    growth: [apps]
+    placements: all
+    failures: [F0, anchor]
+  S4:   # every failure code
+    sizes: [[100, 10], [1000, 100], [5000, 500]]
+    growth: [apps]
+    placements: all
+    failures: all
+  S5:   # one rate at a time, from the anchor
+    sizes: [[100, 10], [1000, 100], [5000, 500]]
+    growth: [apps]
+    placements: [same, alt2, each]
+    failures: [anchor]
+    vary:
+      p_detect_root: [0.0, 0.25, 0.5, 0.75, 1.0]
+      p_detect_link: [0.0, 0.25, 0.5, 0.75, 1.0]
+      p_false_pod: [0.0, 0.01, 0.03, 0.1, 0.3]
+      slow_factor: [1.5, 2.0, 3.0, 10.0, 30.0]
+      root_evidence: [0.0, 1.0, 2.0, 3.0, 6.0]
+  S6:   # longer chains
+    sizes: [[1000, 100]]
+    growth: [apps]
+    placements: [same, alt2, each]
+    failures: [F0, anchor]
+    world: {depth: 9}
+    vary:
+      chain_len: [3, 4, 5, 6, 7, 8]
