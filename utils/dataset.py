@@ -55,6 +55,13 @@ class Data:
         return getattr(self, key, default)
 
 
+def run_names(root, excluded_runs):
+    """Every run of a dataset as "fault/run", in the order FaultsDataset loads them."""
+    faults = sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_")), key=lambda p: p.name)
+    names = [f"{fault.name}/{path.name}" for fault in faults for path in sorted(fault.iterdir(), key=lambda p: p.name)]
+    return [name for name in names if name not in excluded_runs]
+
+
 class FaultsDataset(Dataset):
     def __init__(
         self,
@@ -67,6 +74,7 @@ class FaultsDataset(Dataset):
         use_metrics,
         excluded_runs,
         call_features,
+        only_runs=None,  # set of "fault/run": load only these runs (None = all)
     ):
         if call_features not in ("none", "add", "only"):
             raise ValueError(f"call_features must be none, add or only, got {call_features!r}")
@@ -89,6 +97,8 @@ class FaultsDataset(Dataset):
                 if f"{fault.name}/{path.name}" in excluded_runs:
                     print(f"Excluding run {fault.name}/{path.name} (excluded_runs)")
                     found_excluded.add(f"{fault.name}/{path.name}")
+                    continue
+                if only_runs is not None and f"{fault.name}/{path.name}" not in only_runs:
                     continue
                 if from_cache:
                     seq_path = path / "sequence.h5"

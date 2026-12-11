@@ -25,6 +25,12 @@ num_repeats: 1
 # each training, validating and testing on a different partition; the test
 # results of all folds are averaged. Replaces split_ratio / manifest splits.
 cross_validation: true
+# Tuning slice: this share of the runs of every fault type selects the hyperparameters (scripts/tune_*.py) and
+# is taken out before the split, so it is never in the reported results. 0.0 = no slice. tuning_seed fixes
+# which runs these are. data_part: report = every other run (main.py), tuning = only the slice.
+tuning_fraction: 0.0
+tuning_seed: 123
+data_part: report
 # Split used when cross_validation is false: manifest (the preprocessor's
 # dataset_manifest.json) or random (split_ratio).
 split_source: random
@@ -157,6 +163,9 @@ ad_node_quantile: 0.95
 ad_fa_target: 0.05
 ad_calib_fraction: 0.25
 persist_k: 4
+# ad_persistence: fitted = every pod and host signal takes its own k from the calibration runs (longest
+# fault-free stretch above its limit + 1); fixed = persist_k for all of them.
+ad_persistence: fitted
 node_alarm_count: 1
 ad_service_only: true
 ad_use_persistence: true
@@ -187,6 +196,8 @@ rca_lookback: 0
 link_table: trace_edges_local.parquet
 agent_alpha: 0.6        # share of a pushed pod's score passed on
 agent_eps_rel: 0.001    # stop value = agent_eps_rel x the agent's total start score
+agent_baseline_quantile: 0.95  # a link's slowdown is measured against this quantile of its latency before
+                               # the incident window (scoped only)
 agent_hops: 1           # used by the one-hop rule only (agent_protocol: onehop)
 agent_protocol: threshold        # threshold = Method v5; onehop = the earlier one-hop rule (ablation)
 agent_send_threshold: 0.0        # theta: a sum for a pod of another agent is sent when it is above this.

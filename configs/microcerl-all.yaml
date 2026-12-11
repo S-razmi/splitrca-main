@@ -21,6 +21,12 @@ aug_baseline_shift: false
 baseline_window: 30
 batch_size: 1
 cross_validation: true
+# Tuning slice: this share of the runs of every fault type selects the hyperparameters (scripts/tune_*.py) and
+# is taken out before the split, so it is never in the reported results. 0.0 = no slice. tuning_seed fixes
+# which runs these are. data_part: report = every other run (main.py), tuning = only the slice.
+tuning_fraction: 0.0
+tuning_seed: 123
+data_part: report
 cv_folds: [0, 1, 2]
 data_group: [MICROCERL-BOOKINFO-ALL, MICROCERL-HIPSTER-ALL, MICROCERL-SOCKSHOP-ALL]
 datapath: data
@@ -61,6 +67,9 @@ num_repeats: 1
 num_rounds: 1
 outbase: outputs
 persist_k: 4
+# ad_persistence: fitted = every pod and host signal takes its own k from the calibration runs (longest
+# fault-free stretch above its limit + 1); fixed = persist_k for all of them.
+ad_persistence: fitted
 processed_dir: processed_data
 rca_feature_std_floor: null
 rca_feature_topk: null
@@ -86,20 +95,26 @@ tcn_kernel: 3
 tcn_levels: 3
 test: true
 
-# ── Agent RCA, method v5 (model/agent_protocol.py agent_rca) ─────────────
-# One agent per host; forward protocol over its own outgoing links, blame ln(slowdown) with weight 1.
+# ── Agent RCA (model/agent_protocol.py agent_rca) ────────────────────────
+# Scoped protocol: a monitoring agent per host, one RCL agent per scope; the scores and the push are those of
+# Method v5 (forward push over the slowed links, blame ln(slowdown) with weight 1).
 # link_table: link latencies per run (MicroCERL: the proxy table, others: the caller's own spans).
 link_table: proxy_edges.parquet
 agent_alpha: 0.6        # share of a pushed pod's score passed on
 agent_eps_rel: 0.001    # stop value = agent_eps_rel x the agent's total start score
+agent_baseline_quantile: 0.95  # a link's slowdown is measured against this quantile of its latency before
+                               # the incident window (scoped only)
 agent_hops: 1           # used by the one-hop rule only (agent_protocol: onehop)
-agent_protocol: threshold        # threshold = Method v5; onehop = the earlier one-hop rule (ablation)
-agent_send_threshold: 0.0        # theta: a sum for a pod of another agent is sent when it is above this.
+agent_protocol: scoped           # scoped = one RCL agent per scope (agent_scopes); threshold = Method v5, one agent
+                                 # per host; onehop = the earlier one-hop rule (ablation)
+agent_scopes: configs/scopes/microcerl.yaml   # host = every host its own scope, one = one scope, or a file
+                                 # {scope: [host name patterns]} (scoped only)
+agent_send_threshold: 0.0        # theta: a sum for a pod of another agent is sent when it is above this (scoped: 0.0 only).
                                  # 0.0 = no send limit, every score is sent. fitted = one trained limit per agent
                                  # (ad_node_quantile of its largest fault-free outbox sum in the calibration runs)
-agent_earliest_timestamp: true   # a waiting agent takes over an earlier timestamp from a score message
+agent_earliest_timestamp: true   # a waiting agent takes over an earlier timestamp from a score message (scoped: true only)
 agent_msg_delay: 0.1    # message delay in seconds
-agent_list_len: 5       # pods per report to the aggregator
+agent_list_len: 5       # pods per report to the aggregator (threshold and onehop; scoped ranks all pods of a scope)
 link_z_floor: 0.1       # agent alarm: least spread of the warm-up log latency
 agent_alarm: host       # what wakes an agent next to its pod alarms. host = host monitor: latency, failed share and
                         # count of all calls made by the agent's pods; link = link alarm of Method v5 (latency of

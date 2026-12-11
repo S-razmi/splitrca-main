@@ -344,6 +344,23 @@ def sample_split(
     )
 
 
+def tuning_slice_indices(fault_ids, fraction, seed):
+    """Indices of the tuning slice: a fixed random `fraction` of the runs of every experiment (fault_ids[i] of run i).
+    The slice selects the hyperparameters and is kept out of the reported results (model/setup.py)."""
+    import random
+
+    if not 0.0 < fraction < 1.0:
+        raise ValueError(f"tuning_fraction must be in (0, 1), got {fraction}")
+    rng = random.Random(seed)
+    exp_to_indices = defaultdict(list)
+    for i, fid in enumerate(fault_ids):
+        exp_to_indices[fid].append(i)
+    chosen = []
+    for exp in sorted(exp_to_indices):
+        chosen += rng.sample(exp_to_indices[exp], round(fraction * len(exp_to_indices[exp])))
+    return sorted(chosen)
+
+
 CV_NUM_PARTITIONS = 3
 # Fold k trains on partition (k + TRAIN) % 3, validates on (k + VAL) % 3 and
 # tests on (k + TEST) % 3, so over the three folds every partition is used

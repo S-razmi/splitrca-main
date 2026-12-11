@@ -1,12 +1,14 @@
-"""Two studies on recorded faults, rebuilt from the saved forecaster output of one fold (as agent_stress_test.py real).
+"""Studies on recorded faults, rebuilt from the saved forecaster output of one fold (as agent_stress_test.py real).
 
-scopes  One RCL agent per scope (a set of hosts). Hosts send a summary (pod evidence, slowed links) to the RCL agent
-        of their scope, which runs the push and exchanges score messages with the other scopes. Three rules for who
-        sends: 'all' = every host of a scope with an alarm; 'demand' = the hosts with an alarm, and a host whose pod
-        gets an amount; 'none' = the hosts with an alarm only.
-alpha   The agent protocol of the method (one agent per host, no send limit) with other values of agent_alpha.
+scoped  The scoped protocol of the method (model/agent_protocol.py simulate_scoped) for each scope setting: rank of
+        the faulty pod in the merged ranking of the active scopes, costs, and the answer of each scope (study 'answer').
+scopes  A simulator without times of one RCL agent per scope (a set of hosts). Hosts send a summary (pod evidence,
+        slowed links) to the RCL agent of their scope, which runs the push and exchanges score messages with the other
+        scopes. Three rules for who sends: 'all' = every host of a scope with an alarm (the scoped protocol); 'demand'
+        = the hosts with an alarm, and a host whose pod gets an amount; 'none' = the hosts with an alarm only.
+alpha   Method v5 (one agent per host, no send limit) with other values of agent_alpha.
 
-Both use the true fault time as window onset and the natural alarms (pod alarm or host monitor) inside the window.
+All use the true fault time as window onset and the natural alarms (pod alarm or host monitor) inside the window.
 
     python scripts/scope_study.py run --method_config configs/rcabench.yaml --dataset RCABENCH --saved_run <fold dir> \\
         --data_dir processed_data/RCABENCH/RCABENCH --scopes host pairs one --out <folder> --workers 8
@@ -25,7 +27,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from model.agent_protocol import HEADER, LINK_ENTRY, MASS_ENTRY, agent_rca, link_slowdowns  # noqa: E402
+from model.agent_protocol import HEADER, LINK_ENTRY, MASS_ENTRY, agent_rca, link_slowdowns, scope_map  # noqa: E402
 from scripts import stress_real as real  # noqa: E402
 from scripts.agent_stress_test import method_settings  # noqa: E402
 
@@ -36,8 +38,11 @@ G = {}
 
 
 def scope_of(setting, hosts, edge_hosts):
-    """{host: scope} of one run. host: every host its own scope; one: one scope; pairs: the sorted hosts two by two;
-    site: 'edge' for the hosts in edge_hosts and for a pod without recorded host whose name contains 'edge', else 'cloud'."""
+    """{host: scope} of one run. host: every host its own scope; one: one scope; pairs: the sorted hosts of the run two
+    by two; site: 'edge' for the hosts in edge_hosts and for a pod without recorded host whose name contains 'edge',
+    else 'cloud'; a .yaml file: {scope: [host name patterns]} as agent_scopes of the method (scope_map)."""
+    if setting.endswith(".yaml"):
+        return scope_map(yaml.safe_load(Path(setting).read_text()), hosts)
     if setting == "host":
         return {h: h for h in hosts}
     if setting == "one":
@@ -49,7 +54,7 @@ def scope_of(setting, hosts, edge_hosts):
             raise ValueError("scopes 'site' needs --edge_hosts")
         edge = lambda h: h in edge_hosts or (h.startswith("unknown:") and "edge" in h)
         return {h: "edge" if edge(h) else "cloud" for h in hosts}
-    raise ValueError(f"scope setting {setting!r} is not known (host, one, pairs, site)")
+    raise ValueError(f"scope setting {setting!r} is not known (host, one, pairs, site or a .yaml file)")
 
 
 def simulate_scopes(host, scope, zbar, links, starters, alpha, eps_rel, senders, list_len):
@@ -172,7 +177,7 @@ def job(key):
     for alpha in ALPHAS:
         out = agent_rca(names, host, r["z"], pod_alarm, host_alarm, onset, L=L, lead=st["lead"], warmup=st["warmup"],
                         table=r["table"], sec=sec, mode="oracle", alpha=alpha, eps_rel=st["eps_rel"], hops=st["hops"],
-                        d=st["d"], list_len=st["list_len"], protocol=st["protocol"], theta=0.0, theta_default=None,
+                        d=st["d"], list_len=st["list_len"], protocol="threshold", theta=0.0, theta_default=None,
                         earliest=st["earliest"], wake=None, errors=True, blame="log", shares="weight", all_links=False,
                         drop=None, link_z=None)
         row = dict(base, study="alpha", value=alpha, rank=np.nan)
@@ -196,16 +201,46 @@ def job(key):
     idx = {n: i for i, n in enumerate(names)}
     slow = link_slowdowns(r["table"], sec(onset), sec(onset + L) - sec(onset), True, None)
     links = [(idx[c], idx[v], s) for (c, v), s in slow.items() if s > 1.0]
+    reach = {root}  # pods with a call path to the faulty pod (links with calls in both windows, slowed or not)
+    while True:
+        more = {c for c, v in slow if v in reach} - reach
+        if not more:
+            break
+        reach |= more
     for setting in a.scopes:
         scope = scope_of(setting, set(host), a.edge_hosts)
+        # scoped: the protocol of the method, and the answer of each scope
+        out = agent_rca(names, host, r["z"], pod_alarm, host_alarm, onset, L=L, lead=st["lead"], warmup=st["warmup"],
+                        table=r["table"], sec=sec, mode="oracle", alpha=st["alpha"], eps_rel=st["eps_rel"],
+                        hops=st["hops"], d=st["d"], list_len=st["list_len"], protocol="scoped", theta=0.0,
+                        earliest=True, errors=True, scope=scope)
+        row = dict(base, study="scoped", value=setting, rank=np.nan)
+        if out is not None:
+            top[setting] = out["ranking"][0]
+            row.update(out["cost"], rank=out["ranking"].index(root) + 1 if root in out["ranking"] else np.nan,
+                       hosts=out["hosts"], scopes=out["active"], n_scopes=len(set(scope.values())),
+                       time=out["time_to_answer"], from_alarm=out["t_last"] - out["t_alarm"])
+        for s in sorted(set(scope.values())):  # the answer of every scope; 'silent': the scope never started
+            inside = [n for n in names if scope[hostd[n]] == s]
+            kind, pod = out["reports"][s]["verdict"] if out is not None and s in out["reports"] else ("silent", None)
+            if root in inside:
+                truth, ok = "fault inside", kind == "own" and pod == root
+            elif any(c in inside and v not in inside and v in reach for c, v in slow):
+                truth, ok = "fault behind a dependency", kind == "behind" and pod in reach
+            else:
+                truth, ok = "no call path to the fault", kind in ("nothing", "silent")
+            rows.append(dict(base, study="answer", value=f"{setting}/{truth}", ok=float(ok),
+                             **{k: float(kind == k) for k in ("own", "behind", "nothing", "silent")}))
+        rows.append(row)
         for senders in SENDERS:
             row = dict(base, study="scopes", value=f"{setting}/{senders}", rank=np.nan)
             if starters:
                 ranking, cost = simulate_scopes(host, scope, zbar, links, starters, st["alpha"], st["eps_rel"], senders,
                                                 st["list_len"])
                 i = names.index(root)
+                # the first place of 'all' is compared with the scoped protocol, of the others with Method v5
                 row.update(cost, rank=ranking.index(i) + 1 if i in ranking else np.nan,
-                           same_top=float(names[ranking[0]] == top[st["alpha"]]))
+                           same_top=float(names[ranking[0]] == top[setting if senders == "all" else st["alpha"]]))
             rows.append(row)
     return rows
 
@@ -237,8 +272,15 @@ def table(a):
     df = pd.concat([pd.read_csv(p) for p in sorted(Path(a.out).glob("*.csv"))], ignore_index=True)
     df["group"] = np.where(df["dataset"].str.startswith("MICROCERL"), "MicroCERL", df["dataset"])
     flagged = df[df["study"] == "flag"]
-    print(f"faults left out: {flagged.groupby(['group', 'outcome']).size().to_dict()}")
+    if len(flagged):
+        print(f"faults left out: {flagged.groupby(['group', 'outcome']).size().to_dict()}")
+    g = df[df["study"] == "answer"].groupby(["group", "value"], sort=False)
+    t = g[["ok", "own", "behind", "nothing", "silent"]].mean().assign(pairs=g.size())  # shares of the (fault, scope) pairs
+    print(f"\n== answer (scope setting / where the fault is for the scope) ==\n{t.round(3).to_string()}")
     for study, cols in (("alpha", ["hosts", "messages", "entries", "bytes", "pushes", "reports", "time"]),
+                        ("scoped", ["n_scopes", "scopes", "hosts", "alarm_messages", "requests", "summaries",
+                                    "scope_messages", "ask_messages", "first_answers", "answer_messages", "late_onsets",
+                                    "bytes", "pushes", "time", "from_alarm"]),
                         ("scopes", ["n_scopes", "scopes", "hosts", "summaries", "requests", "scope_messages", "bytes",
                                     "summary_bytes", "same_top"])):
         d = df[df["study"] == study]
@@ -256,7 +298,7 @@ def main():
     ap.add_argument("--dataset")
     ap.add_argument("--saved_run")
     ap.add_argument("--data_dir")
-    ap.add_argument("--scopes", nargs="+", help="scope settings: host, one, pairs, site")
+    ap.add_argument("--scopes", nargs="+", help="scope settings: host, one, pairs, site, or a scope file (.yaml)")
     ap.add_argument("--edge_hosts", nargs="*", default=[], help="site: the recorded hosts of the edge site")
     ap.add_argument("--trials", type=int, default=None, help="the first faults only")
     ap.add_argument("--workers", type=int, default=1)

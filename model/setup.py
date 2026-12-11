@@ -24,12 +24,13 @@ from model.models import (
 )
 from model.server import Server
 from model.client import RCAClient
-from utils.dataset import FaultsDataset
+from utils.dataset import FaultsDataset, run_names
 from preprocess.misc import (
     get_fault_grouped_splits,
     get_fault_type_splits,
     sample_split,
     cv_fold_split,
+    tuning_slice_indices,
     collate_sequence,
     get_split_report,
     calibration_indices,
@@ -98,6 +99,19 @@ def prepare_datasets(dataset, args, seed, cv_fold, exclude_features):
     if not dataset_dir.exists():
         raise FileNotFoundError(f"Dataset directory not found: {dataset_dir}")
 
+    # Tuning slice (tuning_fraction > 0): runs that select the hyperparameters (scripts/tune_*.py).
+    # data_part report = every other run, tuning = only the slice. Only the kept runs are loaded and split.
+    if args.data_part not in ("report", "tuning"):
+        raise ValueError(f"data_part must be 'report' or 'tuning', got {args.data_part!r}")
+    only_runs = None
+    if args.tuning_fraction > 0:
+        runs = run_names(dataset_dir, args.excluded_runs)
+        in_slice = set(tuning_slice_indices([r.split("/")[0] for r in runs], args.tuning_fraction, args.tuning_seed))
+        only_runs = {r for i, r in enumerate(runs) if (i in in_slice) == (args.data_part == "tuning")}
+        print(f"  Tuning slice: {len(in_slice)} of {len(runs)} runs; data_part {args.data_part} keeps {len(only_runs)}")
+    elif args.data_part == "tuning":
+        raise ValueError("data_part 'tuning' needs tuning_fraction > 0")
+
     dataset = FaultsDataset(
         dataset_dir,
         from_cache=args.from_cache,
@@ -108,6 +122,7 @@ def prepare_datasets(dataset, args, seed, cv_fold, exclude_features):
         use_metrics=args.use_metrics,
         excluded_runs=args.excluded_runs,
         call_features=args.call_features,
+        only_runs=only_runs,
     )
     if len(dataset) == 0:
         raise ValueError(f"{dataset_dir.name}: dataset is empty")

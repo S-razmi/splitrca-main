@@ -1,0 +1,5 @@
+# Ownership scopes of MicroCERL, {scope: [host name patterns]}; the first scope that matches a host wins.
+# edge: the edge host and the pods without recorded host whose name contains 'edge'; cloud: every other host
+# (the 'site' setting of scripts/scope_study.py with --edge_hosts dell2018).
+edge: [dell2018, "unknown:*edge*"]
+cloud: ["*"]

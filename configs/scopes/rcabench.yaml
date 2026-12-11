@@ -1,0 +1,5 @@
+# Ownership scopes of Fang-TT (RCABENCH), {scope: [host name patterns]}; the first scope that matches a host wins.
+# The dataset records no owners: the six workers are grouped two by two (the 'pairs' setting of scripts/scope_study.py).
+scope0: [worker1, worker2]
+scope1: [worker3, worker4]
+scope2: [worker5, worker6]

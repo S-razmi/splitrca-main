@@ -4,6 +4,7 @@ import numpy as np
 import torch.nn.functional as F
 import os
 import pandas as pd
+import yaml
 from pathlib import Path
 from typing import List
 from sklearn.metrics import precision_recall_fscore_support
@@ -23,7 +24,7 @@ from model.scoring import (
     mean_scaled_node_score,
     node_alarms,
 )
-from model.agent_protocol import agent_rca, fault_free_outbox, fit_send_limits
+from model.agent_protocol import agent_rca, fault_free_outbox, fit_send_limits, scope_map
 from model.link_score import agent_link_alarm, agent_link_stat, fit_link_limits, host_stats, read_calls
 from preprocess.misc import TRACE_FEATURE_PREFIX, calibration_indices
 from utils.utils import freq_to_seconds
@@ -680,6 +681,18 @@ class RCAClient:
             return {"link": agent_link_stat(table, host, *how)}
         raise ValueError(f"agent_alarm must be 'host' or 'link', got {self.args.agent_alarm!r}")
 
+    def _fixed_k(self):
+        """ad_persistence: fitted = every pod and host signal takes its k from the calibration runs (longest
+        fault-free stretch above its limit + 1), returns None; fixed = persist_k for all of them, returns it."""
+        mode = self.args.ad_persistence
+        if mode == "fitted":
+            return None
+        if mode != "fixed":
+            raise ValueError(f"ad_persistence must be 'fitted' or 'fixed', got {mode!r}")
+        if int(self.args.persist_k) < 1:
+            raise ValueError(f"persist_k must be >= 1, got {self.args.persist_k}")
+        return int(self.args.persist_k)
+
     def _agent_alarm(self, stat):
         """{agent: [T] bool} alarm of one run next to the pod alarms: any signal of the agent (_agent_stat) above the
         agent's calibration limit of _detection_threshold() for its k steps (model/link_score.py agent_link_alarm)."""
@@ -687,7 +700,7 @@ class RCAClient:
         for s, by_agent in stat.items():
             alarm = agent_link_alarm(by_agent, self._agent_fits[s], int(self.args.warmup_steps),
                                      float(self.args.ad_spot_q), float(self.args.ad_node_quantile),
-                                     self.args.ad_use_persistence)
+                                     self.args.ad_use_persistence, self._fixed_k())
             for h, x in alarm.items():
                 out[h] = out[h] | x if h in out else x
         return out
@@ -708,7 +721,7 @@ class RCAClient:
         return self.args.agent_error_edges
 
     def _agent_rca(self, sample, t_fault, onset_gt, z_rca, pod_alarm, agent_alarm, present, service, mode):
-        """Agent protocol (Method v5, or the one-hop rule when agent_protocol is onehop) on one run, candidates = present
+        """Agent protocol (agent_protocol: scoped, Method v5 = threshold, or the one-hop rule) on one run, candidates = present
         services. Returns (ranked names, protocol output or None when no agent starts, services with copies on several
         hosts at the same time)."""
         cand, names, host, copies, _, table, sec = self._run_links(sample, t_fault, present, service)
@@ -717,6 +730,12 @@ class RCAClient:
             theta, theta_default = self._send_limits
         else:
             theta, theta_default = float(self.args.agent_send_threshold), None
+        scope = None
+        if self.args.agent_protocol == "scoped":  # agent_scopes: host, one, or a file {scope: [host name patterns]}
+            rule = self.args.agent_scopes
+            if rule not in ("host", "one"):
+                rule = yaml.safe_load(Path(rule).read_text())
+            scope = scope_map(rule, set(host.values()))
         out = agent_rca(
             names, [host[n] for n in names], z_rca[:, cand].numpy(), pod_alarm[:, cand].numpy(), agent_alarm, onset_gt,
             L=int(self.args.rca_window),
@@ -725,7 +744,8 @@ class RCAClient:
             alpha=float(self.args.agent_alpha), eps_rel=float(self.args.agent_eps_rel), hops=int(self.args.agent_hops),
             d=float(self.args.agent_msg_delay), list_len=int(self.args.agent_list_len),
             protocol=self.args.agent_protocol, theta=theta, theta_default=theta_default,
-            earliest=bool(self.args.agent_earliest_timestamp), errors=self._error_edges(),
+            earliest=bool(self.args.agent_earliest_timestamp), errors=self._error_edges(), scope=scope,
+            baseline_q=float(self.args.agent_baseline_quantile),
         )
         return (out["ranking"] if out is not None else []), out, copies
 
@@ -1081,6 +1101,8 @@ class RCAClient:
                 run_thresh[:, n] = spot_stream(
                     ad_score[:, n], self._spot_fits[n], warmup, float(self.args.ad_spot_q)
                 )
+        if self._fixed_k() is not None:  # ad_persistence: fixed
+            run_k[monitored] = self._fixed_k()
         return run_thresh, run_k
 
     def evaluate(
@@ -1112,7 +1134,9 @@ class RCAClient:
             rate, delay, onset of triggered RCA); an alarm before injection is
             reported as a false alarm but does not block it. The stored `alarm`
             is the same signal with latched node broadcasts.
-          * RCA: agent protocol of Method v5 (_agent_rca). Pod evidence = mean error z over the agent's window
+          * RCA: agent protocol (_agent_rca; agent_protocol scoped: one RCL agent per scope of agent_scopes collects
+            its hosts' summaries and pushes, and the rankings of the active scopes are merged for the metrics;
+            threshold: Method v5). Pod evidence = mean error z over the agent's window
             of rca_window steps; links = slowdown of each own outgoing link, or the rise of its failed share when
             that is larger (agent_error_edges); forward push, and score for pods of
             other agents is sent when it is above agent_send_threshold (agent_protocol onehop: the one-hop rule).
@@ -1273,7 +1297,7 @@ class RCAClient:
             fa_rate = float(pre_window.float().mean()) if pre_window.numel() else 0.0
             false_alarm_before = first_alarm is not None and first_alarm < onset_gt
 
-            # --- RCA: agent protocol of Method v5 (model/agent_protocol.py agent_rca) ---
+            # --- RCA: agent protocol (model/agent_protocol.py agent_rca) ---
             # Each agent (host) alarms on its own pods' alarms; candidates are the present services.
             T_ = ad_score.shape[0]
             pod_alarm = node_alarms(

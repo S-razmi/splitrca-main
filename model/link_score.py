@@ -164,10 +164,11 @@ def fit_link_limits(link_normal, mode, quantile, level, q, min_peaks):
     return fits, few
 
 
-def agent_link_alarm(stat, fits, warmup, q, quantile, use_persistence):
+def agent_link_alarm(stat, fits, warmup, q, quantile, use_persistence, fixed_k=None):
     """{agent: [T] bool} link alarm of one run: the agent's statistic (agent_link_stat) above its limit for its k last
     steps. Limit: the agent's fit (fit_link_limits), streamed along the run for SPOT; an agent without a fit takes the
-    quantile rule on this run's warm-up. Steps without a value never alarm."""
+    quantile rule on this run's warm-up. Steps without a value never alarm.
+    fixed_k: one k for every agent (ad_persistence: fixed) in place of the fitted k."""
     out = {}
     for h, x in stat.items():
         known = np.nonzero(np.isfinite(x))[0]
@@ -182,6 +183,8 @@ def agent_link_alarm(stat, fits, warmup, q, quantile, use_persistence):
             start = int((known < warmup).sum())
             thresh[known] = spot_stream(torch.from_numpy(x[known]), fit[1], start, q).numpy()
             k = fit[1]["k"]
+        if fixed_k is not None:
+            k = fixed_k
         k = k if use_persistence else 1  # as the pod alarm (node_alarms)
         score = torch.from_numpy(np.where(np.isfinite(x), x, -np.inf))
         score[:warmup] = -np.inf

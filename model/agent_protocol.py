@@ -4,8 +4,10 @@ Pods are integers 0..n-1 and host[i] is the agent that owns pod i. A link is a t
 callee None means the caller could not name it (blame to the caller only, no PageRank), severity None means it has
 no latency severity (blame only, no PageRank). The caller of this module decides the blame (gate and amount).
 
-The method of the main code is Method v5 (temp/agent_replace/METHOD_v5.md): simulate_threshold, called through
-agent_rca(protocol="threshold"). simulate_forward is the earlier one-hop rule, kept as an ablation.
+The method of the main code is the scoped protocol: simulate_scoped, called through agent_rca(protocol="scoped"),
+one RCL agent per scope on top of the scores and the push of Method v5. Method v5 itself (one agent per host,
+temp/agent_replace/METHOD_v5.md) is simulate_threshold, agent_rca(protocol="threshold"); it is also what the hosts
+fall back to without an RCL agent. simulate_forward is the earlier one-hop rule, kept as an ablation.
 """
 
 import heapq
@@ -589,14 +591,266 @@ def simulate_threshold(host, view, alarms, close, alpha, eps_rel, theta, d, list
                 held=sum(sum(b.values()) for b in outbox.values()))
 
 
+# --- Scoped protocol: a monitoring agent per host, one RCL agent per scope (a set of hosts of one owner) ---------------
+
+REQUEST = HEADER + 8  # a message with one timestamp: an alarm, a request for a summary, or the question to a pod's host
+
+
+def scope_map(rule, hosts):
+    """{host: scope}. rule 'host': every host is its own scope; 'one': one scope; or {scope: [host name patterns]}
+    (fnmatch, the first scope that matches a host wins; a host that matches none is an error)."""
+    from fnmatch import fnmatchcase
+
+    if rule == "host":
+        return {h: h for h in hosts}
+    if rule == "one":
+        return {h: "all" for h in hosts}
+    if not isinstance(rule, dict):
+        raise ValueError(f"scope rule {rule!r} is not known ('host', 'one' or {{scope: [host name patterns]}})")
+    if not all(isinstance(patterns, list) for patterns in rule.values()):
+        raise ValueError(f"every scope needs a list of host name patterns, got {rule}")
+    out = {}
+    for h in hosts:
+        match = [s for s, patterns in rule.items() if any(fnmatchcase(h, p) for p in patterns)]
+        if not match:
+            raise ValueError(f"host {h!r} is in no scope of {rule}")
+        out[h] = match[0]
+    return out
+
+
+def simulate_scoped(host, scope, view, alarms, close, alpha, eps_rel, d):
+    """Scoped protocol. The monitoring agent of a host makes the window summary of its pods (evidence, slowed links).
+    The RCL agent of a scope starts on the first alarm of one of its hosts or on a score message, asks every host of
+    the scope for its summary and runs the push of Method v5 on all of them. Until it has scored it takes over every
+    earlier onset it hears of. Score for a pod of another scope is sent to that scope (no send limit); the pod is then
+    a dependency of the sender, and the sender gets answers with the pod's score:
+      first answer   from the pod's host, at once: the pod's evidence plus the score sent (not when the pod's scope
+                     has scored already)
+      later answers  from the RCL agent of the pod's scope: the pod's score in its own push, after it has scored and
+                     again after every later push that changed it.
+    An answer is used for the ranking only, never pushed. Each scope ranks its own pods by score and its dependencies
+    by their latest answer. There is no aggregator: the merged ranking is for the evaluation only.
+
+    host [n]: host of each pod; scope {host: scope}. alarms {host: (time of its first own alarm, window onset)}, not
+    empty; close(onset) -> time the window is closed; view(host, onset) as in simulate_threshold; d: message delay.
+    Returns the merged ranking of the own pods of all active scopes (pod indices), the ranking and answer of each
+    scope, and the costs (summaries under way when a waiting scope takes over an earlier onset are not counted)."""
+    n = len(host)
+    sc = [scope[h] for h in host]
+    pods, hosts_of, pods_of_host = {}, {}, {}
+    for i, h in enumerate(host):
+        pods.setdefault(sc[i], []).append(i)
+        hosts_of.setdefault(sc[i], set()).add(h)
+        pods_of_host.setdefault(h, []).append(i)
+    pending, settled, tie = np.zeros(n), np.zeros(n), np.zeros(n)
+    out = {}  # pod -> {callee: slowdown}, slowed links, known to the pod's scope once it has scored
+    agent, outbox, queue, seq = {}, {}, [], [0]
+    cost = dict(alarm_messages=0, requests=0, summaries=0, summary_pods=0, summary_links=0, scope_messages=0,
+                scope_entries=0, ask_messages=0, ask_entries=0, first_answers=0, first_entries=0, answer_messages=0,
+                answer_entries=0, pushes=0, shifts=0, late_onsets=0)
+    first_scored, last_change = None, None
+    order = {"alarm": 0, "start": 1, "deliver": 1, "ask": 1, "answer": 1, "score": 2}
+
+    def event(t, kind, *payload):
+        seq[0] += 1
+        heapq.heappush(queue, (t, order[kind], seq[0], kind, payload))
+
+    def collect(s, t):
+        """The RCL agent of s asks every host of its scope for the summary of its window; it scores when all are in."""
+        a = agent[s]
+        a["ver"] += 1
+        if a["asked"] is None:
+            a["asked"] = t + d  # the first request reaches the hosts; from then on they send no alarm
+        cost["requests"] += len(hosts_of[s])
+        event(max(t + d, close(a["onset"])) + d, "score", s, a["ver"])
+
+    def signal(s, onset, t, own):
+        """Scope s hears of an onset: it starts, or, while it waits for its summaries, takes over an earlier onset.
+        A scope that has scored keeps its window (counted in late_onsets when the onset is earlier)."""
+        if s not in agent:
+            agent[s] = dict(onset=onset, scored=False, eps=None, msg_eps=None, own=own, ver=0, asked=None, sent={},
+                            value={}, askers={}, state=None)
+            collect(s, t)
+        elif onset < agent[s]["onset"]:
+            if agent[s]["scored"]:
+                cost["late_onsets"] += 1
+            else:
+                agent[s]["onset"] = onset
+                cost["shifts"] += 1
+                collect(s, t)
+
+    def put(s, v, x):
+        box = outbox.setdefault((s, sc[v]), {})
+        box[v] = box.get(v, 0.0) + x
+
+    def score(s):
+        """The summaries of all hosts of s are in: start scores (evidence, blame ln(slowdown) to both ends)."""
+        a = agent[s]
+        injected = 0.0
+        for h in sorted(hosts_of[s]):
+            evidence, rows, ties = view(h, a["onset"])
+            links = pair_weights(rows)
+            out.update(links)
+            cost["summaries"] += 1
+            cost["summary_pods"] += len(pods_of_host[h])
+            cost["summary_links"] += sum(len(x) for x in links.values())
+            for u in pods_of_host[h]:
+                tie[u] = ties[u]
+                pending[u] += evidence[u]
+                injected += evidence[u]
+        for u in pods[s]:
+            for v, w in out.get(u, {}).items():
+                b = math.log(w)
+                pending[u] += b
+                injected += b
+                if sc[v] == s:
+                    pending[v] += b
+                    injected += b
+                else:
+                    put(s, v, b)
+        a["eps"] = eps_rel * injected if injected > 0 else a["msg_eps"]
+        a["scored"] = True
+
+    def work(s):
+        a = agent[s]
+        if a["eps"] is None:  # no start score: the stop value of the first message it got
+            a["eps"] = a["msg_eps"]
+        if a["eps"] is None:
+            return
+        while True:
+            u = max(pods[s], key=lambda i: pending[i])
+            if pending[u] <= a["eps"]:
+                return
+            m, pending[u] = pending[u], 0.0
+            settled[u] += m
+            cost["pushes"] += 1
+            targets = out.get(u, {})
+            total = sum(targets.values())
+            for v, w in targets.items():
+                amount = alpha * m * w / total
+                if sc[v] == s:
+                    pending[v] += amount
+                else:
+                    put(s, v, amount)
+
+    def lists(s):
+        """(own pods by score, dependencies by their latest answer, True while a dependency has no answer yet)."""
+        a = agent[s]
+        y = {i: settled[i] + pending[i] for i in pods[s]}
+        return (tuple((i, y[i]) for i in sorted(y, key=lambda i: (-y[i], -tie[i], i))),
+                tuple((v, a["value"][v]) for v in sorted(a["value"], key=lambda v: (-a["value"][v], v))),
+                any(v not in a["value"] for v in a["sent"]))
+
+    for h, (t, onset) in alarms.items():
+        event(t, "alarm", h, onset)
+    while queue:
+        t = queue[0][0]
+        batch = []
+        while queue and queue[0][0] <= t + TOL:
+            batch.append(heapq.heappop(queue))
+        to_work = set()
+        for _, _, _, kind, payload in batch:  # alarms first, then arrivals in send order, then the scoring
+            if kind == "alarm":  # a host tells its RCL agent, unless it has been asked for its summary already
+                h, onset = payload
+                s = scope[h]
+                if s not in agent or t < agent[s]["asked"] - TOL:
+                    cost["alarm_messages"] += 1
+                    event(t + d, "start", s, onset)
+            elif kind == "start":  # the alarm of a host reaches its RCL agent
+                s, onset = payload
+                signal(s, onset, t, True)
+            elif kind == "deliver":  # a score message; the sender wants the scores of these pods
+                sender, s, items, onset, eps = payload
+                for v, x in items.items():
+                    pending[v] += x
+                signal(s, onset, t, False)
+                a = agent[s]
+                for v in items:
+                    a["askers"].setdefault(sender, {}).setdefault(v, None)
+                if a["msg_eps"] is None:
+                    a["msg_eps"] = eps
+                if a["scored"]:
+                    to_work.add(s)
+            elif kind == "ask":  # the host of new dependencies gives the first answer, unless its scope has scored
+                asker, h, items, onset = payload
+                a = agent.get(scope[h])
+                if a is None or not a["scored"]:
+                    evidence = view(h, onset if a is None else min(onset, a["onset"]))[0]
+                    cost["first_answers"] += 1
+                    cost["first_entries"] += len(items)
+                    event(t + d, "answer", asker, {v: evidence[v] + x for v, x in items.items()})
+            elif kind == "answer":
+                s, values = payload
+                agent[s]["value"].update(values)
+            else:
+                s, ver = payload
+                if not agent[s]["scored"] and agent[s]["ver"] == ver:
+                    score(s)
+                    to_work.add(s)
+        for s in sorted(to_work):
+            work(s)
+        for (s, s2), box in outbox.items():  # score messages; the host of every new dependency is asked at once
+            if s not in to_work or not box:
+                continue
+            a = agent[s]
+            items = dict(box)
+            box.clear()
+            cost["scope_messages"] += 1
+            cost["scope_entries"] += len(items)
+            event(t + d, "deliver", s, s2, items, a["onset"], a["eps"])
+            new = {}
+            for v, x in items.items():
+                if v not in a["sent"]:
+                    new.setdefault(host[v], {})[v] = x
+                a["sent"][v] = a["sent"].get(v, 0.0) + x
+            for h, part in sorted(new.items()):
+                cost["ask_messages"] += 1
+                cost["ask_entries"] += len(part)
+                event(t + d, "ask", s, h, part, a["onset"])
+        for s in sorted(to_work):  # answers: the scores of the pods another scope sent score to, when they changed
+            for asker, last in sorted(agent[s]["askers"].items()):
+                values = {v: settled[v] + pending[v] for v in last if last[v] != settled[v] + pending[v]}
+                if values:
+                    last.update(values)
+                    cost["answer_messages"] += 1
+                    cost["answer_entries"] += len(values)
+                    event(t + d, "answer", asker, values)
+        for s in sorted(agent):  # what each scope shows its owner; the time of the last change
+            if agent[s]["scored"]:
+                first_scored = t if first_scored is None else first_scored
+                state = lists(s)
+                if state != agent[s]["state"]:
+                    agent[s]["state"], last_change = state, t
+    cost["bytes"] = (REQUEST * (cost["alarm_messages"] + cost["requests"] + cost["ask_messages"])
+                     + HEADER * (cost["summaries"] + cost["scope_messages"] + cost["first_answers"] + cost["answer_messages"])
+                     + MASS_ENTRY * (cost["summary_pods"] + cost["scope_entries"] + cost["ask_entries"]
+                                     + cost["first_entries"] + cost["answer_entries"])
+                     + LINK_ENTRY * cost["summary_links"])
+    reports = {}
+    for s, a in agent.items():
+        own, deps, provisional = a["state"]
+        best = max(own[0][1], deps[0][1] if deps else 0.0)
+        if best <= 0:
+            verdict = ("nothing", None)
+        else:
+            verdict = ("behind", deps[0][0]) if deps and deps[0][1] > own[0][1] else ("own", own[0][0])
+        reports[s] = dict(own=list(own), deps=list(deps), verdict=verdict, provisional=provisional)
+    items = [x for r in reports.values() for x in r["own"]]
+    ranking = [i for i, _ in sorted(items, key=lambda x: (-x[1], -tie[x[0]], x[0]))]
+    return dict(ranking=ranking, reports=reports, active=len(agent), hosts=sum(len(hosts_of[s]) for s in agent),
+                starters=sum(a["own"] for a in agent.values()), onset_of={s: a["onset"] for s, a in agent.items()},
+                t_alarm=min(t for t, _ in alarms.values()), t_first=first_scored, t_last=last_change,
+                time_to_answer=last_change - first_scored, cost=cost, scores=settled + pending)
+
+
 # --- The method in the main code (model/client.py): Method v5, and the one-hop rule of method v4 as an ablation ---------
 
 
 DROP_MIN_CALLS = 10  # call-drop edges: a link needs this many calls in the window before
 
 
-def link_slowdowns(table, start, length, errors=False, drop=None):
-    """{(caller, callee): slowdown} = mean latency in [start, start + length) / 95th percentile in [start - length,
+def link_slowdowns(table, start, length, errors=False, drop=None, baseline_q=0.95):
+    """{(caller, callee): slowdown} = mean latency in [start, start + length) / baseline_q quantile in [start - length,
     start) (seconds from the fault). Calls of all kinds of one pair are pooled; a link needs calls in both windows.
     errors (a study option): the weight is the larger of the slowdown and 1 + the rise of the failed share (column
     err) from the first window to the second; a link whose calls have no error record keeps its slowdown.
@@ -611,10 +865,10 @@ def link_slowdowns(table, start, length, errors=False, drop=None):
         before = g.loc[g["t"] < start, "lat"].to_numpy(float)
         after = g.loc[g["t"] >= start, "lat"].to_numpy(float)
         if len(before) and len(after):
-            p95 = float(np.quantile(before, 0.95))
-            if p95 <= 0:
-                raise ValueError(f"link {c} -> {v}: 95th percentile of the baseline latency is {p95}")
-            out[(c, v)] = float(after.mean()) / p95
+            base = float(np.quantile(before, baseline_q))
+            if base <= 0:
+                raise ValueError(f"link {c} -> {v}: the {baseline_q} quantile of the baseline latency is {base}")
+            out[(c, v)] = float(after.mean()) / base
             if errors:
                 failed_before, failed_after = g.loc[g["t"] < start, "err"].mean(), g.loc[g["t"] >= start, "err"].mean()
                 if not (np.isnan(failed_before) or np.isnan(failed_after)):
@@ -628,8 +882,11 @@ def link_slowdowns(table, start, length, errors=False, drop=None):
 
 def agent_rca(names, host, z, pod_alarm, link_alarm, onset_gt, L, lead, warmup, table, sec, mode, alpha, eps_rel, hops, d,
               list_len, protocol="onehop", theta=None, earliest=True, theta_default=None, wake=None, errors=False,
-              blame="log", shares="weight", all_links=False, drop=None, link_z=None):
+              blame="log", shares="weight", all_links=False, drop=None, link_z=None, scope=None, baseline_q=0.95):
     """One fault with the agent protocol. link_z [T, n]: link z-scores of the pods, for blame 'forecast' only.
+    protocol 'scoped': one RCL agent per scope, scope {host: scope} (agent_rca_scoped); no send limit (theta 0), no
+    list length (`list_len` is not used) and none of the study options. baseline_q (scoped only): quantile of a
+    link's latency before the window that its slowdown is measured against (agent_baseline_quantile).
     protocol 'threshold': Method v5 (METHOD_v5.md Sections 3 to 5), see
     agent_rca_threshold; `hops` is not used. protocol 'onehop': the earlier one-hop rule (method v4, ablation); `theta`,
     `theta_default` and `earliest` are not used; `wake` is a study option of the threshold protocol only (see
@@ -639,12 +896,23 @@ def agent_rca(names, host, z, pod_alarm, link_alarm, onset_gt, L, lead, warmup, 
     Starts: 'triggered' = each agent at its own first alarm at or after the fault, window onset `lead` steps before it;
     'oracle' = every agent with an own alarm in [fault, fault + L), window at the fault. Returns the simulate_forward
     or simulate_threshold output (ranking as pod names), or None when no agent starts."""
+    if protocol == "scoped":
+        if scope is None:
+            raise ValueError("the scoped protocol needs scope {host: scope} (agent_scopes)")
+        if (theta != 0.0 or theta_default is not None or wake is not None or blame != "log" or shares != "weight"
+                or all_links or drop is not None or link_z is not None or not earliest):
+            raise ValueError("the scoped protocol has no send limit (theta 0.0), always takes the earliest onset and "
+                             "has none of the study options")
+        return agent_rca_scoped(names, host, scope, z, pod_alarm, link_alarm, onset_gt, L, lead, warmup, table, sec, mode,
+                                alpha, eps_rel, d, errors, baseline_q)
+    if scope is not None or baseline_q != 0.95:
+        raise ValueError("scope and baseline_q are inputs of the scoped protocol only")
     if protocol == "threshold":
         return agent_rca_threshold(names, host, z, pod_alarm, link_alarm, onset_gt, L, lead, warmup, table, sec, mode,
                                    alpha, eps_rel, theta, d, list_len, earliest, theta_default, wake, errors, blame, shares,
                                    all_links, drop, link_z)
     if protocol != "onehop":
-        raise ValueError(f"agent protocol {protocol!r} is not known (threshold or onehop)")
+        raise ValueError(f"agent protocol {protocol!r} is not known (scoped, threshold or onehop)")
     if wake is not None or blame != "log" or shares != "weight" or all_links or drop is not None or link_z is not None:
         raise ValueError("wake, blame, shares, all_links, drop and link_z are options of the threshold protocol only")
     pods = {}
@@ -743,6 +1011,56 @@ def agent_rca_threshold(names, host, z, pod_alarm, link_alarm, onset_gt, L, lead
     out = simulate_threshold(host, view, alarms, lambda o: sec(o + L), alpha, eps_rel, theta, d, list_len, earliest,
                              theta_default, wake, neighbours, blame, shares, all_links, link_evidence)
     out["ranking"] = [names[i] for i in out["ranking"]]
+    out["starters_onset"] = {h: o for h, (_, o) in alarms.items()}
+    return out
+
+
+def agent_rca_scoped(names, host, scope, z, pod_alarm, link_alarm, onset_gt, L, lead, warmup, table, sec, mode, alpha,
+                     eps_rel, d, errors, baseline_q):
+    """One fault with the scoped protocol (simulate_scoped). Inputs as agent_rca_threshold (alarms, windows and link
+    weights are the same); scope {host: scope}. Returns the simulate_scoped output with pod names in the ranking and
+    in the reports, or None when no host alarms."""
+    missing = sorted(set(host) - set(scope))
+    if missing:
+        raise ValueError(f"hosts without a scope: {missing}")
+    pods = {}
+    for i, h in enumerate(host):
+        pods.setdefault(h, []).append(i)
+    alarms = {}
+    for h, own in pods.items():
+        alarm = pod_alarm[:, own].any(axis=1) | link_alarm.get(h, False)
+        if mode == "oracle":
+            hit = np.nonzero(alarm[onset_gt:onset_gt + L])[0]
+            if len(hit):
+                alarms[h] = (sec(onset_gt + int(hit[0]) + 1), onset_gt)
+        else:
+            hit = np.nonzero(alarm[onset_gt:])[0]
+            if len(hit):
+                a = onset_gt + int(hit[0])
+                alarms[h] = (sec(a + 1), max(warmup, a - lead))
+    if not alarms:
+        return None
+    idx = {n: i for i, n in enumerate(names)}
+    cache = {}
+
+    def window(o):
+        """(mean z [n], link rows (caller, callee, slowdown)) of the incident window starting at step o."""
+        if o not in cache:
+            slow = link_slowdowns(table, sec(o), sec(o + L) - sec(o), errors, None, baseline_q)
+            cache[o] = (z[o:o + L].mean(axis=0), [(idx[c], idx[v], s) for (c, v), s in slow.items()])
+        return cache[o]
+
+    def view(h, o):
+        zbar, rows = window(o)
+        return ({i: max(zbar[i], 0.0) for i in pods[h]}, [r for r in rows if host[r[0]] == h],
+                {i: zbar[i] for i in pods[h]})
+
+    out = simulate_scoped(host, scope, view, alarms, lambda o: sec(o + L), alpha, eps_rel, d)
+    out["ranking"] = [names[i] for i in out["ranking"]]
+    for r in out["reports"].values():
+        r["own"] = [(names[i], y) for i, y in r["own"]]
+        r["deps"] = [(names[i], y) for i, y in r["deps"]]
+        r["verdict"] = (r["verdict"][0], None if r["verdict"][1] is None else names[r["verdict"][1]])
     out["starters_onset"] = {h: o for h, (_, o) in alarms.items()}
     return out
 
